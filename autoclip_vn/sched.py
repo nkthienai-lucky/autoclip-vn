@@ -113,6 +113,34 @@ def _nvml_external_mb(pynvml, handle, used_mb: int, held_gpu_mb: int, lease_pids
     return max(0, used_mb - held_gpu_mb)
 
 
+_warned_gpu = False
+_warn_lock = threading.Lock()
+
+
+def _cuda_available() -> bool:
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _warn_no_gpu_once(why: str) -> None:
+    """Cảnh báo một lần mỗi tiến trình: torch thấy CUDA nhưng NVML không cho ngân sách GPU (mọi bước GPU sẽ rơi về CPU)."""
+    global _warned_gpu
+    if _warned_gpu or not _cuda_available():
+        return
+    with _warn_lock:
+        if _warned_gpu:
+            return
+        _warned_gpu = True
+    import sys
+
+    print(f"[warn] Không đọc được VRAM qua NVML ({why}) nên mọi bước GPU sẽ chạy bản CPU. "
+          f"Cài nvidia-ml-py (pynvml) để dùng GPU.", file=sys.stderr, flush=True)
+
+
 def read_budget(held_gpu_mb: int = 0, held_ram_mb: int = 0, lease_pids: set[int] | frozenset[int] = frozenset()
                 ) -> Budget:
     """Ngân sách dành cho lease (đã trừ phần ngoài chiếm). Không bao giờ ném lỗi: NVML hỏng/thiếu -> gpu_mb=0.
@@ -141,6 +169,10 @@ def read_budget(held_gpu_mb: int = 0, held_ram_mb: int = 0, lease_pids: set[int]
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
         gpu_cap = gpu_total = 0
+        _warn_no_gpu_once(type(e).__name__)
+    else:
+        if gpu_total == 0:
+            _warn_no_gpu_once("tổng VRAM = 0")
     nvenc = DEFAULT_NVENC
     try:
         n = int(settings.load().get("nvenc_sessions", 0) or 0)
@@ -239,9 +271,16 @@ class LeaseClient:
         if getattr(loc, "pid", None) != os.getpid() or getattr(loc, "conn", None) is None:
             c = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
             c.row_factory = sqlite3.Row
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA busy_timeout=30000")
-            ensure_schema(c)
+            for attempt in range(100):  # tạo DB lần đầu từ nhiều tiến trình cùng lúc: đổi journal_mode có thể báo locked ngay
+                try:
+                    c.execute("PRAGMA journal_mode=WAL")
+                    c.execute("PRAGMA busy_timeout=30000")
+                    ensure_schema(c)
+                    break
+                except sqlite3.OperationalError as e:
+                    if "locked" not in str(e) or attempt == 99:
+                        raise
+                    time.sleep(0.1)
             loc.conn, loc.pid = c, os.getpid()
         return loc.conn
 

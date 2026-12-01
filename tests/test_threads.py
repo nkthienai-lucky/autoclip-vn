@@ -6,9 +6,8 @@ import pytest
 from autoclip_vn import config, threads
 
 
-def test_ffmpeg_thread_args():
-    assert threads.ffmpeg_thread_args(2) == ["-threads", "2", "-filter_threads", "2", "-filter_complex_threads", "2"]
-    assert threads.ffmpeg_thread_args(0) == []
+def test_whisper_cpu_threads():
+    assert not hasattr(threads, "ffmpeg_thread_args")
     assert threads.whisper_cpu_threads(3) == 3 and threads.whisper_cpu_threads(-1) == 0
 
 
@@ -165,3 +164,35 @@ def test_x264_env_fallback_and_settings_wins(monkeypatch):
     monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 6})
     a = config.x264_args()
     assert a[a.index("-threads") + 1] == "6"
+
+
+def test_render_panel_encode_gets_threads(monkeypatch, tmp_path):
+    from autoclip_vn import pitch_panel
+
+    seen = {}
+
+    class P:
+        def __init__(self, cmd, **kw):
+            seen["cmd"] = cmd
+            seen["frames"] = 0
+
+            def write(b):
+                seen["frames"] += 1
+
+            self.stdin = types.SimpleNamespace(write=write, close=lambda: None)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(pitch_panel.subprocess, "Popen", P)
+    monkeypatch.setattr(pitch_panel, "PitchPanel", lambda d: types.SimpleNamespace(
+        frame=lambda t: types.SimpleNamespace(tobytes=lambda: b"")))
+    d = types.SimpleNamespace(duration=0.2)
+    monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "3")
+    pitch_panel.render_panel(d, tmp_path / "o.mp4")
+    assert seen["frames"] == 6  # số khung vẫn theo duration*fps, không bị lẫn với số luồng
+    c = seen["cmd"]
+    assert c[c.index("-threads") + 1] == "3" and c.index("-threads") > c.index("-i")
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
+    pitch_panel.render_panel(d, tmp_path / "o.mp4")
+    assert "-threads" not in seen["cmd"]

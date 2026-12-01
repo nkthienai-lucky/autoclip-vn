@@ -65,6 +65,13 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
         x = torch.from_numpy(wav.T).unsqueeze(0)
         ref = x.mean(1)
         x = (x - ref.mean()) / (ref.std() + 1e-8)
+        import random
+
+        random.seed(0)  # demucs chọn dịch (shift) ngẫu nhiên: cố định để tách giọng lặp lại được
+        np.random.seed(0)
+        torch.manual_seed(0)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(0)
         with torch.no_grad():
             stems = apply_model(model, x.to(dev), device=dev, split=True, overlap=0.15, progress=False)[0]
         stems = stems * ref.std() + ref.mean()
@@ -98,6 +105,14 @@ def track_pitch(vocals: Path, work: Path, model: str = "tiny", start: float = 0.
     cache = work / _pitch_cache_name(tag_prefix, model, start, duration)
     if cache.exists() and (got := _load_pitch(cache)) is not None:
         return got
+    t, f0, conf = compute_pitch(vocals, model, start, duration)
+    atomic_replace(cache, lambda tmp: np.savez_compressed(tmp, t=t, f0=f0, conf=conf))
+    return t, f0, conf
+
+
+def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
+                  duration: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Đo cao độ không cache (engine tự lưu vào Store)."""
     import librosa
 
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)
@@ -127,5 +142,4 @@ def track_pitch(vocals: Path, work: Path, model: str = "tiny", start: float = 0.
     conf = np.asarray(conf, dtype=float)[:n]
     f0 = np.where((conf > 0.5) & loud, f0[:n], 0.0)
     t = start + np.arange(len(f0)) * HOP_S
-    atomic_replace(cache, lambda tmp: np.savez_compressed(tmp, t=t, f0=f0, conf=conf))
     return t, f0, conf

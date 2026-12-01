@@ -6,10 +6,17 @@ import json
 import sys
 from pathlib import Path
 
-from .. import pipeline as P
+if __name__ == "__main__":  # giới hạn luồng TRƯỚC các import nặng (numpy/torch/cv2 đọc biến môi trường lúc import)
+    from ..threads import apply_thread_caps, configured
+
+    apply_thread_caps(configured())
+
 from .. import trace
 from ..config import ROOT
 from . import db
+
+ENGINE_KINDS = ("chorus", "single", "notcao", "analyze")
+TERM_GRACE_S = 10.0  # sau SIGTERM: đợi bước đang chạy tối đa ngần này giây rồi thoát (server sẽ kill nếu quá hạn)
 
 _MAKE = [*['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
          "5_chon_doan", "6_cat_canh_tim_mat", "7_loi_bai_hat", "8_llm_viet_chu", "9_do_hoa_sub", "10_render", "11_qa_bia"]
@@ -32,17 +39,6 @@ def _emit_stage(ev: trace.StageEvent, tracer: trace.Tracer) -> None:
 
 def _emit(tag: str, payload) -> None:
     print(f"@@{tag} {json.dumps(payload, ensure_ascii=False)}", flush=True)
-
-
-def _opts(cls, raw: dict, **extra):
-    import dataclasses
-
-    names = {f.name for f in dataclasses.fields(cls)}
-    kw = {k: v for k, v in raw.items() if k in names}
-    for k in ("work_dir", "out_dir"):
-        if k in kw:
-            kw[k] = Path(kw[k])
-    return cls(**kw, **extra)
 
 
 def run_export(out_dir: Path, ratio: str) -> dict:
@@ -69,6 +65,39 @@ def export_command(src, fc: str, enc: list[str], tmp) -> list[str]:
             "-map", "[v]", "-map", "0:a", *enc, "-c:a", "copy", "-movflags", "+faststart", str(tmp)]
 
 
+def _install_term_handler(cancel) -> None:
+    import os
+    import signal
+    import threading
+
+    def on_term(signum, frame) -> None:
+        cancel.set()
+        t = threading.Timer(TERM_GRACE_S, lambda: os._exit(128 + signum))
+        t.daemon = True
+        t.start()
+
+    signal.signal(signal.SIGTERM, on_term)
+
+
+def _run_engine(job: dict, kind: str, source: str, o: dict) -> tuple[dict, str]:
+    import threading
+
+    from .. import engine
+
+    cancel = threading.Event()
+    _install_term_handler(cancel)
+    raw = {**o, "work_dir": o.get("work_dir", str(ROOT / "work")), "out_dir": o.get("out_dir", str(ROOT / "out"))}
+    res = engine.run_job(kind, source, raw, job_id=job["id"], cancel=cancel,
+                         sink=lambda ev: _emit_stage(ev, trace.current()))
+    if kind == "notcao":
+        title = Path(res["video"]).parent.name
+    elif kind == "analyze":
+        title = res["title"]
+    else:
+        title = Path(res["out_dir"]).name
+    return res, title
+
+
 def main(job_id: int) -> int:
     job = db.get(job_id)
     if job is None:
@@ -77,19 +106,11 @@ def main(job_id: int) -> int:
     tracer = trace.Tracer(plan=STAGES.get(kind))
     tracer.sink = lambda ev: _emit_stage(ev, tracer)
     trace.use(tracer)
-    work, out = o.pop("work_dir", str(ROOT / "work")), o.pop("out_dir", str(ROOT / "out"))
     try:
-        if kind in ("chorus", "single"):
-            if kind == "single":
-                o["segments"] = 1
-            res = P.make(source, _opts(P.Options, o, **{"work_dir": Path(work), "out_dir": Path(out)}))
-            title = Path(res["out_dir"]).name
-        elif kind == "notcao":
-            from ..highnote import HNOptions, make_highnote
-
-            res = make_highnote(source, _opts(HNOptions, o, **{"work_dir": Path(work), "out_dir": Path(out)}))
-            title = Path(res["video"]).parent.name
+        if kind in ENGINE_KINDS:
+            res, title = _run_engine(job, kind, source, o)
         elif kind == "rerender":
+            from .. import pipeline as P
             from .validate import clean_edits
 
             res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})))
@@ -98,10 +119,6 @@ def main(job_id: int) -> int:
             with tracer.stage("1_xuat"):
                 res = run_export(Path(job["out_dir"]), o.get("ratio", "1:1"))
             title = Path(job["out_dir"]).name
-        elif kind == "analyze":
-            idx, w = P.build_index(source, Path(work))
-            res = {"title": idx.source.title, "tempo": idx.audio.tempo, "duration": idx.source.duration}
-            title = idx.source.title
         else:
             raise ValueError(f"Loại job không hỗ trợ: {kind}")
     except Exception as e:  # noqa: BLE001

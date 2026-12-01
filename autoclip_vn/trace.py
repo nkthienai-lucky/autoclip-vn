@@ -97,3 +97,18 @@ def bind(fn: Callable) -> Callable:
         return ctx.run(fn, *a, **kw)
 
     return wrapper
+
+
+@contextmanager
+def installed(t: Tracer) -> Iterator[Tracer]:
+    """Cài t làm tracer hiện tại trong khối with rồi khôi phục (engine dùng cho mỗi lần chạy job)."""
+    token = _current.set(t)
+    try:
+        yield t
+    finally:
+        _current.reset(token)
+
+
+def explicit() -> Tracer | None:
+    """Tracer đã cài tường minh bởi người gọi (use/installed), hoặc None."""
+    return _current.get()

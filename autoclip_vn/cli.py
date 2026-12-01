@@ -3,12 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-import typer
-from rich.console import Console
+from .threads import apply_thread_caps, configured
 
-from . import trace
-from .pipeline import Options, build_index, make as run_make
-from .select import select_window
+apply_thread_caps(configured())  # trước các import nặng (numpy/torch/cv2) để biến môi trường có hiệu lực
+
+import typer  # noqa: E402
+from rich.console import Console  # noqa: E402
+
+from . import trace  # noqa: E402
 
 app = typer.Typer(add_completion=False, help="Tự động dựng clip âm nhạc 9:16 theo phong cách kênh showbiz.")
 console = Console()
@@ -32,8 +34,9 @@ def make(
     out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
 ) -> None:
     """Tạo 1 video hoàn chỉnh: video.mp4, cover.jpg, caption.txt, plan.json, qa.json."""
-    trace.use(trace.Tracer())
-    res = run_make(source, Options(
+    from . import engine
+
+    res = engine.run_job("chorus", source, dict(
         duration=duration, segments=segments, start=start, layout=layout, lyrics=lyrics,
         whisper_model=whisper_model, brand=brand, tagline=tagline, collection=collection,
         card_dark=card_dark, card_highlight=card_highlight, work_dir=work_dir, out_dir=out_dir,
@@ -59,11 +62,10 @@ def notcao(
     out_dir: Path = typer.Option(Path("out")),
 ) -> None:
     """Concept ĐO NỐT CAO: video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất."""
-    from .highnote import HNOptions, make_highnote
+    from . import engine
 
-    trace.use(trace.Tracer())
-    res = make_highnote(source, HNOptions(duration=duration, pre_roll=pre_roll, brand=brand,
-                                          work_dir=work_dir, out_dir=out_dir))
+    res = engine.run_job("notcao", source, dict(duration=duration, pre_roll=pre_roll, brand=brand,
+                                                work_dir=work_dir, out_dir=out_dir))
     qa = res["qa"]
     console.rule("Kết quả")
     console.print(f"Video: [bold]{res['video']}[/]  nốt cao nhất {res['peak']}  hook: {res['hook']}")
@@ -101,12 +103,15 @@ def analyze(
     work_dir: Path = typer.Option(Path("work")),
 ) -> None:
     """Chỉ phân tích và in đoạn được chọn (không render)."""
+    from . import engine
+    from .select import select_window
+
     tracer = trace.use(trace.Tracer())
-    idx, work = build_index(source, work_dir)
+    idx, work = engine.build_index(source, work_dir)
     w = select_window(idx.audio, idx.source.duration, target=duration, lyric_rep=idx.lyric_repetition or None)
     console.print(f"{idx.source.title}: tempo {idx.audio.tempo:.0f} BPM, {len(idx.audio.beats)} beat")
     console.print(f"Đoạn chọn: {w.start:.2f}s → {w.end:.2f}s, điểm {w.score} {w.features}")
-    console.print(f"Index: {work / 'index.json'}")
+    console.print(f"Index: {Path(work_dir) / '.store' / idx.source.fp / 'index'}")
     t = tracer.timings
     console.print("Thời gian: " + ", ".join(f"{k}={v}s" for k, v in t.items()) + f"  | tổng {sum(t.values()):.1f}s")
 

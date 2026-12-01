@@ -228,10 +228,13 @@ class PitchPanel:
 def render_panel(d: PanelData, out: Path, fps: int = 30) -> Path:
     panel = PitchPanel(d)
     n = int(round(d.duration * fps))
+    from .threads import configured
+
+    nthreads = configured()
     proc = subprocess.Popen(
         ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{PW}x{PH}",
          "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p",
-         str(out)],
+         *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)],
         stdin=subprocess.PIPE,
     )
     assert proc.stdin is not None
