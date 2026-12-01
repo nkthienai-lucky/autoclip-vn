@@ -306,7 +306,19 @@ def lyrics_res(ctx: Ctx) -> Res:
     win = ctx.results["pick_window"]["win"]
     if src.subtitle_path and words_from_json3(Path(src.subtitle_path), win.start, win.end):
         return engine.cpu(1)
-    return engine.lyrics_res(ctx, [win], None, True, None, "vocals", _subs_fp(src))
+    args = (ctx, [win], None, True, None, "vocals", _subs_fp(src))
+    if not engine.lyrics_todo(*args):
+        return engine.cpu(1)
+    base = engine.lyrics_res(*args)
+    # Quét nhanh: giọng của đoạn được tách LƯỜI (Demucs) ngay trong bước này -> lease phải đủ cho Demucs nếu chưa có cache.
+    if _fast_scan() and not engine.have(
+            ctx, "vocals_win", VOCALS_VERSION,
+            {"model": "htdemucs", "start": engine.f3(win.start), "duration": engine.f3(win.duration)},
+            "vocals.wav", f"vocals_{win.start:.2f}_{win.duration:.2f}.wav"):
+        if torch_device() == "cuda":
+            return Res(gpu_mb=max(base.gpu_mb, 2500), net=base.net, cpu_threads=base.cpu_threads)
+        return Res(net=base.net, cpu_threads=max(base.cpu_threads, engine.cpu(4).cpu_threads))
+    return base
 
 
 def copy_stage(ctx: Ctx) -> dict:

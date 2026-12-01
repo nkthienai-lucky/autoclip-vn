@@ -1,7 +1,19 @@
-"""Thực thi đồ thị bước song song, nhận biết tài nguyên (lease qua LeaseClient)."""
+"""Thực thi đồ thị bước song song, nhận biết tài nguyên (lease qua LeaseClient).
+
+Quy tắc GPU -> CPU (bước có cpu_fallback và xin gpu_mb > 0):
+  1. Xin lease theo lát gpu_wait_s. Hết lát mà VRAM vẫn thiếu:
+     - nếu CÒN lease GPU đang được giữ (bước anh em / job khác): đây là chờ hợp lệ, tiếp tục chờ tới gpu_max_wait_s;
+     - nếu KHÔNG ai giữ lease GPU (VRAM bị tiến trình ngoài chiếm) hoặc quá gpu_max_wait_s: rơi về bản CPU
+       và ghi một dòng "[fallback] <bước> -> CPU (<lý do>)".
+  2. ResourceError (yêu cầu vượt tổng VRAM) rơi về CPU ngay.
+  3. Bước chạy GPU xong luôn gc.collect() + torch.cuda.empty_cache() TRƯỚC khi nhả lease, để vùng đệm của
+     allocator không bị bộ lập lịch (đọc NVML tổng, không theo tiến trình trên WSL) coi là "người ngoài" chiếm VRAM.
+"""
 
 from __future__ import annotations
 
+import gc
+import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -45,6 +57,30 @@ class Stage:
     cpu_res: Res = Res()
 
 
+def _free_gpu_cache() -> None:
+    """Trả vùng đệm CUDA của bước vừa xong (không import torch nếu chưa ai nạp)."""
+    try:
+        gc.collect()
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001  dọn dẹp không được làm hỏng bước
+        pass
+
+
+def _acquire(leases: LeaseClient, res: Res, ctx: Ctx, s: Stage, gpu_wait_s: float, gpu_max_wait_s: float):
+    if not (res.gpu_mb > 0 and s.cpu_fallback):
+        return leases.acquire(res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel, timeout=None)
+    deadline = time.monotonic() + gpu_max_wait_s
+    while True:
+        try:
+            return leases.acquire(res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel, timeout=gpu_wait_s)
+        except TimeoutError:
+            held = leases.usage()["held"]["gpu_mb"]
+            if held <= 0 or time.monotonic() >= deadline:
+                raise  # không ai giữ GPU (người ngoài chiếm) hoặc chờ quá lâu
+
+
 class Graph:
     def __init__(self, stages: list[Stage]) -> None:
         self.stages: dict[str, Stage] = {}
@@ -73,7 +109,7 @@ class Graph:
             raise ValueError(f"đồ thị có vòng phụ thuộc quanh: {cyc}")
 
     def run(self, ctx: Ctx, leases: LeaseClient, tracer: Tracer, max_parallel: int = 4,
-            gpu_wait_s: float = 5.0) -> dict[str, Any]:
+            gpu_wait_s: float = 5.0, gpu_max_wait_s: float = 120.0) -> dict[str, Any]:
         cached_seen: set[str] = set()
         cached_lock = threading.Lock()
         orig_sink = tracer.sink
@@ -93,9 +129,7 @@ class Graph:
                 lease = None
                 try:
                     try:
-                        lease = leases.acquire(
-                            res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel,
-                            timeout=gpu_wait_s if (res.gpu_mb > 0 and s.cpu_fallback) else None)
+                        lease = _acquire(leases, res, ctx, s, gpu_wait_s, gpu_max_wait_s)
                     except (TimeoutError, ResourceError) as e:
                         if res.gpu_mb <= 0 or s.cpu_fallback is None:
                             raise
@@ -108,6 +142,8 @@ class Graph:
                     return fn(ctx)
                 finally:
                     if lease is not None:
+                        if res.gpu_mb > 0:
+                            _free_gpu_cache()
                         lease.release()
             except BaseException as e:
                 # Bị huỷ (do bước anh em lỗi hoặc người dùng) khác với lỗi của chính bước này.

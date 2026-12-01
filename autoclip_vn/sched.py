@@ -114,6 +114,7 @@ def _nvml_external_mb(pynvml, handle, used_mb: int, held_gpu_mb: int, lease_pids
 
 
 _warned_gpu = False
+_warn_lock = threading.Lock()
 
 
 def _cuda_available() -> bool:
@@ -130,7 +131,10 @@ def _warn_no_gpu_once(why: str) -> None:
     global _warned_gpu
     if _warned_gpu or not _cuda_available():
         return
-    _warned_gpu = True
+    with _warn_lock:
+        if _warned_gpu:
+            return
+        _warned_gpu = True
     import sys
 
     print(f"[warn] Không đọc được VRAM qua NVML ({why}) nên mọi bước GPU sẽ chạy bản CPU. "

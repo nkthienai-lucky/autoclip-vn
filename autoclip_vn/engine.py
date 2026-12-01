@@ -281,15 +281,13 @@ def whisper_cached_already(ctx: Ctx, window: Window, whisper_model: str | None, 
                 "words.json")
 
 
-def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
-               src: str, subs: str) -> Res:
-    """Tài nguyên cho bước lời, quyết lúc chạy: có phụ đề/đã cache thì chỉ CPU; API thì net; còn lại GPU."""
+def lyrics_todo(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
+                src: str, subs: str) -> list[Window]:
+    """Các đoạn còn phải nhận lời: bỏ đoạn đã có phụ đề YouTube (>= 4 từ) hoặc đã có trong cache."""
     from .analysis.lyrics import words_from_json3
 
-    from .config import torch_device
-
     if not enabled:
-        return cpu(1)
+        return []
     todo = []
     for w in windows:
         if subtitle and len(words_from_json3(Path(subtitle), w.start, w.end)) >= 4:
@@ -297,7 +295,15 @@ def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabl
         if whisper_cached_already(ctx, w, whisper_model, subs, src):
             continue
         todo.append(w)
-    if not todo:
+    return todo
+
+
+def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
+               src: str, subs: str) -> Res:
+    """Tài nguyên cho bước lời, quyết lúc chạy: có phụ đề/đã cache thì chỉ CPU; API thì net; còn lại GPU."""
+    from .config import torch_device
+
+    if not lyrics_todo(ctx, windows, whisper_model, enabled, subtitle, src, subs):
         return cpu(1)
     provider, _ = stt_identity(whisper_model)
     if provider == "api":

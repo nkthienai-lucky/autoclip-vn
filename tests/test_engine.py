@@ -355,3 +355,24 @@ def test_real_ingest_cached_flag_reflects_actual_copy(tmp_path):
     ingest(str(clip), tmp_path / "w", r1)
     ingest(str(clip), tmp_path / "w", r2)
     assert r1.get("fetched") is True and not r2.get("fetched")
+
+
+def test_lyrics_res_covers_window_demucs_in_fast_scan(tmp_path, monkeypatch):
+    """Quét nhanh + không phụ đề + chưa cache: bước lời tự tách giọng đoạn bằng Demucs nên lease phải >= 2500MB."""
+    import numpy as np
+
+    from autoclip_vn import config
+    from autoclip_vn.concepts import notcao
+
+    _gpu_device(monkeypatch)
+    monkeypatch.setattr(notcao, "torch_device", config.torch_device)
+    monkeypatch.setattr(notcao, "_fast_scan", lambda: True)
+    ctx = _notcao_ctx(tmp_path)
+    ctx.results["pick_window"] = {"win": Window(start=30.0, end=62.0, score=1.0)}
+    ctx.results["audio_analysis"].source.subtitle_path = None
+    assert notcao.lyrics_res(ctx).gpu_mb == 2500  # max(whisper 2200, demucs 2500)
+    ctx.store.get_or_build("fp_x", "vocals_win", 1, {"model": "htdemucs", "start": "30.000", "duration": "32.000"},
+                           lambda t: t.write_bytes(b"v"), filename="vocals.wav")
+    assert notcao.lyrics_res(ctx).gpu_mb == 2200  # đã có giọng đoạn: chỉ Whisper
+    monkeypatch.setattr(notcao, "_fast_scan", lambda: False)
+    assert notcao.lyrics_res(ctx).gpu_mb == 2200

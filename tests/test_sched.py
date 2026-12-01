@@ -365,3 +365,13 @@ def test_no_warning_without_cuda(monkeypatch, capsys):
     monkeypatch.setattr(sched, "_warned_gpu", False)
     read_budget()
     assert capsys.readouterr().err == ""
+
+
+def test_warning_flag_is_thread_safe(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    monkeypatch.setattr(sched, "_cuda_available", lambda: True)
+    monkeypatch.setattr(sched, "_warned_gpu", False)
+    ths = [threading.Thread(target=read_budget) for _ in range(8)]
+    [t.start() for t in ths]
+    [t.join() for t in ths]
+    assert capsys.readouterr().err.count("NVML") == 1
