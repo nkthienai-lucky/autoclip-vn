@@ -24,18 +24,18 @@ def _safe_id(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", s)[:64]
 
 
-def ingest(source: str, work_root: Path) -> tuple[SourceInfo, Path]:
+def ingest(source: str, work_root: Path, report: dict | None = None) -> tuple[SourceInfo, Path]:
     """Trả về (SourceInfo, thư mục làm việc). Có cache: chạy lại không tải lại."""
     work_root.mkdir(parents=True, exist_ok=True)
     if _is_url(source):
-        return _ingest_url(source, work_root)
-    return _ingest_file(Path(source), work_root)
+        return _ingest_url(source, work_root, report)
+    return _ingest_file(Path(source), work_root, report)
 
 
 ALLOWED_EXT = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"}
 
 
-def _ingest_file(path: Path, work_root: Path) -> tuple[SourceInfo, Path]:
+def _ingest_file(path: Path, work_root: Path, report: dict | None = None) -> tuple[SourceInfo, Path]:
     if not path.exists():
         raise FileNotFoundError(path)
     if path.suffix.lower() not in ALLOWED_EXT:
@@ -50,7 +50,12 @@ def _ingest_file(path: Path, work_root: Path) -> tuple[SourceInfo, Path]:
     dst = work / f"source{path.suffix.lower() or '.mp4'}"
     from .cachefs import build_once
 
-    build_once(dst, lambda tmp: shutil.copy2(path, tmp), valid=lambda p: p.stat().st_size == path.stat().st_size)
+    def copy(tmp):
+        if report is not None:
+            report["fetched"] = True  # đã chép thật, không dùng lại file có sẵn
+        shutil.copy2(path, tmp)
+
+    build_once(dst, copy, valid=lambda p: p.stat().st_size == path.stat().st_size)
     info = video_info(dst)
     return (
         SourceInfo(id=sid, title=path.stem, video_path=str(dst), duration=info["duration"],
@@ -60,7 +65,7 @@ def _ingest_file(path: Path, work_root: Path) -> tuple[SourceInfo, Path]:
     )
 
 
-def _ingest_url(url: str, work_root: Path) -> tuple[SourceInfo, Path]:
+def _ingest_url(url: str, work_root: Path, report: dict | None = None) -> tuple[SourceInfo, Path]:
     import yt_dlp
 
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
@@ -79,6 +84,8 @@ def _ingest_url(url: str, work_root: Path) -> tuple[SourceInfo, Path]:
 
     with locked(video):  # job khác cùng URL đợi ở đây rồi dùng lại file đã tải
         if not video.exists():
+            if report is not None:
+                report["fetched"] = True
             _download_video(meta, work, video)
 
     subtitle = _download_subs(meta, work)

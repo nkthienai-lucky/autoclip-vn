@@ -250,3 +250,108 @@ def test_runner_sigterm_sets_cancel_waits_grace_then_exits(tmp_path):
     lc = LeaseClient(tmp_path / "data" / "studio.db", budget())
     lc.reap()
     assert lc.usage()["leases"] == []
+
+
+# ---------- fix round 1 ----------
+def _gpu_device(monkeypatch):
+    from autoclip_vn import config
+
+    monkeypatch.setattr(config, "torch_device", lambda: "cpu" if config._force_cpu.get() else "cuda")
+
+
+def test_engine_default_is_legacy_sampler_single_pass_opt_in(env):
+    env.run("chorus")
+    assert count(env.cdir, "legacy_pass") == 2 and count(env.cdir, "single_pass") == 0
+    env.run("chorus", single_pass=True)  # khoá cache khác -> tính lại bằng bộ một lượt
+    assert count(env.cdir, "single_pass") == 2 and not env.cached()["shots_faces"]
+    env.run("chorus", single_pass=True)
+    assert env.cached()["shots_faces"] and count(env.cdir, "single_pass") == 2
+
+
+def test_cpu_fallback_empty_lyrics_not_cached_and_gpu_result_stored_separately(env, monkeypatch):
+    _gpu_device(monkeypatch)
+    install(monkeypatch, env.cdir, whisper_empty_on_cpu=True)
+    monkeypatch.setattr(engine, "LeaseClient", lambda p: LeaseClient(p, budget(gpu_mb=0, gpu_total_mb=0)))
+    env.run("chorus")  # không VRAM: Whisper chạy bản CPU, rỗng -> không lưu
+    assert count(env.cdir, "lyrics") == 2
+    env.run("chorus")
+    assert count(env.cdir, "lyrics") == 4 and not env.cached()["lyrics"]
+    monkeypatch.setattr(engine, "LeaseClient", lambda p: LeaseClient(p, budget()))
+    res = env.run("chorus")  # có GPU: tính lại, lưu dưới khoá thiết bị cuda
+    assert count(env.cdir, "lyrics") == 6 and res["lyrics_source"] == "whisper"
+    env.run("chorus")
+    assert count(env.cdir, "lyrics") == 6 and env.cached()["lyrics"]
+    # kết quả GPU không bị đè bởi lần CPU sau đó
+    monkeypatch.setattr(engine, "LeaseClient", lambda p: LeaseClient(p, budget(gpu_mb=0, gpu_total_mb=0)))
+    env.run("chorus")
+    assert count(env.cdir, "lyrics") == 6
+
+
+def _notcao_ctx(tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from autoclip_vn.graph import Ctx
+    from autoclip_vn.highnote import HNOptions
+
+    src = SimpleNamespace(subtitle_path=None, duration=200.0)
+    ts = np.arange(0, 200.0, 0.01)
+    return Ctx(opts=HNOptions(), store=Store(tmp_path / "st"), source_fp="fp_x", work=tmp_path,
+               results={"audio_analysis": SimpleNamespace(source=src), "pitch_scan": (ts, np.full_like(ts, 440.0))})
+
+
+def test_pick_window_res_cheap_when_full_refine_cached_and_cpu_variant_reuses_it(tmp_path, monkeypatch):
+    import numpy as np
+
+    from autoclip_vn import config
+    from autoclip_vn.concepts import notcao
+
+    _gpu_device(monkeypatch)
+    monkeypatch.setattr(notcao, "torch_device", config.torch_device)
+    ctx = _notcao_ctx(tmp_path)
+    win = notcao._choose(ctx)["win"]
+    assert notcao.pick_window_res(ctx).gpu_mb == 900  # chưa có cache: xin GPU
+    with config.force_cpu():
+        assert notcao._refine_model(ctx, win, False) == "tiny"  # CPU, không có full: tiny
+    start, dur, prefix, tag = notcao._refine_args(win, False)
+    inputs = {"model": "full", "start": engine.f3(start), "duration": engine.f3(dur), "src": tag}
+    ctx.store.get_or_build("fp_x", "pitch", 1, inputs, lambda t: np.savez_compressed(t, t=[0.0], f0=[0.0], conf=[0.0]),
+                           filename="pitch.npz")
+    r = notcao.pick_window_res(ctx)
+    assert r.gpu_mb == 0  # đã có full: không cần GPU
+    with config.force_cpu():
+        assert notcao._refine_model(ctx, win, False) == "full"  # bản CPU dùng lại full đã có
+
+
+def test_legacy_wav_integrity(tmp_path):
+    from autoclip_vn.graph import Ctx
+
+    ctx = Ctx(store=Store(tmp_path / "st"), source_fp="fp_x", work=tmp_path)
+    (tmp_path / "vocals.wav").write_bytes(b"RIFF-truncated")
+    assert engine.legacy_file(ctx, "vocals.wav") is None
+    import numpy as np
+    import soundfile as sf
+
+    sf.write(str(tmp_path / "vocals.wav"), np.zeros(1600, dtype="float32"), 16000)
+    assert engine.legacy_file(ctx, "vocals.wav") is not None
+
+
+def test_run_job_honours_installed_tracer_without_sink(env):
+    from autoclip_vn import trace
+
+    t = trace.Tracer()
+    with trace.installed(t):
+        engine.run_job("analyze", "fake.mp4", {"work_dir": str(env.tmp / "work"), "out_dir": str(env.tmp / "out")})
+    assert "1_nap_nguon" in t.timings and "2_phan_tich_nhac" in t.timings
+
+
+def test_real_ingest_cached_flag_reflects_actual_copy(tmp_path):
+    from autoclip_vn.ingest import ingest
+
+    clip = tmp_path / "c.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64:r=10", str(clip)], check=True)
+    r1, r2 = {}, {}
+    ingest(str(clip), tmp_path / "w", r1)
+    ingest(str(clip), tmp_path / "w", r2)
+    assert r1.get("fetched") is True and not r2.get("fetched")

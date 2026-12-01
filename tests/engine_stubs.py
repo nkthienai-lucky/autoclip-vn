@@ -31,7 +31,8 @@ def count(cdir: Path, name: str) -> int:
     return len(p.read_text().split()) if p.exists() else 0
 
 
-def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None = None, delay: float = 0.0) -> None:
+def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None = None, delay: float = 0.0,
+            whisper_empty_on_cpu: bool = False) -> None:
     """mp: pytest.MonkeyPatch. cdir: thư mục đếm + nơi đặt file nguồn giả."""
     from autoclip_vn import highnote, ingest as ingest_mod, pipeline
     from autoclip_vn.analysis import lyrics as lyrics_mod
@@ -42,13 +43,15 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     cdir.mkdir(parents=True, exist_ok=True)
     work_default = cdir / "work"
 
-    def fake_ingest(source, work_root):
+    def fake_ingest(source, work_root, report=None):
         work = Path(work_root) / "vid"
         work.mkdir(parents=True, exist_ok=True)
         video = work / "source.mp4"
         if not video.exists():
             time.sleep(delay)
             video.write_bytes(b"fake video bytes")
+            if report is not None:
+                report["fetched"] = True
             bump(cdir, "ingest")
         return SourceInfo(id="vid", title="Artist - Song", uploader="Up", video_path=str(video), duration=200.0,
                           width=1920, height=1080, fps=30.0, fp="fp_vid"), work
@@ -70,18 +73,23 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     mp.setattr(engine, "_compute_index", fake_index)
 
     def fake_plan_clips(video, window, box=None, offset=0.0, prefix="c", single_pass=False):
-        assert single_pass is True
         bump(cdir, "shots_faces")
+        bump(cdir, "single_pass" if single_pass else "legacy_pass")
         return ([Clip(id=f"{prefix}1", src_in=window.start, src_out=window.end, start=round(offset, 3),
                       crop=Crop(mode="face", cx=0.5))], [{"shot": [window.start, window.end]}])
 
     mp.setattr(pipeline, "plan_clips", fake_plan_clips)
 
     def fake_whisper(wav, local_model=None):
-        bump(cdir, "lyrics")
-        return [Word(w=f"w{i}", start=i * 0.5, end=i * 0.5 + 0.4) for i in range(8)]
+        from autoclip_vn import config
 
-    mp.setattr(lyrics_mod, "transcribe_words", fake_whisper)
+        bump(cdir, "lyrics")
+        dev = config.torch_device()
+        if whisper_empty_on_cpu and dev == "cpu":
+            return [], dev
+        return [Word(w=f"w{i}", start=i * 0.5, end=i * 0.5 + 0.4) for i in range(8)], dev
+
+    mp.setattr(lyrics_mod, "transcribe_words_ex", fake_whisper)
     mp.setattr(media, "extract_wav", lambda src, dst, sr=22050, start=None, duration=None: Path(dst).write_bytes(b"w") or dst)
 
     # --- chorus ---

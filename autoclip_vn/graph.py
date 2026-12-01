@@ -24,6 +24,7 @@ class Ctx:
     results: dict[str, Any] = field(default_factory=dict)
     opts: Any = None
     source: str = ""
+    single_pass: bool = False  # nội bộ: lấy mẫu một lượt cho cắt cảnh+mặt (opt-in)
     store: Store | None = None
     work: Path = Path(".")
     out_dir: Path = Path(".")
@@ -95,9 +96,11 @@ class Graph:
                         lease = leases.acquire(
                             res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel,
                             timeout=gpu_wait_s if (res.gpu_mb > 0 and s.cpu_fallback) else None)
-                    except (TimeoutError, ResourceError):
+                    except (TimeoutError, ResourceError) as e:
                         if res.gpu_mb <= 0 or s.cpu_fallback is None:
                             raise
+                        reason = "hết thời gian chờ VRAM" if isinstance(e, TimeoutError) else str(e)
+                        print(f"[fallback] {s.name} -> CPU ({reason})", flush=True)  # vào log của job
                         fn, res = s.cpu_fallback, s.cpu_res
                         lease = leases.acquire(res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel)
                     if ctx.cancel.is_set():

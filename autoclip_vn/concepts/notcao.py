@@ -81,7 +81,7 @@ def vocals_res(ctx: Ctx) -> Res:
     return Res(gpu_mb=2500) if torch_device() == "cuda" else engine.cpu(4)
 
 
-def _pitch(ctx: Ctx, vocals: Path, model: str, start: float, duration: float | None, tag_prefix: str,
+def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, tag_prefix: str,
            src_tag: str) -> tuple[np.ndarray, np.ndarray, bool]:
     inputs = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
     legacy = _pitch_cache_name(tag_prefix, model, start, duration)
@@ -95,7 +95,7 @@ def _pitch(ctx: Ctx, vocals: Path, model: str, start: float, duration: float | N
                 return False
             except Exception:  # noqa: BLE001  file cụt/hỏng -> tính lại
                 pass
-        t, f0, conf = compute_pitch(vocals, model, start, duration)
+        t, f0, conf = compute_pitch(vocals() if callable(vocals) else vocals, model, start, duration)
         np.savez_compressed(tmp, t=t, f0=f0, conf=conf)
         return True
 
@@ -127,47 +127,68 @@ def pitch_scan_res(ctx: Ctx) -> Res:
 
 
 # ---------- chọn đoạn + đo lại ----------
-def _refine_model() -> str:
-    return "full" if torch_device() == "cuda" else "tiny"  # CPU: CREPE full chậm ~7x
+def _choose(ctx: Ctx) -> dict:
+    """Bước 7_chon_doan: từ cao độ quét cả bài chọn nốt đỉnh và đoạn dẫn tới nó (thuần, rẻ)."""
+    opts: HNOptions = ctx.opts
+    src = ctx.results["audio_analysis"].source
+    ts, f0 = ctx.results["pitch_scan"]
+    midi = median_smooth(hz_to_midi(f0), 5)
+    events = sustained_notes(ts, midi)
+    stats = voice_stats(events)
+    if stats.peak is None:
+        raise RuntimeError("Không tìm thấy nốt được giữ nào — nguồn có giọng hát không?")
+    # Cần đoạn dẫn: chỉ xét nốt bắt đầu sau >= 15s (hoặc 60% pre_roll) để clip có cao trào.
+    lead = max(15.0, opts.pre_roll * 0.75)
+    late = voice_stats([e for e in events if e.start >= lead])
+    pk = late.peak or stats.peak
+    groups = sentence_groups(words_from_json3(Path(src.subtitle_path), 0, src.duration)) if src.subtitle_path else []
+    win = pick_window(pk, src.duration, opts.duration, opts.pre_roll, [g[0].start for g in groups])
+    return {"pk": pk, "win": win, "stats": stats}
+
+
+def _refine_args(win, fast: bool) -> tuple[float, float | None, str, str]:
+    """(start, duration, tag_prefix, src_tag) của lần đo lại trong đoạn."""
+    if fast:  # quét nhanh: đo trên giọng đã tách riêng cho đoạn (thời gian tính từ 0)
+        return 0.0, None, f"w{win.start:.2f}_{win.duration:.2f}_", f"w{engine.f3(win.start)}_{engine.f3(win.duration)}"
+    return win.start, win.duration, "", "vocals"
+
+
+def _refine_model(ctx: Ctx, win, fast: bool) -> str:
+    """GPU: CREPE full. CPU: tiny (full chậm ~7x) trừ khi kết quả 'full' của đoạn này đã có sẵn trong cache."""
+    if torch_device() == "cuda":
+        return "full"
+    start, dur, prefix, src_tag = _refine_args(win, fast)
+    return "full" if _pitch_have(ctx, "full", start, dur, prefix, src_tag) else "tiny"
 
 
 def pick_window_stage(ctx: Ctx) -> dict:
-    opts: HNOptions = ctx.opts
     src = ctx.results["audio_analysis"].source
     video = Path(src.video_path)
     work = ctx.work
-    ts, f0 = ctx.results["pitch_scan"]
     vocals = ctx.results["vocals"]
     fast_scan = _fast_scan()
     tr = trace.current()
     with tr.stage("7_chon_doan"):
-        midi = median_smooth(hz_to_midi(f0), 5)
-        events = sustained_notes(ts, midi)
-        stats = voice_stats(events)
-        if stats.peak is None:
-            raise RuntimeError("Không tìm thấy nốt được giữ nào — nguồn có giọng hát không?")
-        # Cần đoạn dẫn: chỉ xét nốt bắt đầu sau >= 15s (hoặc 60% pre_roll) để clip có cao trào.
-        lead = max(15.0, opts.pre_roll * 0.75)
-        late = voice_stats([e for e in events if e.start >= lead])
-        pk = late.peak or stats.peak
+        ch = _choose(ctx)
+        pk, win, stats = ch["pk"], ch["win"], ch["stats"]
         console.print(f"[green]Nốt cao nhất:[/] {pk.name} tại {pk.start:.1f}s, giữ {pk.hold:.2f}s")
-        groups = sentence_groups(words_from_json3(Path(src.subtitle_path), 0, src.duration)) if src.subtitle_path else []
-        win = pick_window(pk, src.duration, opts.duration, opts.pre_roll, [g[0].start for g in groups])
         console.print(f"[green]Đoạn:[/] {win.start:.2f}s → {win.end:.2f}s")
 
-    hit = True
     with tr.stage("7b_do_lai_chinh_xac"):
-        # Đo lại chính xác (model full) trong đoạn đã chọn, tìm lại đỉnh trong đoạn.
-        fine_model = _refine_model()
+        # Đo lại chính xác trong đoạn đã chọn, tìm lại đỉnh trong đoạn.
+        fine_model = _refine_model(ctx, win, fast_scan)
+        start, dur, prefix, src_tag = _refine_args(win, fast_scan)
         if fast_scan:
-            wv = _window_vocals(ctx, video, work, win)
-            ts, f0, hit = _pitch(ctx, wv, fine_model, 0.0, None, f"w{win.start:.2f}_{win.duration:.2f}_",
-                                 f"w{engine.f3(win.start)}_{engine.f3(win.duration)}")
+            def lyr_src(win=win):
+                return _window_vocals(ctx, video, work, win)
+
+            ts, f0, hit = _pitch(ctx, lyr_src, fine_model, start, dur, prefix, src_tag)
             ts = ts + win.start
-            lyr_src, lyr_off = wv, 0.0
+            lyr_off = 0.0
         else:
-            ts, f0, hit = _pitch(ctx, vocals, fine_model, win.start, win.duration, "", "vocals")
-            lyr_src, lyr_off = vocals, win.start
+            lyr_src = lambda: vocals  # noqa: E731
+            ts, f0, hit = _pitch(ctx, vocals, fine_model, start, dur, prefix, src_tag)
+            lyr_off = win.start
         midi = median_smooth(hz_to_midi(f0), 5)
         events = sustained_notes(ts, midi)
         fine = voice_stats([e for e in events if e.start >= win.start + 4])
@@ -197,11 +218,15 @@ def _window_vocals(ctx: Ctx, video: Path, work: Path, win) -> Path:
 
 
 def pick_window_res(ctx: Ctx) -> Res:
-    """Bước đo lại cần GPU (CREPE full; thêm Demucs khi quét nhanh) trừ khi kết quả đã có trong cache."""
+    """Đo lại cần GPU (CREPE full; thêm Demucs khi quét nhanh) trừ khi kết quả 'full' của đoạn đã có trong cache."""
+    fast = _fast_scan()
+    win = _choose(ctx)["win"]
+    start, dur, prefix, src_tag = _refine_args(win, fast)
+    if _pitch_have(ctx, "full", start, dur, prefix, src_tag):
+        return engine.cpu(1)
     if torch_device() != "cuda":
         return engine.cpu(4)
-    # Chưa biết cửa sổ trước khi chọn: xin 900MB (CREPE full), 2500MB nếu còn phải tách giọng đoạn (quét nhanh).
-    return Res(gpu_mb=2500 if _fast_scan() else 900)
+    return Res(gpu_mb=2500 if fast else 900)
 
 
 # ---------- dữ liệu panel / sự thật đo được ----------
@@ -263,7 +288,7 @@ def lyrics_stage(ctx: Ctx) -> dict:
             def wav() -> Path:
                 wv = ctx.work / f"voc_{win.start:.2f}_{win.end:.2f}.wav"
                 if not wv.exists():
-                    extract_wav(pw["lyr_src"], wv, sr=16000, start=pw["lyr_off"], duration=win.duration)
+                    extract_wav(pw["lyr_src"](), wv, sr=16000, start=pw["lyr_off"], duration=win.duration)
                 return wv
 
             console.print("[cyan]Nhận lời (faster-whisper trên giọng đã tách)…[/]")

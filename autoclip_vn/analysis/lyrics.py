@@ -120,7 +120,11 @@ def _cpu_kwargs(dev: str) -> dict:
 
 
 def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto") -> list[Word]:
-    """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Độ tin cậy trên giọng hát thấp."""
+    return words_from_whisper_ex(wav, model_size, device)[0]
+
+
+def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "auto") -> tuple[list[Word], str]:
+    """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Trả (từ, thiết bị THỰC SỰ dùng: 'cuda' | 'cpu')."""
     preload_cuda_libs()
     from faster_whisper import WhisperModel
 
@@ -148,7 +152,7 @@ def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "aut
                     tok = _clean(w.word)
                     if tok:
                         words.append(Word(w=tok, start=round(w.start, 3), end=round(max(w.end, w.start + 0.08), 3)))
-            return words
+            return words, dev
         except Exception as e:  # thiếu CUDA/cuDNN -> thử CPU
             last_err = e
     raise RuntimeError(f"faster-whisper thất bại: {last_err}")
@@ -176,11 +180,16 @@ def words_from_api(wav: Path, base_url: str, api_key: str, model: str = "whisper
     return out
 
 
-def transcribe_words(wav: Path, local_model: str | None = None) -> list[Word]:
-    """Dùng nhà cung cấp theo cài đặt: 'local' (faster-whisper) hoặc 'api'."""
+def transcribe_words_ex(wav: Path, local_model: str | None = None) -> tuple[list[Word], str]:
+    """Như transcribe_words nhưng trả thêm thiết bị thực dùng ('api' | 'cuda' | 'cpu')."""
     from .. import settings
 
     stt = settings.load()["stt"]
     if stt["provider"] == "api" and stt["base_url"] and stt["api_key"]:
-        return words_from_api(wav, stt["base_url"], stt["api_key"], stt["model"])
-    return words_from_whisper(wav, local_model or stt["local_model"])
+        return words_from_api(wav, stt["base_url"], stt["api_key"], stt["model"]), "api"
+    return words_from_whisper_ex(wav, local_model or stt["local_model"])
+
+
+def transcribe_words(wav: Path, local_model: str | None = None) -> list[Word]:
+    """Dùng nhà cung cấp theo cài đặt: 'local' (faster-whisper) hoặc 'api'."""
+    return transcribe_words_ex(wav, local_model)[0]

@@ -107,3 +107,8 @@ def installed(t: Tracer) -> Iterator[Tracer]:
         yield t
     finally:
         _current.reset(token)
+
+
+def explicit() -> Tracer | None:
+    """Tracer đã cài tường minh bởi người gọi (use/installed), hoặc None."""
+    return _current.get()

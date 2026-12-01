@@ -65,6 +65,13 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
         x = torch.from_numpy(wav.T).unsqueeze(0)
         ref = x.mean(1)
         x = (x - ref.mean()) / (ref.std() + 1e-8)
+        import random
+
+        random.seed(0)  # demucs chọn dịch (shift) ngẫu nhiên: cố định để tách giọng lặp lại được
+        np.random.seed(0)
+        torch.manual_seed(0)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(0)
         with torch.no_grad():
             stems = apply_model(model, x.to(dev), device=dev, split=True, overlap=0.15, progress=False)[0]
         stems = stems * ref.std() + ref.mean()

@@ -197,3 +197,10 @@ def test_dynamic_res_decides_at_run_time(tmp_path, runs):
               cpu_fallback=lambda c: calls.append("cpu"), cpu_res=Res(cpu_threads=2))
     Graph([s]).run(Ctx(opts="cached"), client(tmp_path, gpu_mb=0, gpu_total_mb=0), Tracer(), gpu_wait_s=0.2)
     assert calls == ["gpu"]  # không xin GPU nên không phải chờ rồi rơi về CPU
+
+
+def test_fallback_logs_one_line(tmp_path, runs, capsys):
+    s = Stage("vocals", lambda c: None, res=Res(gpu_mb=1000), cpu_fallback=lambda c: None)
+    Graph([s]).run(Ctx(), client(tmp_path, gpu_mb=0, gpu_total_mb=0), Tracer())
+    out = capsys.readouterr().out
+    assert out.count("[fallback] vocals -> CPU (") == 1

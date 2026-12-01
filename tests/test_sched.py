@@ -347,3 +347,21 @@ def test_exit_does_not_mask_original_exception(tmp_path):
             raise ValueError("orig")
     del c._delete_lease
     lease.release()
+
+
+def test_nvml_unavailable_warns_once(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    monkeypatch.setattr(sched, "_cuda_available", lambda: True)
+    monkeypatch.setattr(sched, "_warned_gpu", False)
+    read_budget()
+    read_budget()
+    err = capsys.readouterr().err
+    assert err.count("NVML") == 1 and "nvidia-ml-py" in err
+
+
+def test_no_warning_without_cuda(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    monkeypatch.setattr(sched, "_cuda_available", lambda: False)
+    monkeypatch.setattr(sched, "_warned_gpu", False)
+    read_budget()
+    assert capsys.readouterr().err == ""

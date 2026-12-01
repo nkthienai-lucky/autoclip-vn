@@ -60,9 +60,19 @@ def file_fp(path: str | Path | None) -> str:
 def legacy_file(ctx: Ctx, name: str) -> Path | None:
     """Cache cũ (work/<id>/…): bản hardlink trong store/<fp>/legacy hoặc chính file trong work."""
     for p in (ctx.store.root / ctx.source_fp / "legacy" / name, ctx.work / name):
-        if p.is_file():
+        if p.is_file() and (not name.endswith(".wav") or _wav_ok(p)):
             return p
     return None
+
+
+def _wav_ok(p: Path) -> bool:
+    """File wav cũ phải mở được và dài > 0 (file cụt do tiến trình bị giết thì bỏ)."""
+    try:
+        import soundfile as sf
+
+        return sf.info(str(p)).duration > 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def link_or_copy(src: Path, dst: Path) -> None:
@@ -96,20 +106,18 @@ def mark_cached(ctx: Ctx, graph_name: str) -> None:
 
 # ---------- bước chung: nạp nguồn + phân tích (index) ----------
 def ingest_stage(ctx: Ctx):
-    import time
-
     from .ingest import ingest
 
     tr = trace.current()
-    t0 = time.time()
+    report: dict = {}
     with tr.stage("1_nap_nguon"):
-        info, work = ingest(ctx.source, Path(ctx.opts.work_dir))
+        info, work = ingest(ctx.source, Path(ctx.opts.work_dir), report)
     ctx.work, ctx.source_fp = work, info.fp
     try:
         import_legacy(work, ctx.store)  # hardlink cache cũ: không tính lại sau di trú
     except OSError:
         pass
-    if Path(info.video_path).stat().st_ctime < t0:  # file nguồn đã có từ trước: không phải tải/chép lại
+    if not report.get("fetched"):  # không phải tải/chép: dùng lại file nguồn có sẵn
         mark_cached(ctx, "ingest")
     return info, work
 
@@ -181,10 +189,10 @@ def plan_clips_cached(ctx: Ctx, video: Path, window: Window, box, offset: float 
     from .pipeline import plan_clips
 
     inputs = {"start": f3(window.start), "end": f3(window.end), "box": list(box) if box else None,
-              "face_version": FACE_VERSION, "single_pass": True, "offset": f3(offset), "prefix": prefix}
+              "face_version": FACE_VERSION, "single_pass": ctx.single_pass, "offset": f3(offset), "prefix": prefix}
 
     def build(tmp: Path) -> bool:
-        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=True)
+        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=ctx.single_pass)
         tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
                                   ensure_ascii=False), encoding="utf-8")
         return True
@@ -203,41 +211,74 @@ def stt_identity(whisper_model: str | None) -> tuple[str, str]:
     return "local", whisper_model or stt["local_model"]
 
 
-def lyrics_inputs(window: Window, whisper_model: str | None, subs: str, src: str) -> dict:
+def lyrics_inputs(window: Window, whisper_model: str | None, subs: str, src: str, device: str) -> dict:
     provider, model = stt_identity(whisper_model)
     return {"start": f3(window.start), "end": f3(window.end), "provider": provider, "model": model,
-            "subs": subs, "src": src}
+            "subs": subs, "src": src, "device": "api" if provider == "api" else device}
+
+
+class _Redirect(Exception):
+    """Kết quả thực sự chạy trên thiết bị khác thiết bị dự kiến (vd Whisper tự rơi cuda -> cpu)."""
+
+    def __init__(self, words: list[Word], device: str) -> None:
+        self.words, self.device = words, device
+
+
+def _intended_device() -> str:
+    from .config import torch_device
+
+    return torch_device()
+
+
+def whisper_cached(ctx: Ctx, window: Window, wav_for: Callable[[], Path], whisper_model: str | None,
+                   subs: str, src: str) -> tuple[list[Word], bool]:
+    """Nhận lời cho một đoạn qua Store (khoá: đoạn, nhà cung cấp, model, phụ đề, THIẾT BỊ thực dùng).
+    Kết quả rỗng từ bản CPU (rơi từ GPU) coi là tạm thời: trả về nhưng không lưu. (words, đã có sẵn)."""
+    from .analysis.lyrics import transcribe_words_ex
+
+    def store(device: str, words: list[Word] | None, build_words) -> tuple[list[Word], bool]:
+        def build(tmp: Path) -> bool:
+            ws = words if words is not None else build_words()
+            tmp.write_text(json.dumps([w.model_dump() for w in ws], ensure_ascii=False), encoding="utf-8")
+            return True
+
+        p, hit = cached_build(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src, device),
+                              "words.json", build)
+        return [Word.model_validate(w) for w in json.loads(p.read_text(encoding="utf-8"))], hit
+
+    intended = _intended_device()
+
+    def compute() -> list[Word]:
+        try:
+            words, dev = transcribe_words_ex(wav_for(), whisper_model)
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[yellow]Bỏ qua lời bài hát:[/] {e}")
+            raise _NoCache from e
+        if dev not in (intended, "api"):
+            raise _Redirect(words, dev)
+        from .config import _force_cpu
+
+        if dev == "cpu" and not words and (intended == "cuda" or _force_cpu.get()):
+            raise _Redirect(words, dev)  # rỗng từ bản CPU dự phòng
+        return words
+
+    try:
+        return store(intended, None, compute)
+    except _NoCache:
+        return [], False
+    except _Redirect as r:
+        if r.device == "cpu" and not r.words:
+            return [], False  # rỗng từ bản CPU dự phòng: tạm thời, thử lại sau
+        return store(r.device, r.words, None)
 
 
 class _NoCache(Exception):
     """Nhận lời lỗi: trả kết quả rỗng nhưng KHÔNG ghi vào kho (lần sau thử lại)."""
 
 
-def whisper_cached(ctx: Ctx, window: Window, wav_for: Callable[[], Path], whisper_model: str | None,
-                   subs: str, src: str) -> tuple[list[Word], bool]:
-    """Nhận lời cho một đoạn qua Store (khoá: đoạn, nhà cung cấp, model, vân tay phụ đề). (words, đã có sẵn)."""
-    from .analysis.lyrics import transcribe_words
-
-    inputs = lyrics_inputs(window, whisper_model, subs, src)
-
-    def build(tmp: Path) -> bool:
-        try:
-            words = transcribe_words(wav_for(), whisper_model)
-        except Exception as e:  # noqa: BLE001
-            console.print(f"[yellow]Bỏ qua lời bài hát:[/] {e}")
-            raise _NoCache from e
-        tmp.write_text(json.dumps([w.model_dump() for w in words], ensure_ascii=False), encoding="utf-8")
-        return True
-
-    try:
-        p, hit = cached_build(ctx, "lyrics", LYRICS_VERSION, inputs, "words.json", build)
-    except _NoCache:
-        return [], False
-    return [Word.model_validate(w) for w in json.loads(p.read_text(encoding="utf-8"))], hit
-
-
 def whisper_cached_already(ctx: Ctx, window: Window, whisper_model: str | None, subs: str, src: str) -> bool:
-    return have(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src), "words.json")
+    return have(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src, _intended_device()),
+                "words.json")
 
 
 def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
@@ -294,11 +335,14 @@ def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
 
     concept = _concept(kind)
     raw = dict(opts)
+    single_pass = bool(raw.pop("single_pass", False))  # nội bộ, mặc định bộ lấy mẫu cũ (cùng bố cục như baseline)
     if kind == "single":
         raw["segments"] = 1
     o = concept.make_opts(raw)
-    tracer = Tracer(sink=sink, plan=STAGES.get(kind))
-    ctx = Ctx(opts=o, source=source, store=Store(Path(o.work_dir) / ".store"), out_dir=Path(o.out_dir),
+    existing = trace.explicit()
+    # Tracer đã cài tường minh bởi người gọi (trace.use) và không có sink riêng: dùng lại như trace.run() cũ.
+    tracer = existing if (existing is not None and sink is None) else Tracer(sink=sink, plan=STAGES.get(kind))
+    ctx = Ctx(opts=o, source=source, single_pass=single_pass, store=Store(Path(o.work_dir) / ".store"), out_dir=Path(o.out_dir),
               cancel=cancel or threading.Event(), job_id=job_id, threads=configured())
     leases = LeaseClient(settings.DATA / "studio.db")
     leases.reap()
