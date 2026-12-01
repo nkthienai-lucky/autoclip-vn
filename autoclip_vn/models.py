@@ -21,6 +21,7 @@ class SourceInfo(BaseModel):
     height: int
     fps: float
     subtitle_path: str | None = None
+    fp: str = ""
     content_box: tuple[int, int, int, int] | None = Field(
         default=None, description="Vùng hình thật (x, y, w, h) sau khi bỏ viền đen")
 
