@@ -21,7 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "device": "auto",  # auto | cpu | cuda
     "encoder": "auto",  # auto | nvenc | x264
     "cpu_threads": 0,  # 0 = tất cả
-    "max_jobs": 1,  # số job chạy song song
+    "max_jobs": 1,  # số job chạy song song (0 = tự động)
     "nvenc_sessions": 0,  # phiên NVENC đồng thời tối đa (0 = mặc định 3)
     "pitch_scan": "vocals",  # vocals (chính xác) | mix (nhanh, hợp CPU: bỏ Demucs khi quét)
     "llm": {"base_url": "", "api_key": "", "model": ""},
@@ -37,7 +37,7 @@ SPEC: dict[str, Any] = {
     "device": ("enum", {"auto", "cpu", "cuda"}),
     "encoder": ("enum", {"auto", "nvenc", "x264"}),
     "cpu_threads": ("int", (0, 256)),
-    "max_jobs": ("int", (1, 8)),
+    "max_jobs": ("int", (0, 8)),  # 0 = tự động theo nhân CPU/GPU
     "nvenc_sessions": ("int", (0, 16)),
     "pitch_scan": ("enum", {"vocals", "mix"}),
     "llm": {"base_url": ("url", 300), "api_key": ("str", 512), "model": ("str", 200)},

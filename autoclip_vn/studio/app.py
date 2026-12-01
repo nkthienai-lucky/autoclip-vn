@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import hmac
 import json
 import math
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .. import settings
@@ -28,7 +29,7 @@ from ..config import ROOT
 from ..models import EditPlan
 from . import db
 from .validate import KINDS, check_source, clean_edits, clean_options
-from .worker import Worker
+from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
@@ -232,6 +233,87 @@ def job_log(job_id: int, tail: int = 200):
     p = db.log_path(job_id)
     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-tail:] if p.exists() else []
     return PlainTextResponse("\n".join(lines))
+
+
+@app.get("/api/jobs/{job_id}/runs")
+def job_runs(job_id: int):
+    if not db.get(job_id):
+        raise HTTPException(404, "Không có job")
+    return db.list_runs(job_id)
+
+
+# ---------- Sự kiện thời gian thực (SSE) ----------
+SSE_POLL = 0.5
+SSE_KEEPALIVE = 15.0
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+_TERMINAL = ("done", "failed", "canceled")
+
+
+def _snapshot(job_id: int | None) -> dict[int, dict]:
+    jobs = [db.get(job_id)] if job_id is not None else db.list_jobs(limit=200)
+    return {j["id"]: {"job": j["id"], "kind": j["kind"], "status": j["status"], "stage": j["stage"],
+                      "progress": j["progress"]} for j in jobs if j}
+
+
+async def event_stream(request, job_id: int | None = None, poll: float = SSE_POLL, keepalive: float = SSE_KEEPALIVE):
+    """Đọc DB mỗi `poll` giây trong luồng phụ; chỉ phát khi có thay đổi; `: keepalive` mỗi `keepalive` giây."""
+    last = await asyncio.to_thread(_snapshot, job_id)
+    yield ": connected\n\n"
+    quiet = time.monotonic()
+    while not await request.is_disconnected():
+        await asyncio.sleep(poll)
+        cur = await asyncio.to_thread(_snapshot, job_id)
+        fired = False
+        for jid, ev in cur.items():
+            if last.get(jid) != ev:
+                fired = True
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                if job_id is not None and ev["status"] in _TERMINAL:
+                    return
+        last = cur
+        now = time.monotonic()
+        if fired:
+            quiet = now
+        elif now - quiet >= keepalive:
+            quiet = now
+            yield ": keepalive\n\n"
+
+
+@app.get("/api/events")
+async def events(request: Request):
+    return StreamingResponse(event_stream(request), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: int, request: Request):
+    if not await asyncio.to_thread(db.get, job_id):
+        raise HTTPException(404, "Không có job")
+    return StreamingResponse(event_stream(request, job_id), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+_lease_clients: dict[str, object] = {}
+
+
+@app.get("/api/resources")
+def resources():
+    """Ngân sách/mức dùng/lease hiện tại. Không bao giờ lỗi khi thiếu NVML (gpu_mb=0, nvml=false)."""
+    from ..sched import LeaseClient
+
+    path = settings.DATA / "studio.db"
+    db.conn()  # đảm bảo bảng tồn tại
+    lc = _lease_clients.get(str(path))
+    if lc is None:
+        lc = _lease_clients[str(path)] = LeaseClient(path)
+    try:
+        u = lc.usage()  # type: ignore[attr-defined]
+        b = lc._budget()  # type: ignore[attr-defined]
+        budget = {k: getattr(b, k) for k in ("gpu_mb", "cpu_threads", "ram_mb", "net", "nvenc", "gpu_total_mb",
+                                              "ram_total_mb")}
+        nvml = b.gpu_total_mb > 0
+        return {"budget": {**budget, "nvml": nvml}, "usage": u["held"], "leases": u["leases"],
+                "waiting": u["waiting"], "max_jobs": max_jobs(), "auto_max_jobs": auto_max_jobs()}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"Không đọc được tài nguyên: {type(e).__name__}") from e
 
 
 @app.post("/api/jobs/{job_id}/cancel")
