@@ -27,7 +27,7 @@ from .media import has_encoder, run
 from .models import Window
 from .pipeline import build_index, plan_clips, slug
 from .pitch_panel import HOT, PINK, PH, PW, PanelData, render_panel
-from .render import _q, crop_box, extract_cover, x_expr
+from .render import _q, _thread_args, crop_box, extract_cover, x_expr
 from .subtitles import sentence_groups, words_to_lines
 
 console = Console()
@@ -264,7 +264,7 @@ def _make_highnote(source: str, opts: HNOptions) -> dict:
         # Ghép: các clip crop 1080x1100 -> nối -> chồng panel phía dưới -> lớp phủ -> chữ.
         box = src.content_box or (0, 0, src.width, src.height)
         bx, by, bw, bh = box
-        cmd = ["ffmpeg", "-y", "-v", "error", "-stats"]
+        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
         for c in clips:
             cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", "-i", str(video)]
         n = len(clips)

@@ -27,6 +27,12 @@ class Graphics:
     mask_png: Path | None = None
 
 
+def _thread_args() -> list[str]:
+    from .threads import configured, ffmpeg_thread_args
+
+    return ffmpeg_thread_args(configured())
+
+
 def _even(x: float) -> int:
     v = int(round(x))
     return v - (v % 2)
@@ -98,7 +104,7 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
     src = plan.source_path
     D = plan.duration
     fps = plan.fps
-    cmd = ["ffmpeg", "-y", "-v", "error", "-stats"]
+    cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
 
     clips = plan.clips
     for c in clips:

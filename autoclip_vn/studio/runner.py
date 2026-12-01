@@ -57,10 +57,15 @@ def run_export(out_dir: Path, ratio: str) -> dict:
           f"boxblur=30:3,eq=brightness=-0.2:saturation=0.7[bg];[b]scale=-2:{h}:flags=lanczos[fg];"
           f"[bg][fg]overlay=(W-w)/2:0,format=yuv420p[v]")
     src = out_dir / "video.mp4"
-    run_with_encoder_fallback(lambda enc, tmp: ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-filter_complex", fc,
-                                                "-map", "[v]", "-map", "0:a", *enc, "-c:a", "copy",
-                                                "-movflags", "+faststart", str(tmp)], out)
+    run_with_encoder_fallback(lambda enc, tmp: export_command(src, fc, enc, tmp), out)
     return {"file": out.name, "ratio": ratio}
+
+
+def export_command(src, fc: str, enc: list[str], tmp) -> list[str]:
+    from ..threads import configured, ffmpeg_thread_args
+
+    return ["ffmpeg", "-y", "-v", "error", *ffmpeg_thread_args(configured()), "-i", str(src), "-filter_complex", fc,
+            "-map", "[v]", "-map", "0:a", *enc, "-c:a", "copy", "-movflags", "+faststart", str(tmp)]
 
 
 def main(job_id: int) -> int:

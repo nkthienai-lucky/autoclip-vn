@@ -105,11 +105,18 @@ def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_f
     return Crop(mode="face", cx=round(keys[0][1], 4), keys=[(round(t, 3), round(x, 4)) for t, x in keys])
 
 
+def _apply_caps() -> None:
+    from ..threads import apply_thread_caps, configured
+
+    apply_thread_caps(configured())
+
+
 class FaceSampler:
     def __init__(self, video: Path, sample_fps: float = 3.0, det_width: int = 640):
         import cv2
 
         self.cv2 = cv2
+        _apply_caps()
         self.cap = cv2.VideoCapture(str(video))
         self.w = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)
         self.h = self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
