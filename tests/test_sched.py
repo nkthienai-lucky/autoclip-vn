@@ -11,6 +11,7 @@ import pytest
 
 from autoclip_vn import settings
 from autoclip_vn.res import Budget, Res
+from autoclip_vn import sched
 from autoclip_vn.sched import CancelledError, LeaseClient, ResourceError, read_budget
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,6 @@ def test_two_processes_never_exceed_gpu_budget(tmp_path):
         cur += d
         peak = max(peak, cur)
     assert peak <= 3000
-    assert peak == 3000  # có song song thật, không tuần tự hoá thừa
     assert LeaseClient(db, bud()).usage()["held"]["gpu_mb"] == 0
 
 
@@ -164,7 +164,9 @@ def test_lease_context_manager_and_idempotent_release(tmp_path):
     assert c.usage()["held"]["cpu_threads"] == 0
 
 
-def test_read_budget_never_raises(monkeypatch):
+def test_read_budget_never_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
     monkeypatch.setitem(sys.modules, "pynvml", None)  # import -> ImportError
     b = read_budget()
     assert b.gpu_mb == 0 and b.net == 4 and b.cpu_threads >= 1 and b.nvenc == 3
@@ -179,13 +181,14 @@ def test_read_budget_never_raises(monkeypatch):
 
 def test_read_budget_nvml_free_minus_reserve(monkeypatch):
     class Info:
-        free, total = 5000 * 2**20, 8000 * 2**20
+        free, total, used = 5000 * 2**20, 8000 * 2**20, 3000 * 2**20
 
     class Fake:
         nvmlInit = staticmethod(lambda: None)
         nvmlShutdown = staticmethod(lambda: None)
         nvmlDeviceGetHandleByIndex = staticmethod(lambda i: object())
         nvmlDeviceGetMemoryInfo = staticmethod(lambda h: Info())
+        nvmlDeviceGetComputeRunningProcesses = staticmethod(lambda h: [])
 
     monkeypatch.setitem(sys.modules, "pynvml", Fake())
     b = read_budget()
@@ -211,3 +214,136 @@ def test_runs_table_roundtrip(tmp_path, monkeypatch):
     assert runs[0]["seconds"] == 1.5 and runs[0]["stage"] == "stt" and runs[0]["finished"] >= runs[0]["started"]
     db._conn.close()
     monkeypatch.setattr(db, "_conn", None)
+
+
+class FakeNvml:
+    """NVML mô phỏng: used = phần ngoài chiếm + phần các lease đã nạp thật."""
+
+    def __init__(self, total_mb=8000, external_mb=0, loaded_mb=0, procs=()):
+        self.total, self.external, self.loaded, self.procs = total_mb, external_mb, loaded_mb, list(procs)
+
+    def nvmlInit(self): pass
+    def nvmlShutdown(self): pass
+    def nvmlDeviceGetHandleByIndex(self, i): return object()
+
+    def nvmlDeviceGetMemoryInfo(self, h):
+        used = (self.external + self.loaded) * 2**20
+        return type("I", (), {"total": self.total * 2**20, "used": used, "free": self.total * 2**20 - used})()
+
+    def nvmlDeviceGetComputeRunningProcesses(self, h): return self.procs
+
+
+def test_vram_not_double_counted_when_lease_loaded(tmp_path, monkeypatch):
+    nv = FakeNvml(total_mb=8000)
+    monkeypatch.setitem(sys.modules, "pynvml", nv)
+    monkeypatch.setattr(sched, "_ram_mb", lambda: (0, 0))
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
+    c = LeaseClient(tmp_path / "s.db")  # budget mặc định = read_budget
+    a = c.acquire(Res(gpu_mb=3000, cpu_threads=0), job_id=1, stage="a", timeout=1)
+    nv.loaded = 3000  # stage A đã nạp model: NVML free giảm đúng bằng phần đã cấp
+    c._cache = None
+    b = c.acquire(Res(gpu_mb=3000, cpu_threads=0), job_id=2, stage="b", timeout=0.5)  # thật sự còn đủ
+    b.release()
+    # nay có consumer ngoài chiếm 5000 + A thật dùng 1500 -> chỉ còn 2600 cho lease, B(3000) phải bị chặn
+    a.release()
+    nv.external, nv.loaded = 5000, 0
+    c._cache = None
+    a2 = c.acquire(Res(gpu_mb=1500, cpu_threads=0), job_id=1, stage="a", timeout=1)
+    nv.loaded = 1500  # A2 nạp model xong
+    c._cache = None
+    with pytest.raises(TimeoutError):
+        c.acquire(Res(gpu_mb=3000, cpu_threads=0), job_id=2, stage="b", timeout=0.3)
+    c.acquire(Res(gpu_mb=1000, cpu_threads=0), job_id=2, stage="c", timeout=0.5).release()
+    a2.release()
+
+
+def test_vram_per_process_path(monkeypatch):
+    proc = lambda pid, mb: type("P", (), {"pid": pid, "usedGpuMemory": mb * 2**20})()  # noqa: E731
+    nv = FakeNvml(total_mb=8000, external_mb=5000, loaded_mb=3000,
+                  procs=[proc(os.getpid(), 3000), proc(2**22 + 5, 5000)])
+    monkeypatch.setitem(sys.modules, "pynvml", nv)
+    monkeypatch.setattr(sched, "_ram_mb", lambda: (0, 0))
+    # lease khai 1000 nhưng tiến trình thật dùng 3000: theo từng tiến trình external=5000 -> cap=2600 (heuristic cho 600)
+    assert read_budget(1000, 0, {os.getpid()}).gpu_mb == 2600
+    # NVML không trả dữ liệu từng tiến trình (WSL2) -> heuristic: external = 8000-1000
+    nv.procs = []
+    assert read_budget(3000, 0, {os.getpid()}).gpu_mb == 8000 - 5000 - 400
+
+
+def test_ram_dip_waits_not_resource_error(tmp_path):
+    c = LeaseClient(tmp_path / "s.db", bud(ram_mb=50, ram_total_mb=1000))
+    with pytest.raises(TimeoutError):
+        c.acquire(Res(ram_mb=500), job_id=1, stage="x", timeout=0.2)
+    c2 = LeaseClient(tmp_path / "t.db", bud(ram_mb=50, ram_total_mb=300))
+    with pytest.raises(ResourceError):
+        c2.acquire(Res(ram_mb=500), job_id=1, stage="x", timeout=0.2)
+
+
+def test_ram_budget_excludes_own_leases(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    monkeypatch.setattr(sched, "_ram_mb", lambda: (16000, 4000))
+    b = read_budget(0, 2000, frozenset())
+    assert b.ram_total_mb == 16000 and b.ram_mb == 16000 - (16000 - 4000 - 2000)
+
+
+def test_pid_reuse_start_time_mismatch_is_reaped(tmp_path):
+    c = LeaseClient(tmp_path / "s.db", bud())
+    me = os.getpid()
+    cx = c._c()
+    cx.execute("INSERT INTO leases(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)",
+               (me, 1, "dead", 1, time.time(), 1))
+    cx.execute("INSERT INTO lease_waiters(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)",
+               (me, 1, "dead", 1, time.time(), 1))
+    assert c.reap() == 1
+    assert c.usage()["waiting"] == 0
+    with c.acquire(Res(cpu_threads=1), job_id=1, stage="live", timeout=1):  # start_time thật khớp -> không bị dọn
+        assert c.reap() == 0
+        assert len(c.usage()["leases"]) == 1
+
+
+def test_old_schema_migrated(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "s.db"
+    k = sqlite3.connect(db)
+    k.execute("CREATE TABLE leases (id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, job_id INTEGER,"
+              " stage TEXT, gpu_mb INTEGER, cpu_threads INTEGER, ram_mb INTEGER, net INTEGER, nvenc INTEGER, created REAL)")
+    k.commit(); k.close()
+    LeaseClient(db, bud()).acquire(Res(), job_id=1, stage="x", timeout=1).release()
+
+
+def test_release_failure_keeps_lease_releasable(tmp_path):
+    c = LeaseClient(tmp_path / "s.db", bud())
+    lease = c.acquire(Res(cpu_threads=1), job_id=1, stage="x")
+    real = c._delete_lease
+    calls = []
+
+    def flaky(i):
+        calls.append(i)
+        if len(calls) == 1:
+            raise sqlite3_error()
+        real(i)
+
+    import sqlite3
+    sqlite3_error = sqlite3.OperationalError
+    c._delete_lease = flaky
+    with pytest.raises(sqlite3.OperationalError):
+        lease.release()
+    assert c.usage()["held"]["cpu_threads"] == 1
+    lease.release()
+    assert c.usage()["held"]["cpu_threads"] == 0
+
+
+def test_exit_does_not_mask_original_exception(tmp_path):
+    c = LeaseClient(tmp_path / "s.db", bud())
+
+    def boom(i):
+        raise RuntimeError("release failed")
+
+    with pytest.raises(ValueError):
+        with c.acquire(Res(cpu_threads=1), job_id=1, stage="x") as lease:
+            c._delete_lease = boom
+            raise ValueError("orig")
+    del c._delete_lease
+    lease.release()

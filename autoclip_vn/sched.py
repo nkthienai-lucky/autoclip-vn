@@ -26,12 +26,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS leases (
   id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, job_id INTEGER, stage TEXT DEFAULT '',
   gpu_mb INTEGER DEFAULT 0, cpu_threads INTEGER DEFAULT 0, ram_mb INTEGER DEFAULT 0,
-  net INTEGER DEFAULT 0, nvenc INTEGER DEFAULT 0, created REAL
+  net INTEGER DEFAULT 0, nvenc INTEGER DEFAULT 0, created REAL, start_time INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS lease_waiters (
   id INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER NOT NULL, job_id INTEGER, stage TEXT DEFAULT '',
   gpu_mb INTEGER DEFAULT 0, cpu_threads INTEGER DEFAULT 0, ram_mb INTEGER DEFAULT 0,
-  net INTEGER DEFAULT 0, nvenc INTEGER DEFAULT 0, created REAL
+  net INTEGER DEFAULT 0, nvenc INTEGER DEFAULT 0, created REAL, start_time INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, stage TEXT NOT NULL, status TEXT NOT NULL,
@@ -39,6 +39,17 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_job ON runs(job_id);
 """
+
+
+def ensure_schema(c: sqlite3.Connection) -> None:
+    """Tạo bảng nếu thiếu và di trú bản cũ (thêm start_time; 0 = không rõ -> chỉ so pid)."""
+    c.executescript(SCHEMA)
+    for t in ("leases", "lease_waiters"):
+        if "start_time" not in {r[1] for r in c.execute(f"PRAGMA table_info({t})")}:
+            try:
+                c.execute(f"ALTER TABLE {t} ADD COLUMN start_time INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:  # tiến trình khác vừa thêm
+                pass
 
 
 class ResourceError(RuntimeError):
@@ -49,17 +60,78 @@ class CancelledError(Exception):
     """Đang chờ lease thì bị huỷ."""
 
 
-def read_budget() -> Budget:
-    """Ngân sách toàn cục hiện tại. Không bao giờ ném lỗi: NVML hỏng/thiếu -> gpu_mb=0."""
-    gpu_free = gpu_total = 0
+def _start_time(pid: int) -> int:
+    """Thời điểm tiến trình khởi động (jiffies từ boot, /proc/<pid>/stat trường 22); 0 nếu không đọc được."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def _with_descendants(pids: set[int]) -> set[int]:
+    if not pids:
+        return set()
+    kids: dict[int, list[int]] = {}
+    try:
+        for d in Path("/proc").iterdir():
+            if d.name.isdigit():
+                try:
+                    ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+                except (OSError, IndexError, ValueError):
+                    continue
+                kids.setdefault(ppid, []).append(int(d.name))
+    except OSError:
+        return set(pids)
+    out, todo = set(pids), list(pids)
+    while todo:
+        for k in kids.get(todo.pop(), ()):
+            if k not in out:
+                out.add(k)
+                todo.append(k)
+    return out
+
+
+def _nvml_external_mb(pynvml, handle, used_mb: int, held_gpu_mb: int, lease_pids: set[int]) -> int:
+    """VRAM do tiến trình KHÔNG thuộc lease chiếm.
+
+    1) Theo từng tiến trình (nvmlDeviceGetComputeRunningProcesses): cộng usedGpuMemory của pid giữ lease
+       và con cháu của chúng; external = used - ours. Chỉ dùng khi NVML trả dữ liệu đầy đủ (WSL2 thường trả rỗng).
+    2) Dự phòng heuristic: external = max(0, used - tổng gpu_mb đã cấp). Vùng lạc quan: khi stage đã được cấp
+       nhưng chưa nạp hết model, used còn nhỏ hơn phần đã cấp nên external bị đánh giá thấp (có thể cấp dư
+       cho tới khi stage nạp xong); ngược lại không bao giờ đánh giá cao external.
+    """
+    try:
+        procs = list(pynvml.nvmlDeviceGetComputeRunningProcesses(handle))
+        usable = bool(procs) and all(getattr(p, "usedGpuMemory", None) is not None for p in procs)
+    except Exception:
+        procs, usable = [], False
+    if usable:
+        ours_pids = _with_descendants(lease_pids)
+        ours = sum(int(p.usedGpuMemory) for p in procs if int(p.pid) in ours_pids) // 2**20
+        return max(0, used_mb - ours)
+    return max(0, used_mb - held_gpu_mb)
+
+
+def read_budget(held_gpu_mb: int = 0, held_ram_mb: int = 0, lease_pids: set[int] | frozenset[int] = frozenset()
+                ) -> Budget:
+    """Ngân sách dành cho lease (đã trừ phần ngoài chiếm). Không bao giờ ném lỗi: NVML hỏng/thiếu -> gpu_mb=0.
+
+    held_*/lease_pids: tổng đã cấp và pid đang giữ lease (LeaseClient truyền vào) để không trừ hai lần phần
+    tài nguyên mà chính các lease đã thực sự chiếm.
+    """
+    gpu_cap = gpu_total = 0
     try:
         import pynvml
 
         pynvml.nvmlInit()
         try:
-            info = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0))
-            gpu_free = max(0, int(info.free) // 2**20 - VRAM_RESERVE_MB)
-            gpu_total = max(0, int(info.total) // 2**20 - VRAM_RESERVE_MB)
+            h = pynvml.nvmlDeviceGetHandleByIndex(0)
+            info = pynvml.nvmlDeviceGetMemoryInfo(h)
+            total_mb, used_mb = int(info.total) // 2**20, int(info.used) // 2**20
+            ext = _nvml_external_mb(pynvml, h, used_mb, held_gpu_mb, set(lease_pids))
+            gpu_total = max(0, total_mb - VRAM_RESERVE_MB)
+            gpu_cap = max(0, total_mb - ext - VRAM_RESERVE_MB)
         finally:
             try:
                 pynvml.nvmlShutdown()
@@ -68,38 +140,52 @@ def read_budget() -> Budget:
     except BaseException as e:  # noqa: BLE001 - mọi lỗi NVML (kể cả thiếu thư viện) => không có GPU
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
-        gpu_free = gpu_total = 0
+        gpu_cap = gpu_total = 0
     nvenc = DEFAULT_NVENC
     try:
-        cfg = settings.load()
-        n = int(cfg.get("nvenc_sessions", 0) or 0)
+        n = int(settings.load().get("nvenc_sessions", 0) or 0)
         if n > 0:
             nvenc = n
     except Exception:
         pass
+    ram_total, ram_avail = _ram_mb()
+    if ram_total > 0:
+        # Giống VRAM: chỉ trừ phần ngoài chiếm (used - đã cấp), không trừ hai lần phần lease đã dùng.
+        ram_ext = max(0, ram_total - ram_avail - held_ram_mb)
+        ram_cap = max(0, ram_total - ram_ext)
+    else:
+        ram_total, ram_cap = -1, 1 << 30
+    return Budget(gpu_mb=gpu_cap, cpu_threads=max(1, (os.cpu_count() or 2) - 1), ram_mb=ram_cap,
+                  net=DEFAULT_NET, nvenc=nvenc, gpu_total_mb=gpu_total, ram_total_mb=ram_total)
+
+
+def _ram_mb() -> tuple[int, int]:
+    """(tổng, khả dụng) MB; (0,0) nếu không rõ."""
     try:
         import psutil  # type: ignore
 
-        ram = int(psutil.virtual_memory().available) // 2**20
-    except Exception:
-        ram = _meminfo_available_mb()
-    return Budget(gpu_mb=gpu_free, cpu_threads=max(1, (os.cpu_count() or 2) - 1), ram_mb=ram,
-                  net=DEFAULT_NET, nvenc=nvenc, gpu_total_mb=gpu_total)
-
-
-def _meminfo_available_mb() -> int:
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) // 1024
+        vm = psutil.virtual_memory()
+        return int(vm.total) // 2**20, int(vm.available) // 2**20
     except Exception:
         pass
-    return 1 << 30  # không rõ -> không giới hạn RAM
+    try:
+        vals = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            vals[k] = int(v.split()[0]) // 1024
+        return vals["MemTotal"], vals["MemAvailable"]
+    except Exception:
+        return 0, 0
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_alive(pid: int, start_time: int = 0) -> bool:
+    """Còn sống thật sự? start_time != 0 và khác thời điểm khởi động hiện tại => pid đã bị dùng lại."""
     if pid <= 0:
         return False
+    if start_time:
+        cur = _start_time(pid)
+        if cur and cur != start_time:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -123,14 +209,18 @@ class Lease:
         with self._lock:
             if self._released:
                 return
+            self._client._delete_lease(self.id)  # ném lỗi => chưa đánh dấu, gọi lại được
             self._released = True
-        self._client._delete_lease(self.id)
 
     def __enter__(self) -> "Lease":
         return self
 
-    def __exit__(self, *exc: object) -> None:
-        self.release()
+    def __exit__(self, exc_type: object, *exc: object) -> None:
+        try:
+            self.release()
+        except Exception:
+            if exc_type is None:
+                raise  # đang có ngoại lệ gốc thì không che nó
 
 
 class LeaseClient:
@@ -151,7 +241,7 @@ class LeaseClient:
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("PRAGMA busy_timeout=30000")
-            c.executescript(SCHEMA)
+            ensure_schema(c)
             loc.conn, loc.pid = c, os.getpid()
         return loc.conn
 
@@ -173,8 +263,16 @@ class LeaseClient:
         with self._cache_lock:
             now = time.monotonic()
             if fresh or self._cache is None or now - self._cache[0] > BUDGET_TTL:
-                self._cache = (now, self.budget())
+                self._cache = (now, self._call_budget())
             return self._cache[1]
+
+    def _call_budget(self) -> Budget:
+        if self.budget is read_budget:  # mặc định: cho biết phần lease đã giữ để không trừ hai lần
+            c = self._c()
+            row = c.execute("SELECT COALESCE(SUM(gpu_mb),0),COALESCE(SUM(ram_mb),0) FROM leases").fetchone()
+            pids = {r[0] for r in c.execute("SELECT DISTINCT pid FROM leases")}
+            return read_budget(int(row[0]), int(row[1]), pids)
+        return self.budget()
 
     # ---- cấp phát ----
     @staticmethod
@@ -188,14 +286,18 @@ class LeaseClient:
                 if b.gpu_total_mb < 0:
                     continue  # không rõ tổng VRAM: chỉ chờ (VRAM bị chiếm ngoài có thể giải phóng)
                 cap = b.gpu_total_mb
+            elif d == "ram_mb" and b.ram_total_mb >= 0:
+                cap = b.ram_total_mb  # RAM khả dụng dao động tạm thời: chỉ tổng RAM mới là trần cứng
             if need > cap:
                 raise ResourceError(f"yêu cầu {d}={need} lớn hơn ngân sách tối đa {cap}")
 
     def acquire(self, res: Res, *, job_id: int | None, stage: str, timeout: float | None = None,
                 cancel: threading.Event | None = None) -> Lease:
+        """Xin lease. Người gọi nên luôn truyền timeout (timeout=None chờ vô hạn)."""
         self._check_possible(res, self._budget(fresh=True))
         deadline = None if timeout is None else time.monotonic() + timeout
         pid = os.getpid()
+        st = _start_time(pid)
         vals = tuple(getattr(res, d) for d in DIMS)
         wid: int | None = None
         last_reap = time.monotonic()
@@ -210,8 +312,8 @@ class LeaseClient:
                     nonlocal wid
                     if wid is None:
                         cur = c.execute(
-                            "INSERT INTO lease_waiters(pid,job_id,stage,gpu_mb,cpu_threads,ram_mb,net,nvenc,created)"
-                            " VALUES(?,?,?,?,?,?,?,?,?)", (pid, job_id, stage, *vals, time.time()))
+                            "INSERT INTO lease_waiters(pid,job_id,stage,gpu_mb,cpu_threads,ram_mb,net,nvenc,created,start_time)"
+                            " VALUES(?,?,?,?,?,?,?,?,?,?)", (pid, job_id, stage, *vals, time.time(), st))
                         wid = int(cur.lastrowid)
                     used = {d: 0 for d in DIMS}
                     row = c.execute("SELECT COALESCE(SUM(gpu_mb),0) g,COALESCE(SUM(cpu_threads),0) c,"
@@ -240,8 +342,8 @@ class LeaseClient:
                     if any(getattr(res, d) > free[d] or (getattr(res, d) > 0 and d in blocked) for d in DIMS):
                         return None
                     cur = c.execute(
-                        "INSERT INTO leases(pid,job_id,stage,gpu_mb,cpu_threads,ram_mb,net,nvenc,created)"
-                        " VALUES(?,?,?,?,?,?,?,?,?)", (pid, job_id, stage, *vals, time.time()))
+                        "INSERT INTO leases(pid,job_id,stage,gpu_mb,cpu_threads,ram_mb,net,nvenc,created,start_time)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?)", (pid, job_id, stage, *vals, time.time(), st))
                     c.execute("DELETE FROM lease_waiters WHERE id=?", (wid,))
                     wid = None
                     return int(cur.lastrowid)
@@ -272,15 +374,17 @@ class LeaseClient:
         self._tx(lambda c: c.execute("DELETE FROM leases WHERE id=?", (lease_id,)))
 
     def reap(self) -> int:
-        """Xoá lease (và người chờ) của pid đã chết; trả số lease đã dọn."""
+        """Xoá lease (và người chờ) của tiến trình đã chết/pid bị dùng lại; trả số lease đã dọn."""
         def run(c: sqlite3.Connection) -> int:
             n = 0
-            for r in c.execute("SELECT DISTINCT pid FROM leases").fetchall():
-                if not _pid_alive(r["pid"]):
-                    n += c.execute("DELETE FROM leases WHERE pid=?", (r["pid"],)).rowcount
-            for r in c.execute("SELECT DISTINCT pid FROM lease_waiters").fetchall():
-                if not _pid_alive(r["pid"]):
-                    c.execute("DELETE FROM lease_waiters WHERE pid=?", (r["pid"],))
+            for r in c.execute("SELECT DISTINCT pid,start_time FROM leases").fetchall():
+                if not _pid_alive(r["pid"], r["start_time"]):
+                    n += c.execute("DELETE FROM leases WHERE pid=? AND start_time=?",
+                                   (r["pid"], r["start_time"])).rowcount
+            for r in c.execute("SELECT DISTINCT pid,start_time FROM lease_waiters").fetchall():
+                if not _pid_alive(r["pid"], r["start_time"]):
+                    c.execute("DELETE FROM lease_waiters WHERE pid=? AND start_time=?",
+                              (r["pid"], r["start_time"]))
             return n
 
         return int(self._tx(run))  # type: ignore[arg-type]

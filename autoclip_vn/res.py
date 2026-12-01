@@ -23,6 +23,8 @@ class Budget:
     nvenc: int
     # Tổng VRAM tối đa có thể cấp (không phụ thuộc người khác đang chiếm). -1 = không rõ -> không từ chối nhanh theo GPU.
     gpu_total_mb: int = -1
+    # Tổng RAM tối đa có thể cấp. -1 = không rõ -> kiểm tra nhanh dùng ram_mb.
+    ram_total_mb: int = -1
 
 
 DIMS = ("gpu_mb", "cpu_threads", "ram_mb", "net", "nvenc")

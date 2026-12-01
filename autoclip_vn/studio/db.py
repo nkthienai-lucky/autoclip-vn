@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import settings
-from ..sched import SCHEMA as SCHED_SCHEMA
+from ..sched import ensure_schema as _ensure_sched_schema
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -39,7 +39,7 @@ def conn() -> sqlite3.Connection:
             _conn.execute("PRAGMA journal_mode=WAL")
             _conn.execute("PRAGMA busy_timeout=30000")
             _conn.executescript(SCHEMA)
-            _conn.executescript(SCHED_SCHEMA)
+            _ensure_sched_schema(_conn)
             cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
             if "pid" not in cols:  # di trú từ bản cũ
                 _conn.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER DEFAULT 0")
