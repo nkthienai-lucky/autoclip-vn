@@ -15,6 +15,7 @@ def configured() -> int:
 
 
 def apply_thread_caps(n: int) -> None:
+    """Biến OMP/MKL/OPENBLAS chỉ ảnh hưởng thư viện import SAU đó và tiến trình con, nên phải gọi ở đầu tiến trình, trước các import nặng."""
     if n <= 0:
         return
     for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -38,6 +39,16 @@ def ffmpeg_thread_args(n: int) -> list[str]:
     if n <= 0:
         return []
     return ["-threads", str(n), "-filter_threads", str(n), "-filter_complex_threads", str(n)]
+
+
+def ffmpeg_global_args(n: int) -> list[str]:
+    """Chỉ các cờ thật sự toàn cục (filter); đặt ngay sau `ffmpeg -y -v error`."""
+    return ["-filter_threads", str(n), "-filter_complex_threads", str(n)] if n > 0 else []
+
+
+def input_thread_args(n: int) -> list[str]:
+    """`-threads` là tuỳ chọn theo từng input: phải đặt ngay trước MỖI `-i`."""
+    return ["-threads", str(n)] if n > 0 else []
 
 
 def whisper_cpu_threads(n: int) -> int:

@@ -28,9 +28,15 @@ class Graphics:
 
 
 def _thread_args() -> list[str]:
-    from .threads import configured, ffmpeg_thread_args
+    from .threads import configured, ffmpeg_global_args
 
-    return ffmpeg_thread_args(configured())
+    return ffmpeg_global_args(configured())
+
+
+def _in_threads() -> list[str]:
+    from .threads import configured, input_thread_args
+
+    return input_thread_args(configured())
 
 
 def _even(x: float) -> int:
@@ -108,16 +114,16 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
 
     clips = plan.clips
     for c in clips:
-        cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", "-i", src]
+        cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", *_in_threads(), "-i", src]
     n = len(clips)
     a0 = n
     for seg in plan.segments:
-        cmd += ["-ss", f"{seg.window.start:.3f}", "-t", f"{seg.duration + 0.2:.3f}", "-i", src]
+        cmd += ["-ss", f"{seg.window.start:.3f}", "-t", f"{seg.duration + 0.2:.3f}", *_in_threads(), "-i", src]
     nxt = a0 + len(plan.segments)
 
     def still(p: Path, dur: float) -> int:
         nonlocal nxt, cmd
-        cmd += ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(p)]
+        cmd += ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", *_in_threads(), "-i", str(p)]
         nxt += 1
         return nxt - 1
 

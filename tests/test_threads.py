@@ -73,8 +73,9 @@ def test_export_command_global_threads(monkeypatch):
     monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "2")
     cmd = runner.export_command("in.mp4", "FC", ["-c:v", "h264_nvenc"], "o.mp4")
     assert cmd[:4] == ["ffmpeg", "-y", "-v", "error"]
-    assert cmd.index("-threads") < cmd.index("-i")
-    assert cmd.index("-threads") == 4
+    assert cmd[:4] == ["ffmpeg", "-y", "-v", "error"]
+    assert cmd[4:8] == ["-filter_threads", "2", "-filter_complex_threads", "2"]
+    assert cmd.index("-threads") == cmd.index("-i") - 2 and cmd[cmd.index("-i") - 1] == "2"
     monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
     assert "-threads" not in runner.export_command("in.mp4", "FC", [], "o.mp4")
 
@@ -83,7 +84,8 @@ def test_render_thread_args_placement(monkeypatch):
     from autoclip_vn import render
 
     monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "3")
-    assert render._thread_args() == threads.ffmpeg_thread_args(3)
+    assert render._thread_args() == threads.ffmpeg_global_args(3)
+    assert render._in_threads() == ["-threads", "3"]
     monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
     assert render._thread_args() == []
 
@@ -111,3 +113,55 @@ def test_facesampler_applies_caps(monkeypatch):
     monkeypatch.setattr(faces, "ensure_model", lambda: "m")
     faces.FaceSampler("v.mp4")
     assert got == [1]
+
+
+def _inputs_ok(cmd, n="3"):
+    idx = [i for i, a in enumerate(cmd) if a == "-i"]
+    assert idx
+    return all(cmd[i - 2:i] == ["-threads", n] for i in idx)
+
+
+def test_highnote_every_input_has_threads(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from autoclip_vn import highnote
+
+    clips = [NS(src_in=1.0, duration=2.0), NS(src_in=5.0, duration=3.0)]
+    monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "3")
+    cmd = highnote._input_args(clips, "v.mp4", "p.mp4", "o.png", 0.0, 9.0)
+    assert cmd.count("-i") == 5 and _inputs_ok(cmd)
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
+    cmd0 = highnote._input_args(clips, "v.mp4", "p.mp4", "o.png", 0.0, 9.0)
+    assert "-threads" not in cmd0 and cmd0 == [a for a in cmd if a not in ("-threads", "3")]
+
+
+def test_render_build_command_inputs(monkeypatch, tmp_path):
+    from autoclip_vn import render
+    from autoclip_vn.models import Clip, Crop, EditPlan
+
+    from autoclip_vn.models import Segment, Window
+
+    crop = Crop(mode="center")
+    seg = Segment(id="s", window=Window(start=0, end=4, score=1), title="t", start=0, clips=[
+        Clip(id="a", src_in=1.0, src_out=3.0, start=0, crop=crop),
+        Clip(id="b", src_in=5.0, src_out=7.0, start=2, crop=crop)])
+    plan = EditPlan(source_path="s.mp4", segments=[seg])
+    monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "3")
+    cmd = render.build_command(plan, 1920, 1080, None, tmp_path / "o.mp4", encoder="libx264")
+    assert _inputs_ok(cmd) and "-filter_threads" in cmd
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
+    cmd0 = render.build_command(plan, 1920, 1080, None, tmp_path / "o.mp4", encoder="libx264")
+    assert "-threads" not in cmd0 and "-filter_threads" not in cmd0
+
+
+def test_x264_env_fallback_and_settings_wins(monkeypatch):
+    from autoclip_vn import settings
+
+    base = dict(settings.load())
+    monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "4")
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 0})
+    a = config.x264_args()
+    assert a[a.index("-threads") + 1] == "4"
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 6})
+    a = config.x264_args()
+    assert a[a.index("-threads") + 1] == "6"

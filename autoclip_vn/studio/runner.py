@@ -62,9 +62,10 @@ def run_export(out_dir: Path, ratio: str) -> dict:
 
 
 def export_command(src, fc: str, enc: list[str], tmp) -> list[str]:
-    from ..threads import configured, ffmpeg_thread_args
+    from ..threads import configured, ffmpeg_global_args, input_thread_args
 
-    return ["ffmpeg", "-y", "-v", "error", *ffmpeg_thread_args(configured()), "-i", str(src), "-filter_complex", fc,
+    n = configured()
+    return ["ffmpeg", "-y", "-v", "error", *ffmpeg_global_args(n), *input_thread_args(n), "-i", str(src), "-filter_complex", fc,
             "-map", "[v]", "-map", "0:a", *enc, "-c:a", "copy", "-movflags", "+faststart", str(tmp)]
 
 
