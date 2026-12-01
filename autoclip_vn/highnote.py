@@ -27,7 +27,7 @@ from .media import has_encoder, run
 from .models import Window
 from .pipeline import build_index, plan_clips, slug
 from .pitch_panel import HOT, PINK, PH, PW, PanelData, render_panel
-from .render import _q, crop_box, extract_cover, x_expr
+from .render import _in_threads, _q, _thread_args, crop_box, extract_cover, x_expr
 from .subtitles import sentence_groups, words_to_lines
 
 console = Console()
@@ -41,6 +41,17 @@ class HNOptions:
     brand: str = "TÊN KÊNH"
     work_dir: Path = Path("work")
     out_dir: Path = Path("out")
+
+
+def _input_args(clips, video, panel, ov, win_start: float, D: float) -> list[str]:
+    """Các input của lệnh ghép; `-threads` theo từng input chỉ khi đã cấu hình."""
+    t = _in_threads()
+    out: list[str] = []
+    for c in clips:
+        out += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", *t, "-i", str(video)]
+    out += [*t, "-i", str(panel), "-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", *t, "-i", str(ov),
+            "-ss", f"{win_start:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", str(video)]
+    return out
 
 
 def pick_window(peak: NoteEvent, total: float, duration: float, pre_roll: float,
@@ -264,12 +275,9 @@ def _make_highnote(source: str, opts: HNOptions) -> dict:
         # Ghép: các clip crop 1080x1100 -> nối -> chồng panel phía dưới -> lớp phủ -> chữ.
         box = src.content_box or (0, 0, src.width, src.height)
         bx, by, bw, bh = box
-        cmd = ["ffmpeg", "-y", "-v", "error", "-stats"]
-        for c in clips:
-            cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", "-i", str(video)]
+        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
+        cmd += _input_args(clips, video, panel, ov, win.start, D)
         n = len(clips)
-        cmd += ["-i", str(panel), "-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", "-i", str(ov),
-                "-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", "-i", str(video)]
         parts = []
         for i, c in enumerate(clips):
             cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5

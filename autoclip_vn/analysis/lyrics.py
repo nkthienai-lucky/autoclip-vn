@@ -111,6 +111,14 @@ def preload_cuda_libs() -> None:
                     pass
 
 
+def _cpu_kwargs(dev: str) -> dict:
+    """cpu_threads chỉ truyền cho đường CPU; 0/không cấu hình -> mặc định của faster-whisper."""
+    from ..threads import configured, whisper_cpu_threads
+
+    n = whisper_cpu_threads(configured())
+    return {"cpu_threads": n} if dev == "cpu" and n > 0 else {}
+
+
 def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto") -> list[Word]:
     """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Độ tin cậy trên giọng hát thấp."""
     preload_cuda_libs()
@@ -124,7 +132,7 @@ def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "aut
     last_err: Exception | None = None
     for dev, ctype in attempts:
         try:
-            model = WhisperModel(model_size, device=dev, compute_type=ctype)
+            model = WhisperModel(model_size, device=dev, compute_type=ctype, **_cpu_kwargs(dev))
             import librosa
 
             audio, _ = librosa.load(str(wav), sr=16000, mono=True)  # tránh đọc qua PyAV
