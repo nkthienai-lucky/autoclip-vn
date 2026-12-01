@@ -42,13 +42,28 @@ def _hist_cuts(video: Path, start: float, end: float, fps: float = 6.0,
         if idx % step == 0:
             ok, frame = cap.retrieve()
             if ok:
-                small = cv2.resize(frame, (128, 72), interpolation=cv2.INTER_AREA)
-                hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-                h = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
-                hists.append(cv2.normalize(h, h).flatten())
+                hists.append(frame_hist(frame))
                 times.append(t)
         idx += 1
     cap.release()
+    return cuts_from_hists(times, hists, fps, hard, soft, span)
+
+
+def frame_hist(frame):
+    """Histogram HSV 8x8x8 của khung đã thu nhỏ (dùng chung cho quét 1 lượt)."""
+    import cv2
+
+    small = cv2.resize(frame, (128, 72), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    h = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
+    return cv2.normalize(h, h).flatten()
+
+
+def cuts_from_hists(times: list[float], hists: list, fps: float = 6.0,
+                    hard: float = 0.38, soft: float = 0.45, span: float = 1.0) -> list[float]:
+    import cv2
+    import numpy as np
+
     n = len(hists)
     if n < 3:
         return []
@@ -94,3 +109,10 @@ def detect_shots(video: Path, start: float, end: float) -> list[tuple[float, flo
     cuts = [c for c in merge_cuts(cuts) if start + 0.3 < c < end - 0.3]
     edges = [start] + cuts + [end]
     return merge_short(list(zip(edges[:-1], edges[1:])))
+
+
+def shots_from_cuts(cuts: list[float], start: float, end: float) -> list[tuple[float, float]]:
+    cuts = [c for c in merge_cuts(cuts) if start + 0.3 < c < end - 0.3]
+    edges = [start] + cuts + [end]
+    return merge_short(list(zip(edges[:-1], edges[1:])))
+

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+import numpy as np
 from pathlib import Path
 
 from rich.console import Console
@@ -103,18 +104,38 @@ def to_content_x(samples, box, full_w: int):
     return out
 
 
+SCAN_STEP = 0.1
+
+
 def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
-               prefix: str = "c") -> tuple[list[Clip], list[dict]]:
-    shots = detect_shots(video, window.start, window.end)
-    sampler = FaceSampler(video)
-    bw, bh = (box[2], box[3]) if box else (sampler.w, sampler.h)
+               prefix: str = "c", single_pass: bool = False) -> tuple[list[Clip], list[dict]]:
+    if single_pass:
+        from .analysis.decode import scan_window
+
+        scan = scan_window(video, window.start, window.end, box, sample_step=SCAN_STEP)
+        shots, (fw, fh) = scan.shots, scan.size
+        sampler = None
+    else:
+        shots = detect_shots(video, window.start, window.end)
+        sampler = FaceSampler(video)
+        fw, fh = sampler.w, sampler.h
+    bw, bh = (box[2], box[3]) if box else (fw, fh)
     aspect = bw / bh
     crop_frac = min(1.0, (bh * 9 / 16) / bw)  # bề rộng khung fill so với vùng hình
     clips, debug = [], []
     t = offset
     try:
         for i, (a, b) in enumerate(shots):
-            samples = sampler.sample_all(a, b, box)
+            if sampler is None:
+                n = max(2, int((b - a) * 3.0))  # cùng điểm lấy mẫu như FaceSampler cũ (3/s), chọn mẫu gần nhất
+                samples = []
+                inside = [x for x in scan.samples if a <= x[0] < b]
+                for tt in np.linspace(a + 0.05, max(a + 0.06, b - 0.05), n):
+                    grid = inside or scan.samples
+                    fs = min(grid, key=lambda x: abs(x[0] - tt))[1] if grid else []
+                    samples.append((float(tt - a), fs))
+            else:
+                samples = sampler.sample_all(a, b, box)
             crop = plan_crop(samples, aspect, crop_frac)
             clips.append(Clip(id=f"{prefix}{i + 1}", src_in=round(a, 3), src_out=round(b, 3), start=round(t, 3),
                               crop=crop))
@@ -122,7 +143,8 @@ def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
                           "with_face": sum(1 for _, fs in samples if fs), "crop": crop.model_dump()})
             t += b - a
     finally:
-        sampler.close()
+        if sampler is not None:
+            sampler.close()
     return clips, debug
 
 
