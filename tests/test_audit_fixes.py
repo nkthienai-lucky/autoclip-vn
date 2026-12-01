@@ -419,3 +419,27 @@ def test_hpss_fallback_respects_window(tmp_path, monkeypatch):
     out = vocals.separate_vocals(tmp_path / "v.mp4", tmp_path, start=2.0, duration=3.0)
     monkeypatch.setattr(builtins, "__import__", real_import)
     assert sf.info(str(out)).duration == pytest.approx(3.0, abs=0.2)
+
+
+def test_pump_reads_progress_from_stage_event(env):
+    from autoclip_vn.studio.worker import Worker
+
+    jid = db.create("analyze", "ytsearch1:x", {})
+    code = ("print('@@STAGE {\"name\":\"1_a\",\"status\":\"done\",\"sec\":1.0,\"progress\":0.25}');"
+            "print('@@STAGE {\"name\":\"2_b\",\"status\":\"start\",\"sec\":0,\"progress\":0.999}');"
+            "print('@@RESULT {\"title\":\"t\"}')")
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    w = Worker()
+    w.procs[jid] = proc
+    db.claim(jid)
+    seen = []
+    orig = db.update
+    import autoclip_vn.studio.worker as W
+
+    W.db.update = lambda i, **kw: (seen.append(kw), orig(i, **kw))[1]
+    try:
+        w._pump(db.get(jid), proc)
+    finally:
+        W.db.update = orig
+    prog = [k["progress"] for k in seen if "stage" in k and k["stage"] != "xong"]
+    assert prog == [0.25, 0.97]
