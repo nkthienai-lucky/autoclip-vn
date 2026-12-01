@@ -15,7 +15,6 @@ import traceback
 from .. import settings
 from ..config import ROOT
 from . import db
-from .runner import TOTAL
 
 
 def max_jobs() -> int:
@@ -123,7 +122,7 @@ class Worker:
         return True
 
     def _pump(self, job: dict, proc: subprocess.Popen) -> None:
-        jid, total = job["id"], TOTAL.get(job["kind"], 8)
+        jid = job["id"]
         marks, result, error, last_stat = 0, None, "", 0.0
         try:
             with open(db.log_path(jid), "w", encoding="utf-8") as log:
@@ -133,10 +132,11 @@ class Worker:
                     try:
                         if line.startswith("@@STAGE "):
                             st = json.loads(line[8:])
-                            marks += 1
-                            num = int("".join(ch for ch in st["name"].split("_")[0] if ch.isdigit()) or marks)
-                            db.update(jid, stage=st["name"], marks=marks, progress=min(0.97, num / total))
-                            log.write(f"[stage] {st['name']} {st['sec']}s\n")
+                            progress = min(0.97, float(st["progress"]))
+                            if st.get("status", "done") != "start":
+                                marks += 1
+                                log.write(f"[stage] {st['name']} {st['sec']}s\n")
+                            db.update(jid, stage=st["name"], marks=marks, progress=progress)
                             continue
                         if line.startswith("@@RESULT "):
                             result = json.loads(line[9:])

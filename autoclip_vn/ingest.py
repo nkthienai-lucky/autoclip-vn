@@ -11,6 +11,7 @@ from rich.console import Console
 
 from .media import video_info
 from .models import SourceInfo
+from .store import source_fingerprint
 
 console = Console()
 
@@ -53,7 +54,8 @@ def _ingest_file(path: Path, work_root: Path) -> tuple[SourceInfo, Path]:
     info = video_info(dst)
     return (
         SourceInfo(id=sid, title=path.stem, video_path=str(dst), duration=info["duration"],
-                   width=info["width"], height=info["height"], fps=info["fps"]),
+                   width=info["width"], height=info["height"], fps=info["fps"],
+                   fp=source_fingerprint(dst)),
         work,
     )
 
@@ -86,7 +88,7 @@ def _ingest_url(url: str, work_root: Path) -> tuple[SourceInfo, Path]:
             id=sid, title=meta.get("title", ""), uploader=meta.get("uploader") or meta.get("channel") or "",
             url=meta.get("webpage_url"), video_path=str(video), duration=info["duration"],
             width=info["width"], height=info["height"], fps=info["fps"],
-            subtitle_path=str(subtitle) if subtitle else None,
+            subtitle_path=str(subtitle) if subtitle else None, fp=source_fingerprint(video),
         ),
         work,
     )

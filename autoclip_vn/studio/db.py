@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import settings
+from ..sched import ensure_schema as _ensure_sched_schema
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -38,6 +39,7 @@ def conn() -> sqlite3.Connection:
             _conn.execute("PRAGMA journal_mode=WAL")
             _conn.execute("PRAGMA busy_timeout=30000")
             _conn.executescript(SCHEMA)
+            _ensure_sched_schema(_conn)
             cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
             if "pid" not in cols:  # di trú từ bản cũ
                 _conn.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER DEFAULT 0")
@@ -141,6 +143,25 @@ def reset_orphans() -> None:
         conn().execute("UPDATE jobs SET status='failed', error='Server dừng giữa chừng', finished=? "
                        "WHERE status='running'", (time.time(),))
         conn().commit()
+
+
+def record_run(job_id: int | None, stage: str, status: str, cached: bool, seconds: float) -> int:
+    now = time.time()
+    with _lock:
+        cur = conn().execute(
+            "INSERT INTO runs(job_id,stage,status,cached,started,finished,seconds) VALUES(?,?,?,?,?,?,?)",
+            (job_id, stage, status, 1 if cached else 0, now - seconds, now, seconds))
+        conn().commit()
+        return int(cur.lastrowid)
+
+
+def list_runs(job_id: int) -> list[dict]:
+    with _lock:
+        rows = conn().execute("SELECT * FROM runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
+        out = [dict(r) for r in rows]
+    for d in out:
+        d["cached"] = bool(d["cached"])
+    return out
 
 
 def log_path(job_id: int) -> Path:
