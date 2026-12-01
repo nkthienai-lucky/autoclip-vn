@@ -47,6 +47,11 @@ class Options:
 
 
 def build_index(source: str, work_root: Path) -> tuple[MediaIndex, Path]:
+    with trace.run():
+        return _build_index(source, work_root)
+
+
+def _build_index(source: str, work_root: Path) -> tuple[MediaIndex, Path]:
     tr = trace.current()
     with tr.stage("1_nap_nguon"):
         info, work = ingest(source, work_root)
@@ -190,6 +195,11 @@ def snap_to_lyrics(w: Window, groups: list[list[Word]], total: float,
 
 
 def make(source: str, opts: Options) -> dict:
+    with trace.run():
+        return _make(source, opts)
+
+
+def _make(source: str, opts: Options) -> dict:
     tr = trace.current()
     idx, work = build_index(source, opts.work_dir)
     src = idx.source
@@ -318,6 +328,11 @@ def _regen_words(video_path: Path, out_dir: Path, json3: list[Path], w: Window) 
 
 
 def rerender(out_dir: Path, edits: dict) -> dict:
+    with trace.run():
+        return _rerender(out_dir, edits)
+
+
+def _rerender(out_dir: Path, edits: dict) -> dict:
     """Áp chỉnh sửa của người dùng lên plan.json rồi render lại (không phân tích lại nếu không đổi đoạn).
 
     edits: hook{dark,highlight}, brand{name,tagline,collection}, layout, caption, hashtags,

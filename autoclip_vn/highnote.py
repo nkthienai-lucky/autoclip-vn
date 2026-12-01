@@ -152,6 +152,11 @@ def build_ass(hook: str, peak_name: str, callout: str, peak_t: float, lines, out
 
 
 def make_highnote(source: str, opts: HNOptions) -> dict:
+    with trace.run():
+        return _make_highnote(source, opts)
+
+
+def _make_highnote(source: str, opts: HNOptions) -> dict:
     tr = trace.current()
     idx, work = build_index(source, opts.work_dir)
     src = idx.source

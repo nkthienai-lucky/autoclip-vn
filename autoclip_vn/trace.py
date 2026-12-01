@@ -61,13 +61,39 @@ _current: contextvars.ContextVar[Tracer | None] = contextvars.ContextVar("autocl
 
 
 def use(t: Tracer) -> Tracer:
-    """Đặt tracer cho ngữ cảnh (thread) hiện tại."""
+    """Cài tracer tường minh cho ngữ cảnh hiện tại (runner/CLI)."""
     _current.set(t)
     return t
 
 
 def current() -> Tracer:
+    """Tracer đang cài; nếu chưa có trả một Tracer tạm (không sink), KHÔNG lưu vào ngữ cảnh."""
     t = _current.get()
-    if t is None:  # chưa đặt: mỗi ngữ cảnh/thread tự có một Tracer riêng
-        t = use(Tracer())
-    return t
+    return t if t is not None else Tracer()
+
+
+@contextmanager
+def run(plan: list[str] | None = None) -> Iterator[Tracer]:
+    """Một lần chạy: dùng Tracer đã cài tường minh bằng use(); nếu không, cài Tracer mới trong suốt lời gọi
+    (timings theo từng lần gọi, không cộng dồn)."""
+    t = _current.get()
+    if t is not None:
+        yield t
+        return
+    t = Tracer(plan=plan)
+    token = _current.set(t)
+    try:
+        yield t
+    finally:
+        _current.reset(token)
+
+
+def bind(fn: Callable) -> Callable:
+    """Gói fn để chạy trong bản sao ngữ cảnh chụp tại lúc bind (thread/ThreadPoolExecutor không tự kế thừa
+    ContextVar trong Python 3.12). Worker của Graph PHẢI dùng bind() để ghi vào Tracer của lần chạy cha."""
+    ctx = contextvars.copy_context()
+
+    def wrapper(*a, **kw):
+        return ctx.run(fn, *a, **kw)
+
+    return wrapper

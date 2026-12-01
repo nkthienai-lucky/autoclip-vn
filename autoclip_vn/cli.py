@@ -32,7 +32,7 @@ def make(
     out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
 ) -> None:
     """Tạo 1 video hoàn chỉnh: video.mp4, cover.jpg, caption.txt, plan.json, qa.json."""
-    tracer = trace.use(trace.Tracer())
+    trace.use(trace.Tracer())
     res = run_make(source, Options(
         duration=duration, segments=segments, start=start, layout=layout, lyrics=lyrics,
         whisper_model=whisper_model, brand=brand, tagline=tagline, collection=collection,
@@ -61,7 +61,7 @@ def notcao(
     """Concept ĐO NỐT CAO: video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất."""
     from .highnote import HNOptions, make_highnote
 
-    tracer = trace.use(trace.Tracer())
+    trace.use(trace.Tracer())
     res = make_highnote(source, HNOptions(duration=duration, pre_roll=pre_roll, brand=brand,
                                           work_dir=work_dir, out_dir=out_dir))
     qa = res["qa"]

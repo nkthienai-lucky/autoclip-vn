@@ -68,3 +68,47 @@ def test_runner_stage_tables_use_known_names():
     assert set(STAGES) == {"chorus", "single", "notcao", "rerender", "export", "analyze"}
     assert STAGES["notcao"][-1] == "12_qa_bia" and "7b_do_lai_chinh_xac" in STAGES["notcao"]
     assert STAGES["analyze"] == STAGES["chorus"][:4]
+
+
+def test_run_without_use_does_not_accumulate():
+    def fake_make():
+        with trace.run() as t:
+            with t.stage("a"):
+                pass
+            return dict(t.timings), t
+
+    (t1, a), (t2, b) = fake_make(), fake_make()
+    assert a is not b and set(t1) == {"a"} and set(t2) == {"a"}
+    assert trace.current() is not trace.current()  # không lưu mặc định ngầm
+
+
+def test_run_uses_explicit_tracer():
+    mine = Tracer()
+    trace.use(mine)
+    try:
+        with trace.run() as t:
+            assert t is mine
+    finally:
+        trace.use(None)  # type: ignore[arg-type]
+
+
+def test_bind_propagates_to_thread_and_plain_thread_does_not():
+    mine = Tracer()
+    ctx_set = threading.Event()
+
+    def outer():
+        trace.use(mine)
+
+        def work(n):
+            with trace.current().stage(n):
+                pass
+
+        ts = [threading.Thread(target=trace.bind(work), args=("bound",)), threading.Thread(target=work, args=("plain",))]
+        [x.start() for x in ts]
+        [x.join() for x in ts]
+        ctx_set.set()
+
+    th = threading.Thread(target=outer)
+    th.start()
+    th.join()
+    assert "bound" in mine.timings and "plain" not in mine.timings
