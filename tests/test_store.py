@@ -98,3 +98,34 @@ def test_import_legacy_counts_files(tmp_path):
     assert import_legacy(w, st) == 0
     fp = source_fingerprint(w / "source.mp4")
     assert (st.root / fp / "legacy" / "vocals.wav").read_bytes() == b"w"
+
+
+def test_key_normalises_int_float_and_negative_zero():
+    assert Store.key("s", 1, a=1) == Store.key("s", 1, a=1.0)
+    assert Store.key("s", 1, a=0.0) == Store.key("s", 1, a=-0.0) == Store.key("s", 1, a=0)
+    assert Store.key("s", 1, a=1.5) != Store.key("s", 1, a=1)
+
+
+def test_key_accepts_inputs_named_stage_and_version(tmp_path):
+    k = Store.key("s", 1, stage="x", version=9)
+    assert k != Store.key("s", 1, stage="y", version=9)
+    p = Store(tmp_path).get_or_build("fp_a", "s", 1, {"stage": "x", "version": 9},
+                                     lambda t: t.write_text("v"), filename="o.txt")
+    assert p.read_text() == "v"
+
+
+def test_import_legacy_skips_part_source_and_takes_window_vocals(tmp_path):
+    w = tmp_path / "work" / "vid"
+    w.mkdir(parents=True)
+    (w / "source.mp4.part").write_bytes(b"half")
+    assert import_legacy(w, Store(tmp_path / "st")) == 0
+    (w / "source.mp4").write_bytes(b"video")
+    (w / "vocals_10.00_30.00.wav").write_bytes(b"w")
+    assert import_legacy(w, Store(tmp_path / "st")) == 1
+
+
+def test_find_only_committed(tmp_path):
+    st = Store(tmp_path)
+    assert st.find("fp_a", "s", 1, {"a": 1}, "o.txt") is None
+    st.get_or_build("fp_a", "s", 1, {"a": 1}, lambda t: t.write_text("v"), filename="o.txt")
+    assert st.find("fp_a", "s", 1, {"a": 1}, "o.txt").read_text() == "v"

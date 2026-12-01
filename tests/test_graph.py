@@ -150,3 +150,50 @@ def test_max_parallel_respected(tmp_path, runs):
 
     Graph([Stage(f"s{i}", f) for i in range(6)]).run(Ctx(), client(tmp_path), Tracer(), max_parallel=2)
     assert peak[0] == 2
+
+
+def test_sibling_cancelled_recorded_as_cancelled_not_error(tmp_path, runs):
+    started = threading.Event()
+
+    def slow(c):
+        started.set()
+        c.cancel.wait(5)
+        raise CancelledError("sibling failed")
+
+    def bad(c):
+        assert started.wait(5)
+        raise KeyError("x")
+
+    with pytest.raises(KeyError):
+        Graph([Stage("slow", slow), Stage("bad", bad)]).run(Ctx(), client(tmp_path), Tracer())
+    assert {r[1]: r[2] for r in runs} == {"slow": "cancelled", "bad": "error"}
+
+
+def test_abnormal_scheduler_exit_sets_cancel_before_shutdown(tmp_path, runs, monkeypatch):
+    ctx = Ctx()
+    seen = []
+    started = threading.Event()
+
+    def worker(c):
+        started.set()
+        seen.append(c.cancel.wait(5))
+
+    real_wait = G.wait
+
+    def boom(*a, **kw):
+        assert started.wait(5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(G, "wait", boom)
+    with pytest.raises(KeyboardInterrupt):
+        Graph([Stage("w", worker)]).run(ctx, client(tmp_path), Tracer())
+    assert seen == [True] and ctx.cancel.is_set()
+    monkeypatch.setattr(G, "wait", real_wait)
+
+
+def test_dynamic_res_decides_at_run_time(tmp_path, runs):
+    calls = []
+    s = Stage("g", lambda c: calls.append("gpu"), res=lambda c: Res(cpu_threads=1) if c.opts == "cached" else Res(gpu_mb=1000),
+              cpu_fallback=lambda c: calls.append("cpu"), cpu_res=Res(cpu_threads=2))
+    Graph([s]).run(Ctx(opts="cached"), client(tmp_path, gpu_mb=0, gpu_total_mb=0), Tracer(), gpu_wait_s=0.2)
+    assert calls == ["gpu"]  # không xin GPU nên không phải chờ rồi rơi về CPU

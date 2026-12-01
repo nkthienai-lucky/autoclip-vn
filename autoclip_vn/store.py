@@ -38,7 +38,8 @@ def _norm(v):
     if isinstance(v, bool) or v is None or isinstance(v, (str, int)):
         return v
     if isinstance(v, float):
-        return round(v, 2)
+        r = round(v, 2)
+        return int(r) if r.is_integer() else r  # 1 và 1.0 cùng khoá; -0.0 -> 0
     if isinstance(v, dict):
         return {str(k): _norm(x) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
     if isinstance(v, (list, tuple)):
@@ -51,15 +52,25 @@ class Store:
         self.root = Path(root)
 
     @staticmethod
-    def key(stage: str, version: int, **inputs) -> str:
+    def _key(stage: str, version: int, inputs: dict) -> str:
         blob = json.dumps({"stage": stage, "version": version, "inputs": _norm(inputs)},
                           sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
+    @staticmethod
+    def key(stage: str, version: int, /, **inputs) -> str:
+        return Store._key(stage, version, inputs)
+
+    def find(self, source_fp: str, stage: str, version: int, inputs: dict, filename: str) -> Path | None:
+        """Artifact đã commit (có manifest) hoặc None; không dựng gì."""
+        d = self.root / source_fp / stage / self._key(stage, version, inputs)
+        out = d / filename
+        return out if (d / "manifest.json").exists() and out.exists() else None
+
     def get_or_build(self, source_fp: str, stage: str, version: int, inputs: dict,
                      build: Callable[[Path], None], *, filename: str,
                      tracer: Tracer | None = None) -> Path:
-        key = self.key(stage, version, **inputs)
+        key = self._key(stage, version, inputs)
         d = self.root / source_fp / stage / key
         out, manifest = d / filename, d / "manifest.json"
         if manifest.exists() and out.exists():
@@ -106,12 +117,12 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 def import_legacy(work_dir: Path, store: Store) -> int:
     """Nhập cache cũ work/<id>/ (index.json, vocals.wav, pitch*.npz) vào store/<fp>/legacy/ bằng hardlink."""
     work_dir = Path(work_dir)
-    srcs = sorted(work_dir.glob("source.*"))
+    srcs = sorted(p for p in work_dir.glob("source.*") if p.suffix != ".part")
     if not srcs:
         return 0
     fp = source_fingerprint(srcs[0])
     dest = store.root / fp / "legacy"
-    files = [p for p in [work_dir / "index.json", work_dir / "vocals.wav", *sorted(work_dir.glob("pitch*.npz"))]
+    files = [p for p in [work_dir / "index.json", *sorted(work_dir.glob("vocals*.wav")), *sorted(work_dir.glob("pitch*.npz"))]
              if p.is_file()]
     n = 0
     dest.mkdir(parents=True, exist_ok=True)

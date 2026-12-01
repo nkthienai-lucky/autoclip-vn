@@ -34,13 +34,6 @@ def apply_thread_caps(n: int) -> None:
         pass
 
 
-def ffmpeg_thread_args(n: int) -> list[str]:
-    """Tuỳ chọn toàn cục của ffmpeg (đặt ngay sau `ffmpeg -y -v error`)."""
-    if n <= 0:
-        return []
-    return ["-threads", str(n), "-filter_threads", str(n), "-filter_complex_threads", str(n)]
-
-
 def ffmpeg_global_args(n: int) -> list[str]:
     """Chỉ các cờ thật sự toàn cục (filter); đặt ngay sau `ffmpeg -y -v error`."""
     return ["-filter_threads", str(n), "-filter_complex_threads", str(n)] if n > 0 else []
