@@ -23,6 +23,7 @@ __all__ = ["Ctx", "Stage", "Graph"]
 class Ctx:
     results: dict[str, Any] = field(default_factory=dict)
     opts: Any = None
+    source: str = ""
     store: Store | None = None
     work: Path = Path(".")
     out_dir: Path = Path(".")

@@ -98,6 +98,14 @@ def track_pitch(vocals: Path, work: Path, model: str = "tiny", start: float = 0.
     cache = work / _pitch_cache_name(tag_prefix, model, start, duration)
     if cache.exists() and (got := _load_pitch(cache)) is not None:
         return got
+    t, f0, conf = compute_pitch(vocals, model, start, duration)
+    atomic_replace(cache, lambda tmp: np.savez_compressed(tmp, t=t, f0=f0, conf=conf))
+    return t, f0, conf
+
+
+def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
+                  duration: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Đo cao độ không cache (engine tự lưu vào Store)."""
     import librosa
 
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)
@@ -127,5 +135,4 @@ def track_pitch(vocals: Path, work: Path, model: str = "tiny", start: float = 0.
     conf = np.asarray(conf, dtype=float)[:n]
     f0 = np.where((conf > 0.5) & loud, f0[:n], 0.0)
     t = start + np.arange(len(f0)) * HOP_S
-    atomic_replace(cache, lambda tmp: np.savez_compressed(tmp, t=t, f0=f0, conf=conf))
     return t, f0, conf

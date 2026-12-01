@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextvars
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,9 +36,25 @@ def llm_config() -> LLMConfig:
     return LLMConfig(base_url=c["base_url"].rstrip("/"), api_key=c["api_key"], model=c["model"])
 
 
+_force_cpu: contextvars.ContextVar[bool] = contextvars.ContextVar("autoclip_force_cpu", default=False)
+
+
+@contextmanager
+def force_cpu():
+    """Trong khối này torch_device() luôn trả 'cpu' (bản CPU của bước GPU khi không xin được VRAM)."""
+    tok = _force_cpu.set(True)
+    try:
+        yield
+    finally:
+        _force_cpu.reset(tok)
+
+
 def torch_device() -> str:
     """'cuda' hoặc 'cpu' theo cài đặt (auto: dùng CUDA nếu có)."""
     from . import settings
+
+    if _force_cpu.get():
+        return "cpu"
 
     want = settings.load()["device"]
     if want == "cpu":

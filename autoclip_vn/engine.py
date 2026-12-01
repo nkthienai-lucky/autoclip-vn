@@ -1,0 +1,321 @@
+"""Động cơ chạy job dùng chung cho server, runner và CLI: dựng đồ thị bước của concept rồi chạy qua Graph
+(song song, nhận biết tài nguyên, cache theo nội dung qua Store)."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from rich.console import Console
+
+from . import settings, trace
+from .config import force_cpu
+from .graph import Ctx, Graph, Stage
+from .models import MediaIndex, SourceInfo, Window, Word
+from .res import Res
+from .sched import LeaseClient
+from .store import Store, import_legacy
+from .threads import configured
+from .trace import StageEvent, Tracer
+
+console = Console()
+KINDS = ("chorus", "single", "notcao", "analyze")
+INDEX_VERSION = 2  # cùng số phiên bản với MediaIndex.version
+LYRICS_VERSION = 1
+
+
+# ---------- tiện ích dùng chung cho các concept ----------
+def cpu(n: int) -> Res:
+    """Res chỉ CPU, kẹp theo ngân sách luồng của máy để máy ít nhân không bị ResourceError."""
+    return Res(cpu_threads=max(1, min(n, (os.cpu_count() or 2) - 1)))
+
+
+def cpu_variant(fn: Callable[[Ctx], Any]) -> Callable[[Ctx], Any]:
+    """Bản CPU của bước GPU: torch_device() trả 'cpu' trong suốt lời gọi (Demucs/CREPE/Whisper chạy CPU)."""
+    def run(ctx: Ctx) -> Any:
+        with force_cpu():
+            return fn(ctx)
+
+    run.__name__ = getattr(fn, "__name__", "stage") + "_cpu"
+    return run
+
+
+def f3(x: float | None) -> str | None:
+    """Số giây dạng chuỗi 3 chữ số: khoá Store làm tròn float 2 chữ số, quá thô cho biên đoạn."""
+    return None if x is None else f"{float(x):.3f}"
+
+
+def file_fp(path: str | Path | None) -> str:
+    if not path or not Path(path).is_file():
+        return ""
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()[:16]
+
+
+def legacy_file(ctx: Ctx, name: str) -> Path | None:
+    """Cache cũ (work/<id>/…): bản hardlink trong store/<fp>/legacy hoặc chính file trong work."""
+    for p in (ctx.store.root / ctx.source_fp / "legacy" / name, ctx.work / name):
+        if p.is_file():
+            return p
+    return None
+
+
+def link_or_copy(src: Path, dst: Path) -> None:
+    from .store import _link_or_copy
+
+    _link_or_copy(src, dst)
+
+
+def cached_build(ctx: Ctx, stage: str, version: int, inputs: dict, filename: str,
+                 build: Callable[[Path], bool | None]) -> tuple[Path, bool]:
+    """Store.get_or_build; trả (đường dẫn, đã có sẵn). build trả False khi chỉ nạp từ cache cũ (không tính lại)."""
+    computed: list[int] = []
+
+    def b(tmp: Path) -> None:
+        if build(tmp) is not False:
+            computed.append(1)
+
+    p = ctx.store.get_or_build(ctx.source_fp, stage, version, inputs, b, filename=filename)
+    return p, not computed
+
+
+def have(ctx: Ctx, stage: str, version: int, inputs: dict, filename: str, legacy_name: str | None = None) -> bool:
+    if ctx.store.find(ctx.source_fp, stage, version, inputs, filename) is not None:
+        return True
+    return bool(legacy_name and legacy_file(ctx, legacy_name))
+
+
+def mark_cached(ctx: Ctx, graph_name: str) -> None:
+    ctx.cached.add(graph_name)
+
+
+# ---------- bước chung: nạp nguồn + phân tích (index) ----------
+def ingest_stage(ctx: Ctx):
+    import time
+
+    from .ingest import ingest
+
+    tr = trace.current()
+    t0 = time.time()
+    with tr.stage("1_nap_nguon"):
+        info, work = ingest(ctx.source, Path(ctx.opts.work_dir))
+    ctx.work, ctx.source_fp = work, info.fp
+    try:
+        import_legacy(work, ctx.store)  # hardlink cache cũ: không tính lại sau di trú
+    except OSError:
+        pass
+    if Path(info.video_path).stat().st_ctime < t0:  # file nguồn đã có từ trước: không phải tải/chép lại
+        mark_cached(ctx, "ingest")
+    return info, work
+
+
+def _compute_index(info: SourceInfo, work: Path) -> MediaIndex:
+    from .analysis.audio import analyze_audio
+    from .analysis.lyrics import words_from_json3
+    from .media import detect_content_box, extract_wav
+    from .select import lyric_repetition
+
+    tr = trace.current()
+    with tr.stage("2_phan_tich_nhac"):
+        console.print("[cyan]Phân tích nhạc[/] (beat, năng lượng, điệp khúc)…")
+        wav = work / "audio22k.wav"
+        if not wav.exists():
+            extract_wav(Path(info.video_path), wav)  # ghi nguyên tử
+        audio = analyze_audio(wav)
+    with tr.stage("3_bo_vien_den"):
+        box = detect_content_box(Path(info.video_path), info.duration, info.width, info.height)
+    with tr.stage("4_lap_chi_muc_loi"):
+        info.content_box = box
+        if box != (0, 0, info.width, info.height):
+            console.print(f"[green]Bỏ viền đen:[/] vùng hình {box[2]}x{box[3]} tại ({box[0]},{box[1]})")
+        lyric_rep: list[float] = []
+        if info.subtitle_path:
+            all_words = words_from_json3(Path(info.subtitle_path), 0.0, info.duration)
+            lyric_rep = [round(float(v), 4) for v in lyric_repetition(all_words, info.duration, audio.grid_step)]
+        return MediaIndex(version=INDEX_VERSION, source=info, audio=audio, lyric_repetition=lyric_rep)
+
+
+def audio_analysis_stage(ctx: Ctx) -> MediaIndex:
+    info, work = ctx.results["ingest"]
+    tr = trace.current()
+
+    def build(tmp: Path) -> bool | None:
+        leg = legacy_file(ctx, "index.json")
+        if leg is not None:
+            try:
+                old = MediaIndex.model_validate_json(leg.read_text(encoding="utf-8"))
+                if old.version == INDEX_VERSION:
+                    link_or_copy(leg, tmp)
+                    return False
+            except ValueError:  # index hỏng/cụt -> dựng lại
+                console.print("[yellow]index.json hỏng, phân tích lại[/]")
+        tmp.write_text(_compute_index(info, work).model_dump_json(indent=1), encoding="utf-8")
+        return True
+
+    path, hit = cached_build(ctx, "index", INDEX_VERSION, {"subs": file_fp(info.subtitle_path)}, "index.json", build)
+    idx = MediaIndex.model_validate_json(path.read_text(encoding="utf-8"))
+    # Nguồn tươi từ ingest (đường dẫn/tiêu đề hiện tại); vùng hình lấy từ phân tích.
+    idx.source = info.model_copy(update={"content_box": idx.source.content_box})
+    if hit:
+        for name in ("2_phan_tich_nhac", "3_bo_vien_den", "4_lap_chi_muc_loi"):
+            tr.cached(name)
+        mark_cached(ctx, "audio_analysis")
+    return idx
+
+
+def index_graph() -> list[Stage]:
+    return [Stage("ingest", ingest_stage, res=Res(net=1)),
+            Stage("audio_analysis", audio_analysis_stage, deps=("ingest",), res=cpu(2))]
+
+
+# ---------- cache theo đoạn: cắt cảnh + mặt ----------
+def plan_clips_cached(ctx: Ctx, video: Path, window: Window, box, offset: float = 0.0,
+                      prefix: str = "c") -> tuple[list, list, bool]:
+    from .analysis.faces import FACE_VERSION
+    from .models import Clip
+    from .pipeline import plan_clips
+
+    inputs = {"start": f3(window.start), "end": f3(window.end), "box": list(box) if box else None,
+              "face_version": FACE_VERSION, "single_pass": True, "offset": f3(offset), "prefix": prefix}
+
+    def build(tmp: Path) -> bool:
+        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=True)
+        tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
+                                  ensure_ascii=False), encoding="utf-8")
+        return True
+
+    p, hit = cached_build(ctx, "shots_faces", FACE_VERSION, inputs, "shots.json", build)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return [Clip.model_validate(c) for c in data["clips"]], data["debug"], hit
+
+
+# ---------- cache theo đoạn: lời ----------
+def stt_identity(whisper_model: str | None) -> tuple[str, str]:
+    """(provider, model) thật sự dùng cho nhận lời, theo Cài đặt."""
+    stt = settings.load()["stt"]
+    if stt["provider"] == "api" and stt["base_url"] and stt["api_key"]:
+        return "api", stt["model"]
+    return "local", whisper_model or stt["local_model"]
+
+
+def lyrics_inputs(window: Window, whisper_model: str | None, subs: str, src: str) -> dict:
+    provider, model = stt_identity(whisper_model)
+    return {"start": f3(window.start), "end": f3(window.end), "provider": provider, "model": model,
+            "subs": subs, "src": src}
+
+
+class _NoCache(Exception):
+    """Nhận lời lỗi: trả kết quả rỗng nhưng KHÔNG ghi vào kho (lần sau thử lại)."""
+
+
+def whisper_cached(ctx: Ctx, window: Window, wav_for: Callable[[], Path], whisper_model: str | None,
+                   subs: str, src: str) -> tuple[list[Word], bool]:
+    """Nhận lời cho một đoạn qua Store (khoá: đoạn, nhà cung cấp, model, vân tay phụ đề). (words, đã có sẵn)."""
+    from .analysis.lyrics import transcribe_words
+
+    inputs = lyrics_inputs(window, whisper_model, subs, src)
+
+    def build(tmp: Path) -> bool:
+        try:
+            words = transcribe_words(wav_for(), whisper_model)
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[yellow]Bỏ qua lời bài hát:[/] {e}")
+            raise _NoCache from e
+        tmp.write_text(json.dumps([w.model_dump() for w in words], ensure_ascii=False), encoding="utf-8")
+        return True
+
+    try:
+        p, hit = cached_build(ctx, "lyrics", LYRICS_VERSION, inputs, "words.json", build)
+    except _NoCache:
+        return [], False
+    return [Word.model_validate(w) for w in json.loads(p.read_text(encoding="utf-8"))], hit
+
+
+def whisper_cached_already(ctx: Ctx, window: Window, whisper_model: str | None, subs: str, src: str) -> bool:
+    return have(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src), "words.json")
+
+
+def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
+               src: str, subs: str) -> Res:
+    """Tài nguyên cho bước lời, quyết lúc chạy: có phụ đề/đã cache thì chỉ CPU; API thì net; còn lại GPU."""
+    from .analysis.lyrics import words_from_json3
+
+    from .config import torch_device
+
+    if not enabled:
+        return cpu(1)
+    todo = []
+    for w in windows:
+        if subtitle and len(words_from_json3(Path(subtitle), w.start, w.end)) >= 4:
+            continue
+        if whisper_cached_already(ctx, w, whisper_model, subs, src):
+            continue
+        todo.append(w)
+    if not todo:
+        return cpu(1)
+    provider, _ = stt_identity(whisper_model)
+    if provider == "api":
+        return Res(net=1)
+    return Res(gpu_mb=2200) if torch_device() == "cuda" else cpu(4)
+
+
+# ---------- chạy job ----------
+def _opts(cls, raw: dict) -> Any:
+    names = {f.name for f in dataclasses.fields(cls)}
+    kw = {k: v for k, v in raw.items() if k in names}
+    for k in ("work_dir", "out_dir"):
+        if k in kw:
+            kw[k] = Path(kw[k])
+    return cls(**kw)
+
+
+def _concept(kind: str):
+    if kind in ("chorus", "single"):
+        from .concepts import chorus
+        return chorus
+    if kind == "notcao":
+        from .concepts import notcao
+        return notcao
+    if kind == "analyze":
+        from .concepts import analyze
+        return analyze
+    raise ValueError(f"Loại job không hỗ trợ: {kind}")
+
+
+def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
+            sink: Callable[[StageEvent], None] | None = None,
+            cancel: threading.Event | None = None) -> dict:
+    from .studio.runner import STAGES
+
+    concept = _concept(kind)
+    raw = dict(opts)
+    if kind == "single":
+        raw["segments"] = 1
+    o = concept.make_opts(raw)
+    tracer = Tracer(sink=sink, plan=STAGES.get(kind))
+    ctx = Ctx(opts=o, source=source, store=Store(Path(o.work_dir) / ".store"), out_dir=Path(o.out_dir),
+              cancel=cancel or threading.Event(), job_id=job_id, threads=configured())
+    leases = LeaseClient(settings.DATA / "studio.db")
+    leases.reap()
+    with trace.installed(tracer):
+        concept.build_graph(o).run(ctx, leases, tracer)
+    return concept.result(ctx, tracer)
+
+
+def build_index(source: str, work_root: Path) -> tuple[MediaIndex, Path]:
+    """Chỉ nạp nguồn + phân tích (không render); dùng tracer hiện tại."""
+    from .concepts import analyze
+
+    tracer = trace.current()
+    ctx = Ctx(opts=analyze.Opts(work_dir=Path(work_root)), source=source, store=Store(Path(work_root) / ".store"),
+              threads=configured())
+    leases = LeaseClient(settings.DATA / "studio.db")
+    leases.reap()
+    with trace.installed(tracer):
+        Graph(index_graph()).run(ctx, leases, tracer)
+    return ctx.results["audio_analysis"], ctx.work

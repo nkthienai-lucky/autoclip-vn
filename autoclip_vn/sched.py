@@ -239,9 +239,16 @@ class LeaseClient:
         if getattr(loc, "pid", None) != os.getpid() or getattr(loc, "conn", None) is None:
             c = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
             c.row_factory = sqlite3.Row
-            c.execute("PRAGMA journal_mode=WAL")
-            c.execute("PRAGMA busy_timeout=30000")
-            ensure_schema(c)
+            for attempt in range(100):  # tạo DB lần đầu từ nhiều tiến trình cùng lúc: đổi journal_mode có thể báo locked ngay
+                try:
+                    c.execute("PRAGMA journal_mode=WAL")
+                    c.execute("PRAGMA busy_timeout=30000")
+                    ensure_schema(c)
+                    break
+                except sqlite3.OperationalError as e:
+                    if "locked" not in str(e) or attempt == 99:
+                        raise
+                    time.sleep(0.1)
             loc.conn, loc.pid = c, os.getpid()
         return loc.conn
 

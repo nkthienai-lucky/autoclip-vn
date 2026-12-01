@@ -11,6 +11,7 @@ from ..models import Crop
 
 YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
              "face_detection_yunet_2023mar.onnx")
+FACE_VERSION = 1  # tăng khi đổi thuật toán cắt cảnh/tìm mặt/crop để vô hiệu cache theo đoạn
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
 
