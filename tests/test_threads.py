@@ -174,7 +174,12 @@ def test_render_panel_encode_gets_threads(monkeypatch, tmp_path):
     class P:
         def __init__(self, cmd, **kw):
             seen["cmd"] = cmd
-            self.stdin = types.SimpleNamespace(write=lambda b: None, close=lambda: None)
+            seen["frames"] = 0
+
+            def write(b):
+                seen["frames"] += 1
+
+            self.stdin = types.SimpleNamespace(write=write, close=lambda: None)
 
         def wait(self):
             return 0
@@ -182,9 +187,10 @@ def test_render_panel_encode_gets_threads(monkeypatch, tmp_path):
     monkeypatch.setattr(pitch_panel.subprocess, "Popen", P)
     monkeypatch.setattr(pitch_panel, "PitchPanel", lambda d: types.SimpleNamespace(
         frame=lambda t: types.SimpleNamespace(tobytes=lambda: b"")))
-    d = types.SimpleNamespace(duration=0.1)
+    d = types.SimpleNamespace(duration=0.2)
     monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "3")
     pitch_panel.render_panel(d, tmp_path / "o.mp4")
+    assert seen["frames"] == 6  # số khung vẫn theo duration*fps, không bị lẫn với số luồng
     c = seen["cmd"]
     assert c[c.index("-threads") + 1] == "3" and c.index("-threads") > c.index("-i")
     monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
