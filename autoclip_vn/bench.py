@@ -144,6 +144,21 @@ def _measure(load: Callable[[], object], run: Callable[[object], None]) -> dict:
             "run_s": round(run_s, 3)}
 
 
+def _measure_yunet() -> dict:
+    import cv2
+    import numpy as np
+
+    from .analysis.faces import ensure_model
+
+    path = ensure_model()
+    img = np.zeros((360, 640, 3), np.uint8)
+
+    def det(m):
+        m.setInputSize((640, 360))
+        m.detect(img)
+    return _measure(lambda: cv2.FaceDetectorYN.create(str(path), "", (640, 360)), det)
+
+
 def measure_models() -> dict:
     """Đo từng mô hình trên 10 giây âm thanh tổng hợp / 1 khung hình. Lỗi từng mô hình -> {"error": ...}."""
     import numpy as np
@@ -178,21 +193,8 @@ def measure_models() -> dict:
         return _measure(lambda: WhisperModel("medium", device="auto"),
                         lambda m: list(m.transcribe(audio, language="vi")[0]))
 
-    def yunet():
-        import cv2
-
-        path = next(iter(Path(ROOT).glob("**/*yunet*.onnx")), None)
-        if path is None:
-            raise FileNotFoundError("không thấy file yunet*.onnx")
-        img = np.zeros((360, 640, 3), np.uint8)
-
-        def det(m):
-            m.setInputSize((640, 360))
-            m.detect(img)
-        return _measure(lambda: cv2.FaceDetectorYN.create(str(path), "", (640, 360)), det)
-
     jobs = {"demucs": demucs, "crepe_tiny": crepe("tiny"), "crepe_full": crepe("full"),
-            "whisper_medium": whisper, "yunet": yunet}
+            "whisper_medium": whisper, "yunet": _measure_yunet}
     out: dict = {}
     for name in MODEL_NAMES:
         try:
