@@ -105,5 +105,61 @@ def analyze(
     console.print(f"Index: {work / 'index.json'}")
 
 
+bench_app = typer.Typer(help="Đo chuẩn hiệu năng (ghi JSON vào docs/superpowers/bench/).")
+app.add_typer(bench_app, name="bench")
+
+
+def _bench_guard(force: bool) -> None:
+    from . import bench
+
+    st = bench.gpu_status()
+    if st["gpu_busy"] and not force:
+        console.print(f"[yellow]GPU đang bận (trống {st['free_vram_mb']} MB < 2048). Kết quả chỉ mang tính tham khảo "
+                      f"(ghi gpu_busy=true); dùng --force để bỏ cảnh báo.[/]")
+
+
+@bench_app.command("stages")
+def bench_stages(
+    kind: str = typer.Argument(..., help="chorus | single | notcao"),
+    source: str = typer.Argument(...),
+    repeats: int = typer.Option(3, "--repeats"),
+    out: str = typer.Option("stages", "--out", help="Tên file JSON (không đuôi)"),
+    force: bool = typer.Option(False, "--force"),
+) -> None:
+    from . import bench
+
+    _bench_guard(force)
+    p = bench.write_result(out, bench.run_stage_bench(kind, source, repeats))
+    console.print(f"Đã ghi {p}")
+
+
+@bench_app.command("concurrency")
+def bench_concurrency(
+    kind: str = typer.Argument(...),
+    sources: list[str] = typer.Argument(...),
+    max_jobs: int = typer.Option(1, "--max-jobs"),
+    out: str = typer.Option("", "--out"),
+    force: bool = typer.Option(False, "--force"),
+) -> None:
+    from . import bench
+
+    _bench_guard(force)
+    p = bench.write_result(out or f"concurrency-{max_jobs}", bench.run_concurrency_bench(kind, sources, max_jobs))
+    console.print(f"Đã ghi {p}")
+
+
+@bench_app.command("models")
+def bench_models(
+    out: str = typer.Option("models", "--out"),
+    force: bool = typer.Option(False, "--force"),
+) -> None:
+    from . import bench
+
+    _bench_guard(force)
+    data = {**bench.gpu_status(), "models": bench.measure_models()}
+    p = bench.write_result(out, data)
+    console.print(f"Đã ghi {p}")
+
+
 if __name__ == "__main__":
     app()
