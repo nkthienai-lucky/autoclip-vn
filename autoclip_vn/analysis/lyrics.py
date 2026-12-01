@@ -1,0 +1,178 @@
+"""Lời bài hát theo từng từ: ưu tiên phụ đề YouTube (json3), dự phòng faster-whisper."""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from pathlib import Path
+
+from ..models import Word
+
+
+def nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
+_NOISE = re.compile(r"^\[.*\]$|^\(.*\)$|^♪+$")
+
+
+def _clean(tok: str) -> str:
+    tok = re.sub(r"[♪♫♬♩🎵🎶]", "", nfc(tok)).strip()
+    return "" if _NOISE.match(tok) else tok
+
+
+_BRACKETS = re.compile(r"\[[^\]]*\]|\([^)]*\)|>>|&gt;&gt;")
+
+
+def strip_annotations(tokens: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """Bỏ chú thích kiểu [âm nhạc], (vỗ tay), >> kể cả khi bị tách thành nhiều token."""
+    out, depth = [], 0
+    for tok, s, e in tokens:
+        t = tok.strip()
+        if t in (">>", "&gt;&gt;"):
+            continue
+        opened = t.count("[") + t.count("(")
+        closed = t.count("]") + t.count(")")
+        if depth == 0 and opened == 0 and closed == 0:
+            out.append((tok, s, e))
+        depth = max(0, depth + opened - closed)
+    return out
+
+
+def words_from_json3(path: Path, start: float, end: float) -> list[Word]:
+    """Đọc json3 của YouTube, trả các từ nằm trong [start, end), thời gian tương đối với start."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    words: list[Word] = []
+    for ev in data.get("events", []):
+        segs = ev.get("segs")
+        if not segs or "tStartMs" not in ev:
+            continue
+        t0 = ev["tStartMs"] / 1000
+        dur = ev.get("dDurationMs", 2000) / 1000
+        texts = [(s.get("utf8", ""), s.get("tOffsetMs")) for s in segs]
+        if len(texts) > 1 and any(off is not None for _, off in texts[1:]):
+            # Phụ đề tự động: mỗi seg là 1 từ có offset riêng.
+            starts = [t0 + (off or 0) / 1000 for _, off in texts]
+            raw = [(txt, starts[i], starts[i + 1] if i + 1 < len(starts) else t0 + dur)
+                   for i, (txt, _) in enumerate(texts)]
+            for txt, ws, we in strip_annotations(raw):
+                tok = _clean(txt)
+                if tok:
+                    words.append(Word(w=tok, start=ws, end=max(ws + 0.08, we)))
+        else:
+            # Phụ đề thủ công: cả dòng, chia đều thời gian theo số âm tiết.
+            line = _BRACKETS.sub(" ", nfc("".join(t for t, _ in texts).replace("\n", " ")))
+            toks = [c for c in (_clean(t) for t in line.split()) if c]
+            if not toks:
+                continue
+            # Dòng kéo dài (ngân, nhạc dạo) không có nghĩa là từ dài -> giới hạn 0.6s/từ.
+            per = min(dur / len(toks), 0.6)
+            for i, tok in enumerate(toks):
+                words.append(Word(w=tok, start=t0 + i * per, end=t0 + (i + 1) * per))
+    return shift_words(words, start, end)
+
+
+def shift_words(words: list[Word], start: float, end: float) -> list[Word]:
+    out = []
+    for w in words:
+        if w.end <= start or w.start >= end:
+            continue
+        s, e = max(w.start, start) - start, min(w.end, end) - start
+        if e - s >= 0.05:
+            out.append(Word(w=w.w, start=round(s, 3), end=round(e, 3)))
+    return out
+
+
+def _is_hallucination(text: str) -> bool:
+    t = text.lower()
+    bad = ("subscribe", "đăng ký kênh", "cảm ơn các bạn đã theo dõi", "hãy like", "ghiền mì gõ")
+    if any(b in t for b in bad):
+        return True
+    toks = t.split()
+    return len(toks) >= 6 and len(set(toks)) / len(toks) < 0.3  # lặp vòng
+
+
+def preload_cuda_libs() -> None:
+    """ctranslate2 cần libcublas/cudnn của CUDA 12; dùng bản đi kèm gói torch (nvidia-*-cu12) nếu có."""
+    import ctypes
+    import glob
+    import importlib.util
+
+    for pkg, pat in (("nvidia.cublas", "libcublas*.so.12"), ("nvidia.cudnn", "libcudnn*.so.9")):
+        spec = importlib.util.find_spec(pkg)
+        if not spec or not spec.submodule_search_locations:
+            continue
+        for d in spec.submodule_search_locations:
+            for lib in sorted(glob.glob(f"{d}/lib/{pat}")):
+                try:
+                    ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass
+
+
+def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto") -> list[Word]:
+    """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Độ tin cậy trên giọng hát thấp."""
+    preload_cuda_libs()
+    from faster_whisper import WhisperModel
+
+    from ..config import torch_device
+
+    if device == "auto":
+        device = torch_device()
+    attempts = [("cuda", "float16"), ("cpu", "int8")] if device == "cuda" else [("cpu", "int8")]
+    last_err: Exception | None = None
+    for dev, ctype in attempts:
+        try:
+            model = WhisperModel(model_size, device=dev, compute_type=ctype)
+            import librosa
+
+            audio, _ = librosa.load(str(wav), sr=16000, mono=True)  # tránh đọc qua PyAV
+            segments, _ = model.transcribe(
+                audio, language="vi", word_timestamps=True, vad_filter=True,
+                condition_on_previous_text=False, beam_size=5,
+            )
+            words: list[Word] = []
+            for seg in segments:
+                if seg.no_speech_prob > 0.6 or seg.avg_logprob < -1.2 or _is_hallucination(seg.text):
+                    continue
+                for w in seg.words or []:
+                    tok = _clean(w.word)
+                    if tok:
+                        words.append(Word(w=tok, start=round(w.start, 3), end=round(max(w.end, w.start + 0.08), 3)))
+            return words
+        except Exception as e:  # thiếu CUDA/cuDNN -> thử CPU
+            last_err = e
+    raise RuntimeError(f"faster-whisper thất bại: {last_err}")
+
+
+def words_from_api(wav: Path, base_url: str, api_key: str, model: str = "whisper-1") -> list[Word]:
+    """Nhận lời qua API tương thích OpenAI (/audio/transcriptions, timestamp theo từ)."""
+    import httpx
+
+    with open(wav, "rb") as f:
+        r = httpx.post(
+            f"{base_url.rstrip('/')}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            files={"file": (Path(wav).name, f, "audio/wav")},
+            data={"model": model, "language": "vi", "response_format": "verbose_json",
+                  "timestamp_granularities[]": "word"},
+            timeout=180,
+        )
+    r.raise_for_status()
+    out = []
+    for w in r.json().get("words", []):
+        tok = _clean(w.get("word", ""))
+        if tok:
+            out.append(Word(w=tok, start=round(w["start"], 3), end=round(max(w["end"], w["start"] + 0.08), 3)))
+    return out
+
+
+def transcribe_words(wav: Path, local_model: str | None = None) -> list[Word]:
+    """Dùng nhà cung cấp theo cài đặt: 'local' (faster-whisper) hoặc 'api'."""
+    from .. import settings
+
+    stt = settings.load()["stt"]
+    if stt["provider"] == "api" and stt["base_url"] and stt["api_key"]:
+        return words_from_api(wav, stt["base_url"], stt["api_key"], stt["model"])
+    return words_from_whisper(wav, local_model or stt["local_model"])

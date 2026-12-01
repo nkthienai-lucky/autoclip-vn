@@ -1,0 +1,149 @@
+"""Kho công việc/dự án (SQLite)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import settings
+
+_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL, source TEXT NOT NULL, options TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | failed | canceled
+  stage TEXT DEFAULT '', marks INTEGER DEFAULT 0, progress REAL DEFAULT 0,
+  title TEXT DEFAULT '', out_dir TEXT DEFAULT '', result TEXT DEFAULT '', error TEXT DEFAULT '',
+  batch TEXT DEFAULT '', parent INTEGER, created REAL, started REAL, finished REAL, pid INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+"""
+
+
+def conn() -> sqlite3.Connection:
+    global _conn
+    with _lock:
+        if _conn is None:
+            settings.DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _conn = sqlite3.connect(settings.DATA / "studio.db", check_same_thread=False, timeout=30)
+            _conn.row_factory = sqlite3.Row
+            _conn.execute("PRAGMA journal_mode=WAL")
+            _conn.execute("PRAGMA busy_timeout=30000")
+            _conn.executescript(SCHEMA)
+            cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
+            if "pid" not in cols:  # di trú từ bản cũ
+                _conn.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER DEFAULT 0")
+            os.chmod(settings.DATA / "studio.db", 0o600)
+        return _conn
+
+
+def _row(r: sqlite3.Row | None) -> dict | None:
+    if r is None:
+        return None
+    d = dict(r)
+    d["options"] = json.loads(d["options"] or "{}")
+    d["result"] = json.loads(d["result"]) if d["result"] else None
+    return d
+
+
+def create(kind: str, source: str, options: dict, batch: str = "", parent: int | None = None,
+           out_dir: str = "", title: str = "") -> int:
+    with _lock:
+        cur = conn().execute(
+            "INSERT INTO jobs(kind,source,options,batch,parent,out_dir,title,created) VALUES(?,?,?,?,?,?,?,?)",
+            (kind, source, json.dumps(options, ensure_ascii=False), batch, parent, out_dir, title, time.time()))
+        conn().commit()
+        return int(cur.lastrowid)
+
+
+def get(job_id: int) -> dict | None:
+    with _lock:
+        return _row(conn().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+
+def update(job_id: int, **fields: Any) -> None:
+    if not fields:
+        return
+    for k in ("result",):
+        if k in fields and not isinstance(fields[k], str):
+            fields[k] = json.dumps(fields[k], ensure_ascii=False)
+    sets = ",".join(f"{k}=?" for k in fields)
+    with _lock:
+        conn().execute(f"UPDATE jobs SET {sets} WHERE id=?", (*fields.values(), job_id))
+        conn().commit()
+
+
+def list_jobs(status: list[str] | None = None, kinds: list[str] | None = None, limit: int = 200) -> list[dict]:
+    q, args = "SELECT * FROM jobs WHERE 1=1", []
+    if status:
+        q += f" AND status IN ({','.join('?' * len(status))})"
+        args += status
+    if kinds:
+        q += f" AND kind IN ({','.join('?' * len(kinds))})"
+        args += kinds
+    q += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with _lock:
+        return [_row(r) for r in conn().execute(q, args).fetchall()]  # type: ignore[misc]
+
+
+def queued(limit: int) -> list[dict]:
+    with _lock:
+        rows = conn().execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT ?", (limit,)).fetchall()
+        return [_row(r) for r in rows]  # type: ignore[misc]
+
+
+def delete(job_id: int) -> None:
+    with _lock:
+        conn().execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        conn().commit()
+
+
+def claim(job_id: int) -> bool:
+    """Chuyển queued -> running nguyên tử; False nếu job đã bị huỷ/đổi trạng thái (tránh ghi đè lệnh huỷ)."""
+    with _lock:
+        cur = conn().execute("UPDATE jobs SET status='running', started=?, stage='khởi động', marks=0, progress=0 "
+                             "WHERE id=? AND status='queued'", (time.time(), job_id))
+        conn().commit()
+        return cur.rowcount == 1
+
+
+def out_dir_busy(out_dir: str, exclude: int | None = None) -> bool:
+    """Có job nào khác đang chạy trên cùng thư mục kết quả không."""
+    if not out_dir:
+        return False
+    with _lock:
+        row = conn().execute("SELECT 1 FROM jobs WHERE out_dir=? AND status='running' AND id!=? LIMIT 1",
+                             (out_dir, exclude or -1)).fetchone()
+        return row is not None
+
+
+def reset_orphans() -> None:
+    """Job đang chạy khi server tắt đột ngột -> kill tiến trình con còn sống rồi đánh dấu lỗi."""
+    import signal
+
+    with _lock:
+        for r in conn().execute("SELECT id,pid FROM jobs WHERE status='running' AND pid>0").fetchall():
+            try:
+                cmd = Path(f"/proc/{r['pid']}/cmdline").read_bytes()
+                if b"autoclip_vn.studio.runner" in cmd:
+                    os.killpg(r["pid"], signal.SIGTERM)
+            except (OSError, ProcessLookupError):
+                pass
+        conn().execute("UPDATE jobs SET status='failed', error='Server dừng giữa chừng', finished=? "
+                       "WHERE status='running'", (time.time(),))
+        conn().commit()
+
+
+def log_path(job_id: int) -> Path:
+    d = settings.DATA / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{job_id}.log"

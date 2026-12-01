@@ -1,0 +1,82 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from autoclip_vn import settings
+from autoclip_vn.studio import db
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+    for k in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "AUTOCLIP_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    from autoclip_vn.studio import app as appmod
+
+    appmod._fails.clear()
+    return TestClient(appmod.app)  # không dùng `with` -> không bật worker nền
+
+
+def test_settings_mask_and_keep_secret(client):
+    r = client.put("/api/settings", json={"llm": {"base_url": "https://x/v1/", "api_key": "sk-secret", "model": "m"},
+                                          "device": "cpu"})
+    d = r.json()
+    assert d["llm"]["api_key"] == "***" and d["llm"]["base_url"] == "https://x/v1" and d["device"] == "cpu"
+    client.put("/api/settings", json={"llm": {"api_key": "***", "model": "m2"}})  # '***' không ghi đè khoá
+    assert settings.load()["llm"]["api_key"] == "sk-secret" and settings.load()["llm"]["model"] == "m2"
+    assert (settings.SETTINGS_FILE.stat().st_mode & 0o777) == 0o600
+
+
+def test_jobs_batch_and_lifecycle(client):
+    r = client.post("/api/jobs", json={"kind": "notcao", "sources": ["ytsearch1:a", " ", "https://example.com/b"], "options": {"duration": 30}}).json()
+    assert len(r["ids"]) == 2 and r["batch"]
+    jobs = client.get("/api/jobs").json()
+    assert {j["source"] for j in jobs} == {"ytsearch1:a", "https://example.com/b"} and all(j["status"] == "queued" for j in jobs)
+    assert jobs[0]["options"]["duration"] == 30
+    assert client.post("/api/jobs", json={"kind": "bad", "sources": ["ytsearch1:a"]}).status_code == 422
+    assert client.post("/api/jobs", json={"kind": "single", "sources": []}).status_code == 400
+    jid = r["ids"][0]
+    assert client.post(f"/api/jobs/{jid}/cancel").json()["canceled"] is True
+    assert client.get(f"/api/jobs/{jid}").json()["status"] == "canceled"
+    assert client.delete(f"/api/jobs/{jid}").status_code == 200
+    assert client.get(f"/api/jobs/{jid}").status_code == 404
+
+
+def test_auth_token(client):
+    client.put("/api/settings", json={"access_token": "abc"})
+    assert client.get("/api/jobs").status_code == 401
+    assert client.get("/api/auth").json()["required"] is True
+    assert client.post("/api/login", json={"token": "bad"}).status_code == 401
+    assert client.post("/api/login", json={"token": "abc"}).status_code == 200
+    assert client.get("/api/jobs").status_code == 200  # cookie được giữ
+    assert client.get("/").status_code == 200
+
+
+def test_files_path_traversal_blocked(client, tmp_path):
+    from autoclip_vn.config import ROOT
+
+    d = ROOT / "out" / "_pytest_proj"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        (d / "video.mp4").write_bytes(b"x")
+        jid = db.create("single", "ytsearch1:s", {}, out_dir=str(d))
+        assert client.get(f"/files/{jid}/video.mp4").status_code == 200
+        assert client.get(f"/files/{jid}/..%2F..%2Fpyproject.toml").status_code in (400, 404)
+        outside = db.create("single", "s", {}, out_dir=str(tmp_path))
+        assert client.get(f"/files/{outside}/video.mp4").status_code == 403
+    finally:
+        (d / "video.mp4").unlink(missing_ok=True)
+        d.rmdir()
+
+
+def test_stt_dispatch_uses_api_when_configured(monkeypatch, tmp_path):
+    from autoclip_vn.analysis import lyrics
+
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "s.json")
+    settings.save({"stt": {"provider": "api", "base_url": "http://x", "api_key": "k", "model": "whisper-1"}})
+    called = {}
+    monkeypatch.setattr(lyrics, "words_from_api", lambda wav, b, k, m: called.update(b=b, m=m) or [])
+    lyrics.transcribe_words(tmp_path / "a.wav")
+    assert called == {"b": "http://x", "m": "whisper-1"}

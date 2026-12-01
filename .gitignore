@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+work/
+out/
+assets/models/*
+!assets/models/.gitkeep
+
+# Studio
+data/
+out/

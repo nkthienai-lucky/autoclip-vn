@@ -1,0 +1,142 @@
+"""Nạp nguồn: link (yt-dlp) hoặc file cục bộ -> work/<id>/source.mp4 (+ phụ đề json3 nếu có)."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+from pathlib import Path
+
+from rich.console import Console
+
+from .media import video_info
+from .models import SourceInfo
+
+console = Console()
+
+
+def _is_url(s: str) -> bool:
+    return bool(re.match(r"^(https?://|ytsearch\d*:)", s))
+
+
+def _safe_id(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", s)[:64]
+
+
+def ingest(source: str, work_root: Path) -> tuple[SourceInfo, Path]:
+    """Trả về (SourceInfo, thư mục làm việc). Có cache: chạy lại không tải lại."""
+    work_root.mkdir(parents=True, exist_ok=True)
+    if _is_url(source):
+        return _ingest_url(source, work_root)
+    return _ingest_file(Path(source), work_root)
+
+
+ALLOWED_EXT = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"}
+
+
+def _ingest_file(path: Path, work_root: Path) -> tuple[SourceInfo, Path]:
+    if not path.exists():
+        raise FileNotFoundError(path)
+    if path.suffix.lower() not in ALLOWED_EXT:
+        raise ValueError(f"Định dạng file không được hỗ trợ: {path.suffix or '(không đuôi)'}")
+    h = hashlib.sha1()
+    with path.open("rb") as f:
+        h.update(f.read(8 * 1024 * 1024))
+    h.update(str(path.stat().st_size).encode())
+    sid = f"file_{h.hexdigest()[:12]}"
+    work = work_root / sid
+    work.mkdir(exist_ok=True)
+    dst = work / f"source{path.suffix.lower() or '.mp4'}"
+    from .cachefs import build_once
+
+    build_once(dst, lambda tmp: shutil.copy2(path, tmp), valid=lambda p: p.stat().st_size == path.stat().st_size)
+    info = video_info(dst)
+    return (
+        SourceInfo(id=sid, title=path.stem, video_path=str(dst), duration=info["duration"],
+                   width=info["width"], height=info["height"], fps=info["fps"]),
+        work,
+    )
+
+
+def _ingest_url(url: str, work_root: Path) -> tuple[SourceInfo, Path]:
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
+        meta = ydl.extract_info(url, download=False)
+    if meta.get("_type") == "playlist":
+        entries = [e for e in (meta.get("entries") or []) if e]
+        if not entries:
+            raise RuntimeError("Không tìm thấy kết quả nào cho nguồn này")
+        meta = entries[0]
+    sid = _safe_id(f"{meta.get('extractor_key', 'web')}_{meta['id']}")
+    work = work_root / sid
+    work.mkdir(exist_ok=True)
+    video = work / "source.mp4"
+
+    from .cachefs import locked
+
+    with locked(video):  # job khác cùng URL đợi ở đây rồi dùng lại file đã tải
+        if not video.exists():
+            _download_video(meta, work, video)
+
+    subtitle = _download_subs(meta, work)
+    info = video_info(video)
+    return (
+        SourceInfo(
+            id=sid, title=meta.get("title", ""), uploader=meta.get("uploader") or meta.get("channel") or "",
+            url=meta.get("webpage_url"), video_path=str(video), duration=info["duration"],
+            width=info["width"], height=info["height"], fps=info["fps"],
+            subtitle_path=str(subtitle) if subtitle else None,
+        ),
+        work,
+    )
+
+
+def _download_video(meta: dict, work: Path, video: Path) -> None:
+    import yt_dlp
+
+    console.print(f"[cyan]Tải:[/] {meta.get('title')}")
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        # Ưu tiên ≤1080p, mp4/m4a để ghép không cần encode lại.
+        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+        "merge_output_format": "mp4",
+        "outtmpl": str(work / "source.%(ext)s"),
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.download([meta["webpage_url"]])
+    if not video.exists():
+        cands = sorted(c for c in work.glob("source.*") if c.suffix != ".part")
+        if not cands:
+            raise RuntimeError("yt-dlp không tạo ra file video")
+        cands[0].rename(video)
+
+
+def _download_subs(meta: dict, work: Path) -> Path | None:
+    existing = sorted(work.glob("subs*.json3"))
+    if existing:
+        return existing[0]
+    langs = list((meta.get("subtitles") or {}).keys()) + list((meta.get("automatic_captions") or {}).keys())
+    # Ưu tiên phụ đề thủ công tiếng Việt, sau đó phụ đề tự động gốc tiếng Việt.
+    wanted = [l for l in ("vi", "vi-VN", "vi-orig") if l in langs]
+    if not wanted:
+        return None
+    import yt_dlp
+
+    opts = {
+        "quiet": True, "no_warnings": True, "skip_download": True,
+        "writesubtitles": True, "writeautomaticsub": True,
+        "subtitleslangs": wanted[:1], "subtitlesformat": "json3",
+        "outtmpl": str(work / "subs.%(ext)s"),
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([meta["webpage_url"]])
+    except Exception as e:  # phụ đề là tuỳ chọn
+        console.print(f"[yellow]Không tải được phụ đề:[/] {e}")
+        return None
+    found = sorted(work.glob("subs*.json3"))
+    return found[0] if found else None

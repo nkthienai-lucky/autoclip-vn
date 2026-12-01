@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "assets"
+FONTS_DIR = ASSETS / "fonts"
+MODELS_DIR = ASSETS / "models"
+
+OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30
+
+load_dotenv(ROOT / ".env")
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    base_url: str
+    api_key: str
+    model: str
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.base_url and self.api_key and self.model)
+
+
+def llm_config() -> LLMConfig:
+    from . import settings
+
+    c = settings.load()["llm"]
+    return LLMConfig(base_url=c["base_url"].rstrip("/"), api_key=c["api_key"], model=c["model"])
+
+
+def torch_device() -> str:
+    """'cuda' hoặc 'cpu' theo cài đặt (auto: dùng CUDA nếu có)."""
+    from . import settings
+
+    want = settings.load()["device"]
+    if want == "cpu":
+        return "cpu"
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
+def x264_args() -> list[str]:
+    from . import settings
+
+    try:
+        threads = int(settings.load()["cpu_threads"])
+    except (TypeError, ValueError):
+        threads = 0
+    return ["-c:v", "libx264", "-preset", "veryfast" if torch_device() == "cpu" else "medium", "-crf", "20",
+            "-maxrate", "15M", "-bufsize", "20M", "-profile:v", "high"] + (["-threads", str(threads)] if threads else [])
+
+
+def video_encoder_args() -> list[str]:
+    """H.264: NVENC chỉ khi được phép VÀ đang dùng GPU (device=cpu ép CUDA_VISIBLE_DEVICES rỗng nên NVENC không chạy)."""
+    from . import settings
+    from .media import has_encoder
+
+    want = settings.load()["encoder"]
+    if want != "x264" and torch_device() == "cuda" and has_encoder("h264_nvenc"):
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "10M",
+                "-maxrate", "15M", "-bufsize", "20M", "-profile:v", "high"]
+    return x264_args()
+
+
+def run_with_encoder_fallback(build_cmd, out) -> None:
+    """build_cmd(encoder_args, tmp_path) -> lệnh ffmpeg. Ghi ra file tạm rồi đổi tên; NVENC lỗi thì thử lại x264."""
+    import os
+    from pathlib import Path
+
+    from .media import run
+
+    out = Path(out)
+    tmp = out.with_name(f".{out.stem}.part{out.suffix}")
+    try:
+        try:
+            run(build_cmd(video_encoder_args(), tmp))
+        except Exception:
+            if video_encoder_args()[1] == "libx264":
+                raise
+            run(build_cmd(x264_args(), tmp))  # NVENC có thể lỗi lúc chạy (hết phiên, driver WSL)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)

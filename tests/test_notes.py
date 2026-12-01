@@ -1,0 +1,75 @@
+import numpy as np
+import pytest
+
+from autoclip_vn.analysis.notes import (grid_range, hz_to_midi, median_smooth, note_name, sustained_notes,
+                                        voice_stats)
+
+
+def test_note_names():
+    assert note_name(60) == "C4" and note_name(69) == "A4" and note_name(73) == "C#5"
+    assert hz_to_midi(np.array([440.0]))[0] == pytest.approx(69)
+    assert np.isnan(hz_to_midi(np.array([0.0]))[0])
+
+
+def _track(segments, step=0.01):
+    """segments: [(giây, midi hoặc None)] -> (times, midi)."""
+    times, vals, t = [], [], 0.0
+    for dur, m in segments:
+        for _ in range(int(dur / step)):
+            times.append(t)
+            vals.append(np.nan if m is None else m)
+            t += step
+    return np.array(times), np.array(vals)
+
+
+def test_sustained_and_stats():
+    t, m = _track([(1.0, 60), (0.2, None), (0.3, 72), (0.2, None), (2.0, 71), (0.2, None), (0.6, 74),
+                   (0.3, None), (1.0, 55)])
+    ev = sustained_notes(t, m)
+    names = [e.name for e in ev]
+    assert "C4" in names and "B4" in names and "D5" in names
+    assert all(e.name != "C5" for e in ev)  # 0.3s < min_hold
+    st = voice_stats(ev)
+    assert st.peak.name == "D5" and st.longest.name == "B4"
+    assert st.low < 60 and st.octaves > 1.4
+
+
+def test_vibrato_still_one_note():
+    t = np.arange(0, 1.5, 0.01)
+    m = 69 + 0.4 * np.sin(2 * np.pi * 5.5 * t)  # rung giọng ±0.4 bán cung
+    ev = sustained_notes(t, m)
+    assert len(ev) == 1 and ev[0].name == "A4" and ev[0].hold > 1.4
+
+
+def test_median_smooth_and_grid():
+    x = np.array([60, 60, 80, 60, 60, np.nan, 62.0])
+    s = median_smooth(x, 3)
+    assert s[2] == 60 and np.isnan(s[5])
+    assert grid_range(55.4, 74.2) == (52, 78)
+
+
+def test_pick_window_leads_into_peak():
+    from autoclip_vn.analysis.notes import NoteEvent
+    from autoclip_vn.highnote import pick_window
+
+    pk = NoteEvent(start=100.0, end=102.5, midi=74)
+    w = pick_window(pk, 300.0, 32.0, 22.0, line_starts=[70.0, 76.5, 85.0])
+    assert w.start == pytest.approx(76.25) and w.end >= pk.end + 4 and w.duration >= 32
+    w2 = pick_window(NoteEvent(start=5.0, end=7.0, midi=70), 200.0, 32.0, 22.0, [])
+    assert w2.start == 0 and w2.end == pytest.approx(32.0)
+
+
+def test_panel_frame_renders(tmp_path):
+    from autoclip_vn.analysis.notes import NoteEvent
+    from autoclip_vn.pitch_panel import PH, PW, PanelData, PitchPanel
+
+    t = np.arange(0, 10, 0.01)
+    m = np.where(t < 6, 64.0, 74.0)
+    m[300:340] = np.nan
+    pk = NoteEvent(6.0, 9.0, 74)
+    d = PanelData(times=t, midi=m, events=[NoteEvent(0.5, 2.5, 64), pk], peak=pk, y_lo=60, y_hi=78,
+                  song="Bài rất dài " * 8, artist="Ca sĩ", duration=10.0)
+    p = PitchPanel(d)
+    for now in (0.0, 5.0, 7.0, 9.9):
+        img = p.frame(now)
+        assert img.size == (PW, PH)

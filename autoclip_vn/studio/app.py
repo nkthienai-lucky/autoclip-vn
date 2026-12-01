@@ -1,0 +1,381 @@
+"""API + giao diện web (FastAPI). Chạy: autoclip-vn serve"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from urllib.parse import urlparse
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+
+from .. import settings
+from ..config import ROOT
+from ..models import EditPlan
+from . import db
+from .validate import KINDS, check_source, clean_edits, clean_options
+from .worker import Worker
+
+STATIC = Path(__file__).parent / "static"
+worker = Worker()
+LIBRARY_KINDS = ["chorus", "single", "notcao"]
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    worker.start()
+    yield
+    worker.stop()
+
+
+app = FastAPI(title="autoclip-vn studio", lifespan=lifespan)
+
+
+OPEN_PATHS = ("/", "/api/login", "/api/auth", "/favicon.ico")
+_fails: dict[str, list[float]] = {}
+_fails_lock = threading.Lock()
+
+
+def _digest(token: str) -> str:
+    """Cookie chỉ chứa băm ASCII của mã (token có dấu tiếng Việt vẫn đặt cookie được, và cookie không lộ mã)."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _cookie_name(request: Request) -> str:
+    return f"ac_{request.url.port or (443 if request.url.scheme == 'https' else 80)}"  # cô lập theo cổng
+
+
+def _authorized(request: Request, token: str) -> bool:
+    ck = request.cookies.get(_cookie_name(request), "")
+    bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+    return (hmac.compare_digest(ck.encode(), _digest(token).encode())
+            or hmac.compare_digest(bearer.encode("utf-8"), token.encode("utf-8")))
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    host = (urlparse("//" + request.headers.get("host", "")).hostname or "")
+    bind = os.getenv("AUTOCLIP_BIND", "")
+    # Chống DNS rebinding: khi chỉ mở trên localhost, từ chối Host lạ.
+    if bind in ("127.0.0.1", "localhost", "::1") and host.lower() not in {"localhost", "127.0.0.1", "::1"}:
+        return JSONResponse({"detail": "Host không hợp lệ"}, status_code=403)
+    # Chống CSRF: yêu cầu thay đổi dữ liệu phải cùng origin.
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin and urlparse(origin).netloc != request.headers.get("host", ""):
+            return JSONResponse({"detail": "Origin không hợp lệ"}, status_code=403)
+    cfg = settings.load()
+    token = cfg["access_token"]
+    path = request.url.path
+    if token and path not in OPEN_PATHS and not path.startswith("/static/") and not _authorized(request, token):
+        return JSONResponse({"detail": "Cần đăng nhập"}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+
+
+class Login(BaseModel):
+    token: str
+
+
+@app.post("/api/login")
+def login(body: Login, request: Request):
+    token = settings.load()["access_token"]
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    with _fails_lock:
+        recent = [t for t in _fails.get(ip, []) if now - t < 60]
+        _fails[ip] = recent
+        if len(recent) >= 5:
+            raise HTTPException(429, "Thử sai quá nhiều lần, đợi 1 phút")
+    if token and not hmac.compare_digest(_digest(body.token).encode(), _digest(token).encode()):
+        with _fails_lock:
+            _fails[ip].append(now)
+        raise HTTPException(401, "Sai mã truy cập")
+    r = JSONResponse({"ok": True})
+    r.set_cookie(_cookie_name(request), _digest(body.token), httponly=True, samesite="strict",
+                 secure=request.url.scheme == "https", max_age=30 * 86400)
+    return r
+
+
+@app.get("/api/auth")
+def auth_state(request: Request):
+    token = settings.load()["access_token"]
+    return {"required": bool(token), "settings_corrupt": settings.corrupt()}
+
+
+# ---------- Cài đặt / hệ thống ----------
+@app.get("/api/settings")
+def get_settings():
+    return settings.public()
+
+
+@app.put("/api/settings")
+def put_settings(patch: dict):
+    try:
+        return settings.public(settings.save(patch))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/settings/test-llm")
+def test_llm():
+    c = settings.load()["llm"]
+    if not (c["base_url"] and c["api_key"] and c["model"]):
+        raise HTTPException(400, "Chưa điền đủ base URL / API key / model")
+    t0 = time.time()
+    try:
+        r = httpx.post(f"{c['base_url']}/chat/completions", timeout=60,
+                       headers={"Authorization": f"Bearer {c['api_key']}"},
+                       json={"model": c["model"], "max_tokens": 16,
+                             "messages": [{"role": "user", "content": "Trả lời đúng một từ: ok"}]})
+        r.raise_for_status()
+        text = r.json()["choices"][0]["message"]["content"]
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Gọi LLM lỗi: {e}") from e
+    return {"ok": True, "reply": text.strip()[:80], "seconds": round(time.time() - t0, 2)}
+
+
+@app.get("/api/system")
+def system():
+    from ..config import torch_device
+    from ..media import has_encoder
+
+    info = {"cpu_cores": __import__("os").cpu_count(), "platform": platform.platform(), "python": platform.python_version(),
+            "ffmpeg": bool(shutil.which("ffmpeg")), "nvenc": has_encoder("h264_nvenc") if shutil.which("ffmpeg") else False,
+            "device_active": torch_device(), "cuda": False, "gpu": "", "torch": "", "demucs": False, "crepe": False}
+    try:
+        import torch
+
+        info.update(torch=torch.__version__, cuda=torch.cuda.is_available(),
+                    gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "")
+    except ImportError:
+        pass
+    import importlib.util as iu
+
+    info["demucs"] = iu.find_spec("demucs") is not None
+    info["crepe"] = iu.find_spec("torchcrepe") is not None
+    du = shutil.disk_usage(ROOT)
+    info["disk_free_gb"] = round(du.free / 1e9, 1)
+    return info
+
+
+# ---------- Job ----------
+class JobIn(BaseModel):
+    kind: str
+    sources: list[str]
+    options: dict = {}
+
+
+@app.post("/api/jobs")
+def create_jobs(body: JobIn):
+    try:
+        sources = [check_source(x) for x in body.sources if x.strip()]
+        opts = clean_options(body.kind, body.options)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if not sources:
+        raise HTTPException(400, "Chưa có nguồn")
+    if len(sources) > 50:
+        raise HTTPException(400, "Tối đa 50 nguồn mỗi lần")
+    b = settings.load()["brand"]
+    if body.kind != "analyze":
+        opts.setdefault("brand", b["name"])
+    if body.kind in ("chorus", "single"):
+        opts.setdefault("tagline", b["tagline"])
+    batch = uuid.uuid4().hex[:8] if len(sources) > 1 else ""
+    ids = [db.create(body.kind, s, opts, batch=batch) for s in sources]
+    return {"ids": ids, "batch": batch}
+
+
+def _public(j: dict) -> dict:
+    j = dict(j)
+    j["elapsed"] = round((j["finished"] or time.time()) - j["started"], 1) if j.get("started") else 0
+    if j.get("result") and j["status"] == "done":
+        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio")}
+    return j
+
+
+@app.get("/api/jobs")
+def list_jobs(status: str = "", limit: int = 100):
+    return [_public(j) for j in db.list_jobs(status.split(",") if status else None, limit=limit)]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int):
+    j = db.get(job_id)
+    if not j:
+        raise HTTPException(404, "Không có job")
+    return _public(j)
+
+
+@app.get("/api/jobs/{job_id}/log")
+def job_log(job_id: int, tail: int = 200):
+    tail = min(2000, max(1, tail))
+    p = db.log_path(job_id)
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-tail:] if p.exists() else []
+    return PlainTextResponse("\n".join(lines))
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel(job_id: int):
+    return {"canceled": worker.cancel(job_id)}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry(job_id: int):
+    j = db.get(job_id)
+    if not j:
+        raise HTTPException(404)
+    return {"id": db.create(j["kind"], j["source"], j["options"], out_dir=j["out_dir"], parent=j["parent"])}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: int, files: bool = False):
+    j = db.get(job_id)
+    if not j:
+        raise HTTPException(404)
+    if j["status"] == "running":
+        raise HTTPException(409, "Job đang chạy, hãy huỷ trước")
+    if j["out_dir"] and db.out_dir_busy(j["out_dir"], exclude=job_id):
+        raise HTTPException(409, "Đang có job khác chạy trên dự án này")
+    if files and j["out_dir"] and j["kind"] in LIBRARY_KINDS:
+        d = Path(j["out_dir"]).resolve()
+        if (ROOT / "out").resolve() in d.parents:
+            shutil.rmtree(d, ignore_errors=True)
+    db.log_path(job_id).unlink(missing_ok=True)
+    db.delete(job_id)
+    return {"ok": True}
+
+
+# ---------- Thư viện / chỉnh sửa ----------
+def _in_out(d: Path) -> bool:
+    return (ROOT / "out").resolve() in d.resolve().parents
+
+
+@app.get("/api/library")
+def library():
+    seen, out = set(), []
+    for j in db.list_jobs(["done"], LIBRARY_KINDS, limit=500):
+        d = Path(j["out_dir"]) if j["out_dir"] else None
+        if d is None or j["out_dir"] in seen or not _in_out(d) or not (d / "video.mp4").exists():
+            continue
+        seen.add(j["out_dir"])
+        cap = (d / "caption.txt").read_text(encoding="utf-8").strip() if (d / "caption.txt").exists() else ""
+        try:
+            qa = json.loads((d / "qa.json").read_text(encoding="utf-8")) if (d / "qa.json").exists() else None
+        except ValueError:
+            qa = None
+        ver = int((d / "video.mp4").stat().st_mtime)
+        out.append({"id": j["id"], "kind": j["kind"], "title": j["title"], "source": j["source"], "caption": cap,
+                    "created": j["finished"], "version": ver, "editable": (d / "plan.json").exists(),
+                    "exports": sorted(p.name for p in d.glob("video_*.mp4")), "qa": qa})
+    return out
+
+
+def _project_dir(job_id: int) -> Path:
+    j = db.get(job_id)
+    if not j or not j["out_dir"]:
+        raise HTTPException(404, "Không có dự án")
+    d = Path(j["out_dir"]).resolve()
+    if (ROOT / "out").resolve() not in d.parents:
+        raise HTTPException(403)
+    return d
+
+
+@app.get("/api/projects/{job_id}/plan")
+def get_plan(job_id: int):
+    d = _project_dir(job_id)
+    if not (d / "plan.json").exists():
+        raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (chỉ chạy lại)")
+    plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8"))
+    return {
+        "layout": plan.layout, "duration": plan.duration, "caption": plan.caption, "hashtags": plan.hashtags,
+        "hook": plan.hook_card.model_dump() if plan.hook_card else None, "brand": plan.brand.model_dump(),
+        "segments": [{"id": s.id, "title": s.title, "subtitle": s.subtitle, "start": s.window.start,
+                      "end": s.window.end} for s in plan.segments],
+        "lines": [{"index": i, **l.model_dump()} for i, l in enumerate(plan.lines)],
+        "lyrics_source": plan.lyrics_source,
+    }
+
+
+@app.post("/api/projects/{job_id}/render")
+def rerender(job_id: int, edits: dict):
+    d = _project_dir(job_id)
+    if not (d / "plan.json").exists():
+        raise HTTPException(409, "Không có plan.json")
+    try:
+        edits = clean_edits(edits)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    jid = db.create("rerender", f"project:{job_id}", {"edits": edits}, out_dir=str(d), parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+class ExportIn(BaseModel):
+    ratio: str = "1:1"
+
+
+@app.post("/api/projects/{job_id}/export")
+def export(job_id: int, body: ExportIn):
+    d = _project_dir(job_id)
+    if body.ratio not in ("1:1", "4:5", "16:9"):
+        raise HTTPException(422, "ratio phải là 1:1, 4:5 hoặc 16:9")
+    jid = db.create("export", f"project:{job_id}", {"ratio": body.ratio}, out_dir=str(d), parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+@app.get("/files/{job_id}/{name}")
+def files(job_id: int, name: str):
+    d = _project_dir(job_id)
+    if not re.fullmatch(r"[\w.\-]+", name):
+        raise HTTPException(400)
+    p = (d / name).resolve()
+    if d not in p.parents or not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, headers={"Cache-Control": "no-cache"})
+
+
+MAX_UPLOAD = int(os.getenv("AUTOCLIP_MAX_UPLOAD_MB", "4096")) * 1024 * 1024
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...)):
+    from ..ingest import ALLOWED_EXT
+
+    d = settings.DATA / "uploads"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = re.sub(r"[^\w.\-]+", "_", file.filename or "video.mp4")
+    ext = Path(name).suffix.lower()
+    if ext not in ALLOWED_EXT:
+        raise HTTPException(415, f"Định dạng không hỗ trợ ({ext or 'không đuôi'})")
+    dest = d / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
+    size = 0
+    try:
+        with open(dest, "wb") as f:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "File quá lớn")
+                f.write(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    return {"path": str(dest)}
