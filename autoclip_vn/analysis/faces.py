@@ -105,6 +105,34 @@ def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_f
     return Crop(mode="face", cx=round(keys[0][1], 4), keys=[(round(t, 3), round(x, 4)) for t, x in keys])
 
 
+def make_detector(w: float, h: float, det_width: int = 640):
+    """(detector YuNet, hệ số thu nhỏ, kích thước đầu vào) cho khung w x h."""
+    import cv2
+
+    scale = det_width / w if w > det_width else 1.0
+    size = (int(w * scale), int(h * scale))
+    return cv2.FaceDetectorYN.create(str(ensure_model()), "", size, 0.7, 0.3, 50), scale, size
+
+
+def faces_in_frame(det, frame, scale: float, size: tuple[int, int], full_w: float, box=None,
+                   full_h: float | None = None) -> list[Face]:
+    """Mọi mặt đáng kể trong 1 khung; toạ độ theo vùng hình `box` (x, y, w, h) nếu có."""
+    import cv2
+
+    bx, by, bw, bh = box if box else (0, 0, full_w, full_h)
+    if scale != 1.0:
+        frame = cv2.resize(frame, size)
+    _, faces = det.detect(frame)
+    out: list[Face] = []
+    for f in (faces if faces is not None else []):
+        fx, fy, fw, fh = (float(v) / scale for v in f[:4])
+        cx = (fx + fw / 2 - bx) / bw
+        area = (fw * fh) / (bw * bh)
+        if 0.0 <= cx <= 1.0 and area > 0.002:
+            out.append((cx, area, fw / bw))
+    return out
+
+
 class FaceSampler:
     def __init__(self, video: Path, sample_fps: float = 3.0, det_width: int = 640):
         import cv2
@@ -146,23 +174,12 @@ class FaceSampler:
 
     def sample_all(self, start: float, end: float, box=None) -> list[tuple[float, list[Face]]]:
         """Mọi mặt đáng kể ở mỗi mẫu; toạ độ theo vùng hình `box` (x, y, w, h) nếu có."""
-        bx, by, bw, bh = box if box else (0, 0, self.w, self.h)
         out: list[tuple[float, list[Face]]] = []
         n = max(2, int((end - start) * self.sample_fps))
         for t in np.linspace(start + 0.05, max(start + 0.06, end - 0.05), n):
             self.cap.set(self.cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
             ok, frame = self.cap.read()
-            faces_out: list[Face] = []
-            if ok:
-                if self.scale != 1.0:
-                    frame = self.cv2.resize(frame, self.size)
-                _, faces = self.det.detect(frame)
-                for f in (faces if faces is not None else []):
-                    fx, fy, fw, fh = (float(v) / self.scale for v in f[:4])
-                    cx = (fx + fw / 2 - bx) / bw
-                    area = (fw * fh) / (bw * bh)
-                    if 0.0 <= cx <= 1.0 and area > 0.002:
-                        faces_out.append((cx, area, fw / bw))
+            faces_out = faces_in_frame(self.det, frame, self.scale, self.size, self.w, box, self.h) if ok else []
             out.append((float(t - start), faces_out))
         return out
 
