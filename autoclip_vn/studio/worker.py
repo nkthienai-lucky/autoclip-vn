@@ -17,11 +17,24 @@ from ..config import ROOT
 from . import db
 
 
+def auto_max_jobs() -> int:
+    """Số job song song tự động: có GPU -> min(4, nhân//4); không GPU -> min(2, nhân//8); tối thiểu 1."""
+    from .. import config
+
+    cores = os.cpu_count() or 1
+    try:
+        gpu = config.torch_device() == "cuda"
+    except Exception:  # noqa: BLE001
+        gpu = False
+    return max(1, min(4, cores // 4) if gpu else min(2, cores // 8))
+
+
 def max_jobs() -> int:
     try:
-        return min(8, max(1, int(settings.load()["max_jobs"])))
+        n = int(settings.load()["max_jobs"])
     except (TypeError, ValueError, KeyError):
         return 1
+    return auto_max_jobs() if n <= 0 else min(8, n)
 
 
 class Worker:

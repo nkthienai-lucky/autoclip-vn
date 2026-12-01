@@ -39,6 +39,9 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
 .hint{color:var(--mute);font-size:13px;margin-top:4px}.sys{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .sys div{background:var(--panel2);border-radius:10px;padding:10px}.sys small{color:var(--mute);display:block}
 .toast{position:fixed;bottom:20px;right:20px;background:var(--panel2);border:1px solid var(--line);padding:12px 16px;border-radius:10px;z-index:50;max-width:340px}
+.stages{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}.chip{font-size:11px;padding:1px 7px;border-radius:9px;background:var(--panel2);color:var(--mute);border:1px solid var(--line)}
+.chip.done{color:var(--ok)}.chip.cached{color:var(--acc2)}.chip.running{color:var(--warn);border-color:var(--warn)}.chip.error{color:var(--err)}.chip.cancelled{color:var(--mute);text-decoration:line-through}
+.res{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:13px}.res .bar{min-width:90px;width:110px;display:inline-block;vertical-align:middle;margin-left:6px}
 .hide{display:none!important}
 </style>
 </head>
@@ -77,6 +80,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
 
 <section id="tab-queue" class="hide">
   <h2>Hàng đợi</h2>
+  <div class="card res" id="resbox"><b>Tài nguyên</b><span class="hint">đang đọc…</span></div>
   <div class="card"><table><thead><tr><th>#</th><th>Việc</th><th>Trạng thái</th><th style="width:26%">Tiến độ</th><th>Thời gian</th><th></th></tr></thead><tbody id="qbody"></tbody></table>
   <div class="hint" id="qempty"></div></div>
 </section>
@@ -95,7 +99,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     <label>Tính toán (Demucs, CREPE, Whisper)</label><select id="s_device"><option value="auto">Tự động (GPU nếu có)</option><option value="cpu">Chỉ CPU</option><option value="cuda">Ưu tiên GPU</option></select>
     <label>Mã hoá video</label><select id="s_encoder"><option value="auto">Tự động</option><option value="nvenc">NVENC (GPU)</option><option value="x264">libx264 (CPU)</option></select>
     <label>Quét nốt cao ("Đo nốt cao")</label><select id="s_pitch_scan"><option value="vocals">Chính xác — tách giọng cả bài</option><option value="mix">Nhanh — quét bản trộn, chỉ tách giọng đoạn chọn (hợp CPU)</option></select>
-    <div class="row"><div><label>Luồng CPU (0 = tất cả)</label><input id="s_cpu_threads" type="number" min="0"></div><div><label>Job chạy song song</label><input id="s_max_jobs" type="number" min="1" max="8"></div></div>
+    <div class="row"><div><label>Luồng CPU (0 = tất cả)</label><input id="s_cpu_threads" type="number" min="0"></div><div><label>Job chạy song song (Tự động = 0)</label><input id="s_max_jobs" type="number" min="0" max="8"><div class="hint">Tự động (0): theo số nhân CPU và GPU</div></div></div>
   </div>
   <div class="card"><h3 style="margin-top:0">Mô hình ngôn ngữ (API ngoài)</h3>
     <label>Base URL (tương thích OpenAI)</label><input id="s_llm_base_url" placeholder="https://api.openai.com/v1">
@@ -144,7 +148,7 @@ async function login(){
 }
 function toast(m,ms=3500){const t=$('#toast');t.textContent=m;t.classList.remove('hide');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.add('hide'),ms)}
 function show(t){tab=t;$$('main>section').forEach(s=>s.classList.toggle('hide',s.id!=='tab-'+t));$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue')loadJobs()}
+  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue'){loadJobs();loadRes()}}
 $('#nav').onclick=e=>{if(e.target.dataset.tab)show(e.target.dataset.tab)};
 
 // ----- Tạo mới -----
@@ -175,8 +179,23 @@ $('#go').onclick=async()=>{
 const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ'};
 const ST={queued:'Chờ',running:'Đang chạy',done:'Xong',failed:'Lỗi',canceled:'Đã huỷ'};
 const fmt=s=>s>=60?`${Math.floor(s/60)}p${String(Math.round(s%60)).padStart(2,'0')}s`:`${Math.round(s)}s`;
+const runsCache={};
+const CH={ok:'done',done:'done',cached:'cached',start:'running',running:'running',error:'error',failed:'error',cancelled:'cancelled',canceled:'cancelled'};
+function chips(j){
+  const rs=runsCache[j.id]||[];
+  if(!rs.length)return '';
+  return `<div class="stages">${rs.map(r=>{
+    const c=r.cached?'cached':(CH[r.status]||'done');
+    const sec=r.cached?'cache':fmt(r.seconds||0);
+    return `<span class="chip ${esc(c)}" title="${esc(r.status)}">${esc(r.stage)} ${esc(sec)}</span>`}).join('')}${j.status==='running'&&!rs.some(r=>r.stage===j.stage)?`<span class="chip running">${esc(j.stage)}</span>`:''}</div>`;
+}
+async function loadRuns(list){
+  await Promise.all(list.filter(j=>j.status!=='queued').map(async j=>{
+    try{const rs=await api(`/api/jobs/${j.id}/runs`);rs.st=j.status;runsCache[j.id]=rs}catch(e){}}));
+}
 async function loadJobs(){
   try{jobs=await api('/api/jobs?limit=60')}catch(e){return}
+  if(tab==='queue')await loadRuns(jobs.filter(j=>j.status==='running'||runsCache[j.id]?.st!==j.status));
   const active=jobs.filter(j=>j.status==='queued'||j.status==='running').length;
   const b=$('#qbadge');b.textContent=active;b.classList.toggle('hide',!active);
   if(tab!=='queue')return;
@@ -184,7 +203,7 @@ async function loadJobs(){
   const open=new Set($$('tr.logrow').map(r=>r.dataset.id));
   $('#qbody').innerHTML=jobs.map(j=>`<tr><td>${j.id}</td><td><b>${esc(KIND[j.kind]||j.kind)}</b><div class="hint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title||j.source)}</div></td>
    <td><span class="tag ${j.status}">${ST[j.status]}</span>${j.status==='running'?`<div class="hint">${esc(j.stage)}</div>`:''}${j.status==='failed'?`<div class="hint" style="color:var(--err)">${esc(j.error).slice(0,140)}</div>`:''}</td>
-   <td><div class="bar"><i style="width:${Math.round(j.progress*100)}%"></i></div></td><td>${j.elapsed?fmt(j.elapsed):''}</td>
+   <td><div class="bar"><i style="width:${Math.round(j.progress*100)}%"></i></div>${chips(j)}</td><td>${j.elapsed?fmt(j.elapsed):''}</td>
    <td style="white-space:nowrap"><button class="btn sec sm" data-act="log" data-id="${j.id}">Log</button>
    ${['queued','running'].includes(j.status)?`<button class="btn danger sm" data-act="cancel" data-id="${j.id}">Huỷ</button>`:`<button class="btn sec sm" data-act="retry" data-id="${j.id}">Chạy lại</button> <button class="btn sec sm" data-act="del" data-id="${j.id}">Xoá</button>`}</td></tr>
    ${open.has(String(j.id))?`<tr class="logrow" data-id="${j.id}"><td colspan="6"><pre id="log${j.id}">…</pre></td></tr>`:''}`).join('');
@@ -251,14 +270,35 @@ async function loadSettings(){
   $('#sys').innerHTML=[['CPU',s.cpu_cores+' luồng'],['GPU',s.cuda?s.gpu:'Không có CUDA'],['Đang tính bằng',s.device_active.toUpperCase()],['NVENC',s.nvenc?'Có':'Không'],['ffmpeg',s.ffmpeg?'Có':'Thiếu'],['Demucs',s.demucs?'Đã cài':'Chưa'],['torchcrepe',s.crepe?'Đã cài':'Chưa'],['Ổ đĩa trống',s.disk_free_gb+' GB']].map(([a,b])=>`<div><small>${a}</small><b>${esc(b)}</b></div>`).join('');
 }
 $('#savesettings').onclick=async()=>{
-  const patch={};for(const p of SF){let n=patch;p.slice(0,-1).forEach(k=>n=n[k]??={});let v=$(sid(p)).value;if(['cpu_threads','max_jobs'].includes(p[0]))v=+v||(p[0]==='max_jobs'?1:0);n[p[p.length-1]]=v}
+  const patch={};for(const p of SF){let n=patch;p.slice(0,-1).forEach(k=>n=n[k]??={});let v=$(sid(p)).value;if(['cpu_threads','max_jobs'].includes(p[0]))v=Number.isFinite(+v)&&v!==''?+v:0;n[p[p.length-1]]=v}
   try{settings=await api('/api/settings',{method:'PUT',body:patch});toast('Đã lưu cài đặt');loadSettings()}catch(e){toast(e.message)}};
 $('#cleartoken').onclick=async()=>{if(!confirm('Tắt mã truy cập? Ai truy cập được server sẽ dùng được app.'))return;try{await api('/api/settings',{method:'PUT',body:{_clear:['access_token']}});toast('Đã tắt mã truy cập');loadSettings()}catch(e){toast(e.message)}};
 $('#testllm').onclick=async()=>{$('#llmres').textContent='Đang thử…';
   try{await $('#savesettings').onclick();const r=await api('/api/settings/test-llm',{method:'POST'});$('#llmres').textContent=`OK (${r.seconds}s): ${r.reply}`}catch(e){$('#llmres').textContent='Lỗi: '+e.message}};
 
 drawConcepts();api('/api/settings').then(s=>{settings=s;$('#o_brand').value=s.brand.name}).catch(()=>{});
-loadJobs();setInterval(()=>{if(tab==='queue'||jobs.some(j=>j.status==='running'||j.status==='queued'))loadJobs()},2000);
+// ----- Tài nguyên -----
+const pct=(a,b)=>b>0?Math.min(100,Math.round(100*a/b)):0;
+async function loadRes(){
+  if(tab!=='queue')return;
+  try{const r=await api('/api/resources'),b=r.budget,u=r.usage;
+    const item=(n,used,tot,unit)=>`<span>${esc(n)}: ${esc(used)}/${esc(tot)}${esc(unit)}<span class="bar"><i style="width:${pct(used,tot)}%"></i></span></span>`;
+    $('#resbox').innerHTML=`<b>Tài nguyên</b>${b.nvml?item('VRAM',u.gpu_mb,b.gpu_mb+u.gpu_mb,' MB'):'<span class="hint">GPU: không đọc được VRAM</span>'}${item('Luồng',u.cpu_threads,b.cpu_threads,'')}<span class="hint">Chạy song song tối đa ${esc(r.max_jobs)} · chờ ${esc(r.waiting)}</span>`;
+  }catch(e){}
+}
+setInterval(()=>{if(!document.hidden)loadRes()},3000);
+// ----- Cập nhật thời gian thực (SSE, dự phòng bằng polling) -----
+let es=null,esFails=0,poll=null,loadTimer=null;
+function startPolling(){if(poll)return;poll=setInterval(()=>{if(tab==='queue'||jobs.some(j=>j.status==='running'||j.status==='queued'))loadJobs()},2000)}
+function scheduleLoad(){if(loadTimer)return;loadTimer=setTimeout(()=>{loadTimer=null;loadJobs()},150)}
+function connectEvents(){
+  if(!window.EventSource){startPolling();return}
+  es=new EventSource('/api/events');
+  es.onopen=()=>{esFails=0;scheduleLoad()};
+  es.onmessage=()=>scheduleLoad();
+  es.onerror=()=>{esFails++;if(esFails>=2){es.close();es=null;startPolling()}};
+}
+loadJobs();connectEvents();
 setInterval(()=>{if(tab==='library'&&!$('#modal').classList.contains('on'))loadLib()},15000);
 </script>
 </body>
