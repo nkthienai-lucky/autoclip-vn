@@ -128,10 +128,11 @@ def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
         for i, (a, b) in enumerate(shots):
             if sampler is None:
                 n = max(2, int((b - a) * 3.0))  # cùng điểm lấy mẫu như FaceSampler cũ (3/s), chọn mẫu gần nhất
-                grid = [(ts, fs) for ts, fs in scan.samples]
                 samples = []
+                inside = [x for x in scan.samples if a <= x[0] < b]
                 for tt in np.linspace(a + 0.05, max(a + 0.06, b - 0.05), n):
-                    ts, fs = min(grid, key=lambda x: abs(x[0] - tt))
+                    grid = inside or scan.samples
+                    fs = min(grid, key=lambda x: abs(x[0] - tt))[1] if grid else []
                     samples.append((float(tt - a), fs))
             else:
                 samples = sampler.sample_all(a, b, box)

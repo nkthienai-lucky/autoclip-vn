@@ -116,14 +116,3 @@ def shots_from_cuts(cuts: list[float], start: float, end: float) -> list[tuple[f
     edges = [start] + cuts + [end]
     return merge_short(list(zip(edges[:-1], edges[1:])))
 
-
-def scenedetect_cuts(video: Path, start: float, end: float) -> list[float]:
-    """Nguồn thứ hai (PySceneDetect), chỉ dùng khi histogram không thấy cắt nào."""
-    from scenedetect import AdaptiveDetector, detect
-
-    try:
-        scenes = detect(str(video), AdaptiveDetector(), start_time=start, end_time=end,
-                        start_in_scene=True, show_progress=False)
-        return [s.seconds for s, _ in scenes[1:]]
-    except Exception:
-        return []

@@ -10,10 +10,16 @@ from .faces import Face, faces_in_frame, make_detector
 from .shots import cuts_from_hists, frame_hist, shots_from_cuts
 
 
+def _warn(msg: str) -> None:
+    from rich.console import Console
+
+    Console(stderr=True).print(f"[yellow]{msg}[/]")
+
+
 @dataclass
 class ScanResult:
     shots: list[tuple[float, float]]
-    samples: list[tuple[float, list[Face]]] = field(default_factory=list)  # (t tuyệt đối, mặt)
+    samples: list[tuple[float, list[Face]]] = field(default_factory=list)  # (thời gian THỰC của khung, mặt)
     size: tuple[float, float] = (0.0, 0.0)  # (rộng, cao) nguồn
 
 
@@ -62,23 +68,25 @@ def scan_window(video: Path, start: float, end: float, box: tuple[int, int, int,
                             if factor > 1 else frame
                         tc = FrameTimecode(int(round(ft * src_fps)), src_fps)
                         sd_cuts += [c.seconds for c in sd.process_frame(tc, small)]
-                    except Exception:
+                    except Exception as e:
                         sd_ok = False
+                        _warn(f"PySceneDetect trong lượt quét lỗi, bỏ nguồn cắt cảnh này: {e!r}")
                 if want_hist:
                     hists.append(frame_hist(frame))
                     times.append(ft)
             if want_face:
                 if ok:
-                    samples.append((targets[ti], faces_in_frame(det, frame, scale, size, w, box, h)))
-                ti += 1
+                    samples.append((ft, faces_in_frame(det, frame, scale, size, w, box, h)))
+                while ti < len(targets) and targets[ti] <= ft + 1e-6:  # fps nguồn thấp hơn 1/step: đi theo thời gian
+                    ti += 1
             idx += 1
     finally:
         cap.release()
     if sd_ok:
         try:
             sd_cuts += [c.seconds for c in sd.post_process(FrameTimecode(int(round(end * src_fps)), src_fps))]
-        except Exception:
-            pass
+        except Exception as e:
+            _warn(f"PySceneDetect post_process lỗi: {e!r}")
     cuts = cuts_from_hists(times, hists, hist_fps)
     cuts = sorted(cuts + [c for c in sd_cuts if start < c < end])
     return ScanResult(shots=shots_from_cuts(cuts, start, end), samples=samples, size=(w, h))

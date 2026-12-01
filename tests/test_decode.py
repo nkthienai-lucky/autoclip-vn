@@ -5,9 +5,18 @@ import numpy as np
 import pytest
 
 from autoclip_vn.analysis import decode
+from autoclip_vn.analysis.faces import YUNET_PATH, ensure_model
 from autoclip_vn.analysis.shots import detect_shots
+from autoclip_vn.models import Window
+from autoclip_vn.pipeline import plan_clips
+
+try:
+    ensure_model()
+except Exception:  # offline và chưa có model YuNet
+    pytest.skip("YuNet model unavailable offline", allow_module_level=True)
 
 FPS = 25
+DEFAULT_SINGLE_PASS = False  # đổi cùng quyết định mặc định trong pipeline.plan_clips
 COLORS = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (40, 200, 200)]
 
 
@@ -54,9 +63,26 @@ def test_scan_matches_legacy_shots_within_one_frame(clip):
 def test_scan_samples_cover_window_at_step(clip):
     res = decode.scan_window(clip, 2.0, 12.0, None, sample_step=0.5)
     ts = [t for t, _ in res.samples]
-    assert ts[0] == pytest.approx(2.05) and ts[-1] > 11.0
+    assert ts[0] >= 2.05 and ts[0] - 2.05 <= 1.0 / FPS + 1e-6 and ts[-1] > 11.0
+    # thời gian là của khung THỰC (bội của 1/FPS), không phải mốc danh nghĩa
+    assert all(abs(t * FPS - round(t * FPS)) < 1e-3 for t in ts)
     gaps = np.diff(ts)
-    assert np.allclose(gaps, 0.5, atol=1e-6)
+    assert np.all(np.abs(gaps - 0.5) <= 1.0 / FPS + 1e-6)
+
+
+def test_plan_clips_single_pass_same_shots_as_legacy(clip):
+    w = Window(start=0.0, end=20.0, score=1)
+    old, _ = plan_clips(clip, w, None, 0.0, "c", single_pass=False)
+    new, dbg = plan_clips(clip, w, None, 0.0, "c", single_pass=True)
+    assert [(c.src_in, c.src_out) for c in old] == [(c.src_in, c.src_out) for c in new]
+    assert [c.crop.mode for c in old] == [c.crop.mode for c in new]
+    assert all(d["samples"] >= 2 for d in dbg)
+
+
+def test_plan_clips_default_path():
+    import inspect
+
+    assert inspect.signature(plan_clips).parameters["single_pass"].default is DEFAULT_SINGLE_PASS
 
 
 def test_scan_single_decode_pass(clip, monkeypatch):
