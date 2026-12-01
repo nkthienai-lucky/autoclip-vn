@@ -7,10 +7,27 @@ import sys
 from pathlib import Path
 
 from .. import pipeline as P
+from .. import trace
 from ..config import ROOT
 from . import db
 
-TOTAL = {"chorus": 11, "single": 11, "notcao": 12, "rerender": 4, "export": 1, "analyze": 4}  # số thứ tự giai đoạn lớn nhất
+_MAKE = [*['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
+         "5_chon_doan", "6_cat_canh_tim_mat", "7_loi_bai_hat", "8_llm_viet_chu", "9_do_hoa_sub", "10_render", "11_qa_bia"]
+# Các giai đoạn theo thứ tự cho từng loại job: Tracer dùng làm kế hoạch để tính tiến độ.
+STAGES: dict[str, list[str]] = {
+    "chorus": _MAKE,
+    "single": _MAKE,
+    "notcao": [*['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
+               "5_tach_giong", "6_do_cao_do", "7_chon_doan", "7b_do_lai_chinh_xac", "8_cat_canh_tim_mat", "9_llm",
+               "10_ve_panel", "11_render", "12_qa_bia"],
+    "rerender": ["1_ap_chinh_sua", "2_do_hoa_sub", "3_render", "4_qa"],
+    "export": ["1_xuat"],
+    "analyze": ['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
+}
+
+
+def _emit_stage(ev: trace.StageEvent, tracer: trace.Tracer) -> None:
+    _emit("STAGE", {"name": ev.name, "status": ev.status, "sec": ev.seconds, "progress": round(tracer.progress(), 4)})
 
 
 def _emit(tag: str, payload) -> None:
@@ -51,7 +68,9 @@ def main(job_id: int) -> int:
     if job is None:
         return 2
     kind, source, o = job["kind"], job["source"], dict(job["options"])
-    P.ON_STAGE = lambda name, sec: _emit("STAGE", {"name": name, "sec": sec})
+    tracer = trace.Tracer(plan=STAGES.get(kind))
+    tracer.sink = lambda ev: _emit_stage(ev, tracer)
+    trace.use(tracer)
     work, out = o.pop("work_dir", str(ROOT / "work")), o.pop("out_dir", str(ROOT / "out"))
     try:
         if kind in ("chorus", "single"):
@@ -70,7 +89,8 @@ def main(job_id: int) -> int:
             res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})))
             title = Path(job["out_dir"]).name
         elif kind == "export":
-            res = run_export(Path(job["out_dir"]), o.get("ratio", "1:1"))
+            with tracer.stage("1_xuat"):
+                res = run_export(Path(job["out_dir"]), o.get("ratio", "1:1"))
             title = Path(job["out_dir"]).name
         elif kind == "analyze":
             idx, w = P.build_index(source, Path(work))

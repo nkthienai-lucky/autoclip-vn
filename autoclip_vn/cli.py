@@ -6,6 +6,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
+from . import trace
 from .pipeline import Options, build_index, make as run_make
 from .select import select_window
 
@@ -31,6 +32,7 @@ def make(
     out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
 ) -> None:
     """Tạo 1 video hoàn chỉnh: video.mp4, cover.jpg, caption.txt, plan.json, qa.json."""
+    tracer = trace.use(trace.Tracer())
     res = run_make(source, Options(
         duration=duration, segments=segments, start=start, layout=layout, lyrics=lyrics,
         whisper_model=whisper_model, brand=brand, tagline=tagline, collection=collection,
@@ -59,6 +61,7 @@ def notcao(
     """Concept ĐO NỐT CAO: video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất."""
     from .highnote import HNOptions, make_highnote
 
+    tracer = trace.use(trace.Tracer())
     res = make_highnote(source, HNOptions(duration=duration, pre_roll=pre_roll, brand=brand,
                                           work_dir=work_dir, out_dir=out_dir))
     qa = res["qa"]
@@ -98,11 +101,14 @@ def analyze(
     work_dir: Path = typer.Option(Path("work")),
 ) -> None:
     """Chỉ phân tích và in đoạn được chọn (không render)."""
+    tracer = trace.use(trace.Tracer())
     idx, work = build_index(source, work_dir)
     w = select_window(idx.audio, idx.source.duration, target=duration, lyric_rep=idx.lyric_repetition or None)
     console.print(f"{idx.source.title}: tempo {idx.audio.tempo:.0f} BPM, {len(idx.audio.beats)} beat")
     console.print(f"Đoạn chọn: {w.start:.2f}s → {w.end:.2f}s, điểm {w.score} {w.features}")
     console.print(f"Index: {work / 'index.json'}")
+    t = tracer.timings
+    console.print("Thời gian: " + ", ".join(f"{k}={v}s" for k, v in t.items()) + f"  | tổng {sum(t.values()):.1f}s")
 
 
 if __name__ == "__main__":
