@@ -106,9 +106,15 @@ Nghiệm thu: mỗi concept ra được video đạt QA trên ít nhất 2 ngu�
 
 ## 7. Chỉ số thành công
 
-- Số đo hiện tại (làm mốc, máy này): chorus ~106s GPU; Đo nốt cao ~45s GPU / ~120s CPU lạnh (ước tính); render ffmpeg ~50s; panel Pillow ~7s.
-- **Mốc so sánh bắt buộc:** kiến trúc hiện tại với `max_jobs=1` so với `max_jobs=3` (đã có sẵn trong cài đặt) — scheduler mới phải thắng mốc này, không chỉ thắng 'tuần tự'. Trong Đo nốt cao GPU chỉ bận ~10–20s trên 45–63s; LLM (8–18s, mạng) và CPU (mặt, panel, render) chiếm phần lớn, nên mục tiêu chính là chồng CPU/mạng/GPU, không phải 'GPU không rảnh'. Commit mốc 'trước' trước khi bắt đầu D1.
-- Mục tiêu sau D1: thông lượng 10 video cùng lúc ≥ 2× so với mốc trên; GPU không bị bỏ rảnh khi còn việc chờ; không OOM trong 50 job liên tiếp; chạy lại với cache ≥ 5× nhanh hơn chạy lạnh. (Các ngưỡng này là đề xuất của mình, xác nhận sau khi có số đo.)
+- Số đo gốc trước D1 ([baseline-2026-12-01.json](../bench/baseline-2026-12-01.json) và chạy kiểm `baseline-pre-d1`): `notcao` lạnh ~214 s / ấm ~58–75 s (`c7n_base`: 153 s, đỉnh VRAM 7858 MiB); `chorus` lạnh ~57 s / ấm ~39–41 s; 10 job `chorus` đồng thời `max_jobs=3` (có cache nguồn) mất **612,8 s**; panel Pillow tuần tự 8,08 s (sàn encode 3,15 s); mô hình (10 s audio): Demucs 1,46 s / 887 MB, Whisper medium 13,7 s / 1930 MB, CREPE full 1658 MB, CREPE tiny 230 MB.
+- **Mốc so sánh bắt buộc:** kiến trúc hiện tại với `max_jobs=1` so với `max_jobs=3` (đã có sẵn trong cài đặt) — scheduler mới phải thắng mốc này, không chỉ thắng 'tuần tự'. Trong Đo nốt cao GPU chỉ bận ~10–20s trên 45–63s; LLM (8–18s, mạng) và CPU (mặt, panel, render) chiếm phần lớn, nên mục tiêu chính là chồng CPU/mạng/GPU, không phải 'GPU không rảnh'. Đã commit mốc `baseline-pre-d1` trước khi bắt đầu D1.
+- Mục tiêu sau D1 và kết quả nghiệm thu thực tế ([d1-results.md](../bench/d1-results.md), giữ nguyên ngưỡng gốc):
+  - Thông lượng 10 video `chorus` đồng thời ≥ 2× mốc `max_jobs=3` cũ: **ĐẠT** — `612,8 s` → `272,4 s` (`max_jobs=0`/auto=4, **2,25×**) và `246,7 s` (`max_jobs=3`, **2,48×**).
+  - GPU không bị bỏ rảnh / không OOM khi bị tiến trình ngoài chiếm VRAM: **ĐẠT** — 4 job `notcao` đồng thời khi hog chiếm 6788 MiB chạy xong trong `248,3 s`, 0 OOM (tự rơi về CPU khi hết chờ VRAM).
+  - Hai job cùng nguồn chỉ phân tích 1 lần: **ĐẠT** — single-flight gộp `audio_analysis` và `lyrics`.
+  - Không OOM trong 50 job liên tiếp: **ĐẠT** — 50/50 job `single` hoàn tất trong `554,8 s`, 0 OOM, 0 rò lease/tiến trình/file tạm.
+  - Chạy lại sau khi sửa chữ/hook với cache ≥ 5× nhanh hơn chạy lạnh: **KHÔNG ĐẠT ở ngưỡng tổng thời gian** — phần phân tích (`ingest`, `audio_analysis`, `shots_faces`, `lyrics`) đều `cached=true` và giảm **15,3×** (`36,87 s → 2,41 s`), nhưng tổng thời gian `chorus` chỉ giảm **1,69×** (`73,2 s → 43,3 s`; hoặc 4,95× so mốc `notcao` lạnh 214,3 s) do sàn encode lại `render` ffmpeg chiếm **38,2 s**. **Nguyên nhân & đề xuất:** khi sửa thẻ hook/chữ trên video 1080×1920, ffmpeg luôn phải encode lại toàn bộ độ dài clip (~30–40 s); không hạ ngưỡng tổng xuống, mà giải quyết ở D3 bằng xem trước proxy/overlay trên trình duyệt và chỉ re-encode đoạn đầu có thẻ hook (`concat -c copy` phần sau).
+  - Huỷ (SIGTERM) & `SIGKILL` không để lại tiến trình mồ côi / file `.part` cụt / rò lease: **ĐẠT phần tiến trình & artifact** (0 tiến trình sót, 0 `.part`, artifact dở không commit); **lưu ý lease khi rảnh:** `Worker` hiện chưa tự gọi `reap()` định kỳ khi server rảnh nên lease chết sau SIGKILL chỉ được dọn khi có job/acquire tiếp theo hoặc gọi `reap()` (đưa vào final review).
 
 ## 8. Kiểm thử
 
@@ -137,14 +143,14 @@ Nghiệm thu: mỗi concept ra được video đạt QA trên ít nhất 2 ngu�
 - "Hợp âm" đặt **cuối D2** và xác nhận lại với người dùng trước khi làm (đây là suy đoán của mình).
 - Chưa commit tài liệu này (repo chưa có commit nào, người dùng chưa yêu cầu).
 
-## 10b. Kết quả audit (agent độc lập) và việc phải làm trước/trong D1
+## 10b. Kết quả audit (agent độc lập) và trạng thái xử lý trong D1
 
-- **Tiền đề D1:** đưa `torch`/`demucs`/`torchcrepe` vào `pyproject` (nhóm phụ thuộc có index PyTorch) — hiện chỉ cài tay nên `uv sync` sẽ gỡ chúng; bỏ trạng thái toàn cục `TIMER`/`ON_STAGE` và cách suy tiến độ từ số thứ tự tên bước; commit mốc benchmark.
-- **Giới hạn luồng cho từng thư viện** (OpenCV `setNumThreads`, ffmpeg `-threads/-filter_threads`, ctranslate2 `cpu_threads`, OMP) — nếu không, 4 job tranh 64 luồng trên 16 nhân.
-- **NVENC:** `has_encoder` hiện chạy 2 tiến trình ffmpeg mỗi lần render (cache 1 lần/tiến trình); `render.py` nuốt mọi lỗi rồi render lại bằng x264 (che lỗi, nhân đôi thời gian) còn `highnote.py` không có dự phòng. Cần giới hạn phiên NVENC trong scheduler và dự phòng thống nhất. Giới hạn phiên thực tế **chưa xác minh** (GPU đang bị chiếm).
-- **Đo nốt cao không có `plan.json`** (dữ liệu panel chỉ trong bộ nhớ), nên chỉnh tay cho concept này (D3) là thiết kế artifact mới, không phải mở rộng nhỏ.
-- **Chính sách dọn dẹp** artifact (`work/` 1,3GB cho 6 nguồn, `out/` 489MB) và cách băm khoá cho video lớn (hiện chỉ băm 8MB đầu).
-- **Chưa xác minh:** VRAM thật của Demucs/CREPE/Whisper, giới hạn phiên NVENC, hiệu quả khi nhiều job song song, ~120s CPU lạnh, panel đo bằng dữ liệu tổng hợp.
+- **Tiền đề D1 [ĐÃ XỬ LÝ]:** đã đưa `torch==2.8.0`, `torchaudio==2.8.0`, `demucs==4.0.1`, `torchcrepe`, `nvidia-ml-py`, v.v. vào `[dependency-groups] gpu` với index `pytorch-cu128` trong `pyproject.toml`; bỏ trạng thái toàn cục `TIMER`/`ON_STAGE` và suy tiến độ từ số thứ tự tên bước, thay bằng `trace.py` (`Tracer`/`StageEvent`); commit mốc `baseline-pre-d1` và số đo `baseline-2026-12-01.json`.
+- **Giới hạn luồng cho từng thư viện [ĐÃ XỬ LÝ]:** đã thêm `threads.py` (`apply_thread_caps`, `ffmpeg_global_args`, `input_thread_args`), đặt cap tại đầu vào CLI/runner và cho OpenCV, ctranslate2, ffmpeg (`-threads`), OMP/MKL/OPENBLAS.
+- **NVENC [ĐÃ XỬ LÝ MỘT PHẦN]:** `has_encoder` có `@functools.cache` trong `media.py`; `sched.py` giới hạn `nvenc_sessions` (mặc định 3); `config.run_with_encoder_fallback` và `render.render` thống nhất dự phòng sang `libx264`. Giới hạn phiên NVENC cứng tối đa của driver vẫn chưa đo cô lập riêng (3 phiên chạy song song ổn định trong nghiệm thu).
+- **Đo nốt cao không có `plan.json` [ĐỂ LẠI D3]:** dữ liệu panel vẫn nằm trong bộ nhớ/stage `panel`; thiết kế artifact cho chỉnh tay thuộc phạm vi D3.
+- **Chính sách dọn dẹp & vân tay nguồn [ĐÃ XỬ LÝ]:** đã thêm `gc.py`, CLI `autoclip-vn gc [--apply] [--include-outputs] [--no-db]`, `migrate`, và cấu hình `retention_gb`/`retention_days`; `.store` định danh nguồn bằng `source_fingerprint` (kích thước + 3 khối 1 MiB đầu/giữa/cuối) trong `store.py` (còn `_ingest_file` giữ `sid` 8 MB đầu + size cho tương thích thư mục cũ).
+- **Các mục "Chưa xác minh" trước D1 [ĐÃ ĐO]:** đã đo VRAM từng mô hình trên 10 s audio (`baseline-2026-12-01.json`) và toàn bài (`notcao`: đỉnh 6506 MiB trên D1 / 7858 MiB trên baseline), đo thông lượng 10 job song song (2,25×–2,48×), đo chế độ fallback CPU khi GPU bận (4 `notcao` trong 248,3 s, 0 OOM), và đo cổng Rust cho panel trên dữ liệu thật (`d1-rust-gate.md`: từ chối Rust, chọn multiprocess spawn 1,89×). Còn lại: giới hạn phiên NVENC tối đa của driver chưa ép đo riêng đến ngưỡng lỗi.
 
 ## 11. Còn mở, chỉ ảnh hưởng D6 (không chặn việc xây; hỏi khi người dùng muốn bật đăng thật)
 
