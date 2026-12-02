@@ -165,3 +165,40 @@ def test_toppeaks_shares_cache_with_notcao_and_records_fp(env):
     assert db.get(jid)["fp"] == "fp_vid_a_mp4"
     db.update(jid, status="running")
     assert "fp_vid_a_mp4" in gc.active_from_conn(db.conn()).busy
+
+
+# ---------- vòng sửa 1 ----------
+def test_rank_peaks_effective_gap_is_at_least_clip_seconds():
+    events = [ev(50, 74), ev(58, 73), ev(80, 72)]
+    assert [e.start for e in toppeaks.rank_peaks(events, 3, 4.0, 10.0)] == [50, 80]  # 58 chồng đoạn 10s của 50
+    assert [e.start for e in toppeaks.rank_peaks(events, 3, 4.0)] == [50, 58, 80]  # không truyền clip_seconds: như cũ
+
+
+def _run_concat(env, probes):
+    cmds = []
+    env.mp.setattr(toppeaks, "_ffmpeg", lambda cmd: cmds.append(cmd) or Path(cmd[-1]).write_bytes(b"v"))
+    it = iter(probes)
+    env.mp.setattr(toppeaks, "_probe", lambda p: next(it))
+    _melody(env.mp, [(20, 66), (50, 74), (90, 70)])
+    res = env.run(count=3)
+    return cmds[0], res
+
+
+def test_concat_copies_video_when_segments_match(env):
+    same = {"video": {"codec_name": "h264", "profile": "High"}, "audio": {"codec_name": "aac"}}
+    cmd, res = _run_concat(env, [same] * 3)
+    assert cmd[cmd.index("-c:v") + 1] == "copy"
+    assert cmd[cmd.index("-t") + 1] == f"{3 * (toppeaks.CARD_S + 8.0):.3f}"
+
+
+def test_concat_reencodes_when_segments_differ(env):
+    a = {"video": {"codec_name": "h264", "profile": "High"}, "audio": {"codec_name": "aac"}}
+    b = {"video": {"codec_name": "h264", "profile": "Main"}, "audio": {"codec_name": "aac"}}
+    cmd, res = _run_concat(env, [a, b, a])
+    assert "copy" not in cmd[cmd.index("-c:v"):cmd.index("-af")] and "libx264" in cmd
+    assert "-t" in cmd and Path(res["video"]).exists()
+
+
+def test_concat_list_escapes_single_quote(env):
+    env.mp.setattr(toppeaks, "_ffmpeg", lambda cmd: Path(cmd[-1]).write_bytes(b"v"))
+    assert toppeaks._q_concat(Path("/a/it's/x.mp4")) == "/a/it'\\''s/x.mp4"

@@ -56,9 +56,10 @@ def make_opts(raw: dict) -> Opts:
 
 
 # ---------- xếp hạng đỉnh ----------
-def rank_peaks(events: list[NoteEvent], count: int, min_gap: float) -> list[NoteEvent]:
+def rank_peaks(events: list[NoteEvent], count: int, min_gap: float, clip_seconds: float = 0.0) -> list[NoteEvent]:
     """Tối đa `count` nốt, xếp giảm dần theo cao độ (làm tròn bán cung) rồi độ giữ; bỏ nốt có thời điểm bắt đầu
-    cách một nốt đã chọn < `min_gap` giây. Ít ứng viên hơn `count` thì trả đủ những gì có."""
+    cách một nốt đã chọn < max(`min_gap`, `clip_seconds`) giây. Ít ứng viên hơn `count` thì trả đủ những gì có."""
+    min_gap = max(min_gap, clip_seconds)  # đoạn dài clip_seconds: gần hơn thì hai đoạn chồng nhau
     strong = [e for e in events if e.hold >= MIN_HOLD] or list(events)
     order = sorted(strong, key=lambda e: (-round(e.midi), -e.hold, e.start))
     out: list[NoteEvent] = []
@@ -104,7 +105,7 @@ def rank_stage(ctx: Ctx) -> dict:
         events = sustained_notes(ts, midi)
         if not events:
             raise RuntimeError("Không tìm thấy nốt được giữ nào — nguồn có giọng hát không?")
-        peaks = rank_peaks(events, o.count, o.min_gap)
+        peaks = rank_peaks(events, o.count, o.min_gap, o.clip_seconds)
         if len(peaks) < o.count:
             warnings.append(f"chỉ tìm được {len(peaks)}/{o.count} đỉnh cách nhau ≥ {o.min_gap:g}s")
         wins = [peak_window(p, src.duration, o.clip_seconds) for p in peaks]
@@ -199,20 +200,41 @@ def _ffmpeg(cmd: list[str]) -> None:
     run(cmd)
 
 
+def _probe(path: Path) -> dict:
+    """Thông số mã hoá của một đoạn (hình + tiếng) để biết ghép copy có an toàn không."""
+    from ..media import run
+
+    info = json.loads(run(["ffprobe", "-v", "error", "-show_entries",
+                           "stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,sample_rate,channels",
+                           "-of", "json", str(path)]).stdout)
+    return {s["codec_type"]: {k: v for k, v in s.items() if k != "codec_type"} for s in info.get("streams", [])}
+
+
+def _q_concat(p: Path) -> str:
+    return p.resolve().as_posix().replace("'", "'\\''")
+
+
 def concat_stage(ctx: Ctx) -> dict:
     rk = ctx.results["rank_peaks"]
     n = len(rk["peaks"])
     segs = [ctx.results[f"seg_{i}"] for i in range(n, 0, -1)]  # #N ... #1
     out_dir = _out_dir(ctx)
     lst = out_dir / "concat.txt"
-    lst.write_text("".join(f"file '{Path(s['path']).resolve().as_posix()}'\n" for s in segs), encoding="utf-8")
+    lst.write_text("".join(f"file '{_q_concat(Path(s['path']))}'\n" for s in segs), encoding="utf-8")
     out = out_dir / "video.mp4"
     tmp = out.with_name(".video.part.mp4")
     total = round(sum(s["duration"] for s in segs), 3)
     with trace.current().stage("10_ghep_dem_nguoc"):
         try:
+            probes = [_probe(Path(s["path"])) for s in segs]
+            same = all(p == probes[0] for p in probes)  # NVENC/x264 lẫn nhau (fallback giữa chừng) -> mã hoá lại
+            if not same:
+                console.print("[yellow]Các đoạn khác thông số mã hoá: ghép bằng mã hoá lại x264[/]")
+            from ..config import x264_args
+
+            vcodec = ["-c:v", "copy"] if same else [*x264_args(), "-pix_fmt", "yuv420p", "-r", "30"]
             _ffmpeg(["ffmpeg", "-y", "-v", "error", *_thread_args(), "-f", "concat", "-safe", "0", "-i", str(lst),
-                     "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac",
+                     *vcodec, "-t", f"{total:.3f}", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac",
                      "-b:a", "192k", "-movflags", "+faststart", str(tmp)])
             tmp.replace(out)
         finally:

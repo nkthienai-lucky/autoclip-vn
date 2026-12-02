@@ -181,5 +181,6 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
         Path(cmd[-1]).write_bytes(b"video")
 
     mp.setattr(toppeaks, "_ffmpeg", fake_concat)
+    mp.setattr(toppeaks, "_probe", lambda p: {"video": {"codec_name": "h264"}, "audio": {"codec_name": "aac"}})
     mp.setattr(toppeaks, "extract_cover", lambda *a, **k: None)
     mp.setattr(toppeaks.qa, "check", lambda *a, **k: dict(QA))
