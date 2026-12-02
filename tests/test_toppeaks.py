@@ -202,3 +202,28 @@ def test_concat_reencodes_when_segments_differ(env):
 def test_concat_list_escapes_single_quote(env):
     env.mp.setattr(toppeaks, "_ffmpeg", lambda cmd: Path(cmd[-1]).write_bytes(b"v"))
     assert toppeaks._q_concat(Path("/a/it's/x.mp4")) == "/a/it'\\''s/x.mp4"
+
+
+def test_concat_probe_failure_falls_back_to_reencode(env):
+    from autoclip_vn.media import FFmpegError
+
+    def boom(p):
+        raise FFmpegError("ffprobe failed")
+
+    def garbage(p):
+        return json_loads("not json")
+
+    from json import loads as json_loads
+
+    for bad in (boom, garbage):
+        cmds = []
+        env.mp.setattr(toppeaks, "_ffmpeg", lambda cmd: cmds.append(cmd) or Path(cmd[-1]).write_bytes(b"v"))
+        env.mp.setattr(toppeaks, "_probe", bad)
+        _melody(env.mp, [(20, 66), (50, 74), (90, 70)])
+        env.run(count=3)
+        assert "libx264" in cmds[0] and "copy" not in cmds[0][cmds[0].index("-c:v"):cmds[0].index("-af")]
+
+
+def test_warning_reports_effective_gap(env):
+    res = env.run(count=5, min_gap=5, clip_seconds=10)
+    assert any("≥ 10s" in w for w in res["warnings"])

@@ -107,7 +107,7 @@ def rank_stage(ctx: Ctx) -> dict:
             raise RuntimeError("Không tìm thấy nốt được giữ nào — nguồn có giọng hát không?")
         peaks = rank_peaks(events, o.count, o.min_gap, o.clip_seconds)
         if len(peaks) < o.count:
-            warnings.append(f"chỉ tìm được {len(peaks)}/{o.count} đỉnh cách nhau ≥ {o.min_gap:g}s")
+            warnings.append(f"chỉ tìm được {len(peaks)}/{o.count} đỉnh cách nhau ≥ {max(o.min_gap, o.clip_seconds):g}s")
         wins = [peak_window(p, src.duration, o.clip_seconds) for p in peaks]
         console.print("[green]Đỉnh:[/] " + ", ".join(f"#{i + 1} {p.name}@{p.start:.1f}s" for i, p in enumerate(peaks)))
     return {"peaks": peaks, "wins": wins, "warnings": warnings}
@@ -226,8 +226,11 @@ def concat_stage(ctx: Ctx) -> dict:
     total = round(sum(s["duration"] for s in segs), 3)
     with trace.current().stage("10_ghep_dem_nguoc"):
         try:
-            probes = [_probe(Path(s["path"])) for s in segs]
-            same = all(p == probes[0] for p in probes)  # NVENC/x264 lẫn nhau (fallback giữa chừng) -> mã hoá lại
+            try:
+                probes = [_probe(Path(s["path"])) for s in segs]
+                same = all(p == probes[0] for p in probes) and bool(probes[0].get("video"))
+            except Exception:  # noqa: BLE001  ffprobe/JSON/thiếu luồng: không chắc ghép copy an toàn -> mã hoá lại
+                same = False
             if not same:
                 console.print("[yellow]Các đoạn khác thông số mã hoá: ghép bằng mã hoá lại x264[/]")
             from ..config import x264_args
