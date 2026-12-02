@@ -82,7 +82,7 @@ def vocals_stage(ctx: Ctx) -> Path:
 def vocals_res(ctx: Ctx) -> Res:
     if _fast_scan() or engine.have(ctx, "vocals", VOCALS_VERSION, {"model": "htdemucs"}, "vocals.wav", "vocals.wav"):
         return engine.cpu(1)
-    return Res(gpu_mb=2500) if torch_device() == "cuda" else engine.cpu(4)
+    return Res(gpu_mb=2500) if torch_device() == "cuda" else engine.cpu(8)  # HPSS đa luồng (fastdsp.harmonic)
 
 
 def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, tag_prefix: str,
@@ -461,7 +461,7 @@ def build_graph(opts: HNOptions) -> Graph:
         Stage("copy_llm", copy_stage, deps=("lyrics",), res=Res(net=1)),
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("copy_llm",)),
         Stage("render", render_stage, deps=("subtitles_gfx", "shots_faces", "panel"),
-              res=Res(nvenc=1, cpu_threads=c4.cpu_threads)),
+              res=engine.render_res()),
         Stage("qa", qa_stage, deps=("render",)),
     ])
 

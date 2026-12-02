@@ -339,7 +339,7 @@ def build_graph(opts: Opts) -> Graph:
         Stage("panel_compare", panel_stage, deps=("pick_window",), res=c4),
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("pick_window",)),
         Stage("render", render_stage, deps=("subtitles_gfx", "panel_compare"),
-              res=Res(nvenc=1, cpu_threads=c4.cpu_threads)),
+              res=engine.render_res()),
         Stage("qa", qa_stage, deps=("render",)),
     ])
 

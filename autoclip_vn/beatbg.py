@@ -58,7 +58,8 @@ def pulse_envelope(beats: np.ndarray, n: int, fps: int, decay: float = 0.16) -> 
     return np.exp(-dt / decay)
 
 
-def _frames(env: np.ndarray, palette: tuple[str, str], fps: int):
+def _frames_ref(env: np.ndarray, palette: tuple[str, str], fps: int):
+    """Bản tham chiếu (chậm, mỗi khung dựng đủ mảng 2D) — giữ để test tương đương với `_frames`."""
     c1, c2 = _rgb(palette[0]), _rgb(palette[1])
     yy, xx = np.mgrid[0:LOW_H, 0:LOW_W].astype(np.float32)
     yy, xx = yy / (LOW_H - 1), xx / (LOW_W - 1)
@@ -74,15 +75,63 @@ def _frames(env: np.ndarray, palette: tuple[str, str], fps: int):
         yield (img * 255).astype(np.uint8).tobytes()
 
 
-def _cmd(n: int, fps: int, out: Path, threads: int) -> list[str]:
-    return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{LOW_W}x{LOW_H}",
-            "-r", str(fps), "-i", "-", "-vf", f"scale={OUT_W}:{OUT_H}:flags=bicubic,format=yuv420p",
+class _Painter:
+    """Dựng khung nhanh. Ảnh = vig * (c1 + g*(c2*k - c1) + glow*hi) tách theo kênh: g, glow là mảng 2D (sóng gradient chỉ
+    phụ thuộc x nên là vector 1 chiều), kênh chỉ là hệ số -> mảng (3,H,W) liền khối, xuất thẳng dạng planar gbrp."""
+
+    PIX_FMT = "gbrp"  # thứ tự mặt phẳng G, B, R
+
+    def __init__(self, palette: tuple[str, str], fps: int) -> None:
+        c1, c2 = _rgb(palette[0]), _rgb(palette[1])
+        self.fps = fps
+        yy, xx = np.mgrid[0:LOW_H, 0:LOW_W].astype(np.float32)
+        yy, xx = yy / (LOW_H - 1), xx / (LOW_W - 1)
+        self.y = yy[:, :1].astype(np.float32)  # (H,1)
+        self.x2 = (xx[:1, :] * 2.0).astype(np.float32)  # (1,W)
+        self.r2 = (((xx - 0.5) * (LOW_W / LOW_H)) ** 2 + (yy - 0.42) ** 2).astype(np.float32)
+        self.vig = (1.0 - 0.45 * np.clip(np.sqrt((xx - 0.5) ** 2 + (yy - 0.5) ** 2) * 1.6, 0, 1) ** 2).astype(np.float32)
+        order = [1, 2, 0]  # G, B, R
+        self.c1 = c1[order].astype(np.float32)[:, None, None]
+        self.c2 = c2[order].astype(np.float32)[:, None, None]
+        self.hi = np.clip(c2 * 0.7 + 0.3, 0, 1)[order].astype(np.float32)[:, None, None]
+        self.c1v = self.c1 * self.vig  # (3,H,W)
+
+    def frame(self, i: float, e: float) -> bytes:
+        a = 2 * np.pi * (i / self.fps) / 9.0
+        wave = (0.12 * np.sin(a + self.x2)).astype(np.float32)  # (1,W)
+        gv = np.clip(self.y + wave, 0, 1) * self.vig  # (H,W): g * vig
+        ev = np.exp(self.r2 * (-1.0 / (0.22 + 0.12 * e) ** 2)) * self.vig * np.float32(0.25 + 0.55 * e)
+        d = self.c2 * np.float32(0.55 + 0.25 * e) - self.c1  # (3,1,1)
+        img = d * gv
+        img += self.c1v
+        img += self.hi * ev
+        np.clip(img, 0, 1, out=img)
+        img *= 255
+        return img.astype(np.uint8).tobytes()
+
+
+def _frames(env: np.ndarray, palette: tuple[str, str], fps: int):
+    p = _Painter(palette, fps)
+    for i, e in enumerate(env):
+        yield p.frame(i, float(e))
+
+
+def _cmd(n: int, fps: int, out: Path, threads: int, lowres: bool = False) -> list[str]:
+    src = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", _Painter.PIX_FMT, "-s", f"{LOW_W}x{LOW_H}",
+           "-r", str(fps), "-i", "-"]
+    th = ["-threads", str(threads)] if threads > 0 else []
+    if lowres:  # giữ nguyên 270x480 (4:4:4, gần không mất): bước render phóng lên 1080x1920 cùng lúc với phụ đề
+        return [*src, "-vf", "format=yuv444p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "10",
+                "-pix_fmt", "yuv444p", "-r", str(fps), "-frames:v", str(n), *th, "-f", "mp4", str(out)]
+    return [*src, "-vf", f"scale={OUT_W}:{OUT_H}:flags=bicubic,format=yuv420p",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", str(fps),
-            "-frames:v", str(n), *(["-threads", str(threads)] if threads > 0 else []), "-f", "mp4", str(out)]
+            "-frames:v", str(n), *th, "-f", "mp4", str(out)]
 
 
-def render_background(beats, duration: float, palette: tuple[str, str], out: Path, fps: int = 30) -> Path:
-    """Nền mp4 1080x1920 dài đúng `duration` giây (không âm thanh), đập theo `beats` (thời gian từ 0)."""
+def render_background(beats, duration: float, palette: tuple[str, str], out: Path, fps: int = 30,
+                      lowres: bool = False) -> Path:
+    """Nền mp4 dài đúng `duration` giây (không âm thanh), đập theo `beats` (thời gian từ 0): 1080x1920, hoặc với
+    `lowres` 270x480 yuv444p để bước render phóng lên một lần (tránh mã hoá 1080p hai lần)."""
     from .threads import effective
 
     if not duration or not np.isfinite(duration) or duration <= 0:
@@ -93,7 +142,7 @@ def render_background(beats, duration: float, palette: tuple[str, str], out: Pat
     env = pulse_envelope(b, n, fps)
     tmp = out.with_name(f".{out.stem}.part{out.suffix}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen(_cmd(n, fps, tmp, effective()), stdin=subprocess.PIPE)
+    proc = subprocess.Popen(_cmd(n, fps, tmp, effective(), lowres), stdin=subprocess.PIPE)
     assert proc.stdin is not None
     ok = False
     try:

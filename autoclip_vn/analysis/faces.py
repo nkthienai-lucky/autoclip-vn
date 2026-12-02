@@ -152,6 +152,39 @@ class FaceSampler:
         self.size = (int(self.w * self.scale), int(self.h * self.scale))
         self.det = cv2.FaceDetectorYN.create(str(ensure_model()), "", self.size, 0.7, 0.3, 50)
         self.sample_fps = sample_fps
+        self.fps: float | None = None  # đọc lười ở lần đọc khung đầu tiên
+        self._idx = -1  # chỉ số khung vừa đọc (-1 = chưa biết vị trí)
+        self._frame = None
+
+    FORWARD_MAX = 150  # xa hơn ngần này khung thì seek (giải mã tiếp rẻ hơn seek ~160 ms tới khoảng này)
+
+    def _read_at(self, t: float):
+        """Khung tại thời điểm t, giống hệt `cap.set(POS_MSEC, t*1000); cap.read()` (khung round(t*fps)) nhưng đi tiếp
+        bằng grab khi mốc kế tiếp nằm ngay phía trước: mỗi lần seek ~160 ms (giải mã lại từ keyframe), grab ~1 ms."""
+        if self.fps is None:
+            self.fps = self.cap.get(self.cv2.CAP_PROP_FPS) or 0.0
+        if self.fps <= 0:
+            self.cap.set(self.cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
+            return self.cap.read()
+        target = int(float(t) * self.fps + 0.5)
+        gap = target - self._idx
+        if self._idx >= 0 and gap == 0 and self._frame is not None:
+            return True, self._frame
+        if self._idx >= 0 and 0 < gap <= self.FORWARD_MAX:
+            for _ in range(gap - 1):
+                if not self.cap.grab():
+                    self._idx = -1
+                    return False, None
+            ok, frame = self.cap.read()
+        else:
+            self.cap.set(self.cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
+            ok, frame = self.cap.read()
+        if ok:
+            self._idx = int(self.cap.get(self.cv2.CAP_PROP_POS_FRAMES)) - 1
+            self._frame = frame
+        else:
+            self._idx, self._frame = -1, None
+        return ok, frame
 
     @property
     def aspect(self) -> float:
@@ -161,8 +194,7 @@ class FaceSampler:
         out: list[tuple[float, float] | None] = []
         n = max(2, int((end - start) * self.sample_fps))
         for t in np.linspace(start + 0.05, max(start + 0.06, end - 0.05), n):
-            self.cap.set(self.cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
-            ok, frame = self.cap.read()
+            ok, frame = self._read_at(float(t))
             if not ok:
                 out.append(None)
                 continue
@@ -184,8 +216,7 @@ class FaceSampler:
         out: list[tuple[float, list[Face]]] = []
         n = max(2, int((end - start) * self.sample_fps))
         for t in np.linspace(start + 0.05, max(start + 0.06, end - 0.05), n):
-            self.cap.set(self.cv2.CAP_PROP_POS_MSEC, float(t) * 1000)
-            ok, frame = self.cap.read()
+            ok, frame = self._read_at(float(t))
             faces_out = faces_in_frame(self.det, frame, self.scale, self.size, self.w, box, self.h) if ok else []
             out.append((float(t - start), faces_out))
         return out
