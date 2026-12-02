@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | failed | canceled
   stage TEXT DEFAULT '', marks INTEGER DEFAULT 0, progress REAL DEFAULT 0,
   title TEXT DEFAULT '', out_dir TEXT DEFAULT '', result TEXT DEFAULT '', error TEXT DEFAULT '',
-  batch TEXT DEFAULT '', parent INTEGER, created REAL, started REAL, finished REAL, pid INTEGER DEFAULT 0
+  batch TEXT DEFAULT '', parent INTEGER, created REAL, started REAL, finished REAL, pid INTEGER DEFAULT 0,
+  fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
@@ -43,6 +44,8 @@ def conn() -> sqlite3.Connection:
             cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
             if "pid" not in cols:  # di trú từ bản cũ
                 _conn.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER DEFAULT 0")
+            if "fp" not in cols:  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
+                _conn.execute("ALTER TABLE jobs ADD COLUMN fp TEXT")
             os.chmod(settings.DATA / "studio.db", 0o600)
         return _conn
 

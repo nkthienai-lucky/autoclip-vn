@@ -66,7 +66,8 @@ def test_gc_never_deletes_leased_or_running_artifacts(roots):
     free = art(s, "fp_f", "s", "k", age=100 * DAY)
     out_busy = outproj(o, "busy", age=100 * DAY)
     out_free = outproj(o, "free", age=100 * DAY)
-    p = gc.plan(s, o, 0, 30, busy_fps={"fp_r"}, leased_fps={"fp_l"}, protect={prot}, busy_out={out_busy})
+    p = gc.plan(s, o, 0, 30, busy_fps={"fp_r"}, leased_fps={"fp_l"}, protect={prot}, busy_out={out_busy},
+                include_outputs=True)
     assert set(p) == {free, out_free}
 
 
@@ -86,7 +87,8 @@ def test_gc_max_days_boundary(roots):
 
 def test_gc_temp_dirs_collected_regardless_of_budget(roots):
     s, o = roots
-    d = art(s, "fp_a", "s", "k", age=100)
+    d = s / "fp_a" / "s" / "k"  # key chưa commit (không manifest)
+    d.mkdir(parents=True)
     old_tmp = d / ".tmp-123"
     old_tmp.mkdir()
     (old_tmp / "f").write_bytes(b"x")
@@ -94,8 +96,11 @@ def test_gc_temp_dirs_collected_regardless_of_budget(roots):
     part.write_text("x")
     young = d / ".tmp-5"
     young.mkdir()
+    committed = art(s, "fp_b", "s", "k", age=100)  # artifact đã commit: không đụng tới tên tạm bên trong
+    stale = committed / ".tmp-9"
+    stale.mkdir()
     t = time.time() - 7200
-    for p in (old_tmp / "f", old_tmp, part):
+    for p in (old_tmp / "f", old_tmp, part, stale):
         os.utime(p, (t, t))
     p = gc.plan(s, o, 1, 0, **NONE)
     assert set(p) == {old_tmp, part}
@@ -169,32 +174,208 @@ def test_gc_symlink_inside_artifact_not_followed(roots, tmp_path):
     assert not d.exists() and (target / "f").exists()
 
 
-def test_gc_lru_uses_access_time_of_manifest(roots):
+def test_gc_lru_driven_by_store_hit_bump(roots):
     s, o = roots
-    a = art(s, "fp_a", "s", "k", 400 * MB, age=5 * DAY)
-    b = art(s, "fp_b", "s", "k", 400 * MB, age=4 * DAY)
-    t = time.time() - 3600 * 2  # a accessed recently (atime), mtime old
-    os.utime(a / "manifest.json", (t, time.time() - 5 * DAY))
-    assert gc.plan(s, o, 0.5, 0, **NONE) == [b]
+    st = Store(s)
+    keys = {}
+    for name, age in (("a", 5), ("b", 4), ("c", 3)):
+        def build(tmp):
+            tmp.write_bytes(b"x" * (400 * MB // 100))
+        fp = "fp_" + name
+        keys[name] = st.get_or_build(fp, "s", 1, {"n": 1}, build, filename="f.bin").parent
+        t = time.time() - age * DAY
+        os.utime(keys[name] / "manifest.json", (t, t))
+        os.utime(keys[name], (t, t))
+        os.utime(keys[name] / "f.bin", (t, t))
+    # cache hit on the oldest one bumps it
+    st.get_or_build("fp_a", "s", 1, {"n": 1}, lambda t: pytest.fail("rebuilt"), filename="f.bin")
+    assert time.time() - (keys["a"] / "manifest.json").stat().st_mtime < 60
+    assert st.find("fp_b", "s", 1, {"n": 1}, "f.bin") is not None  # find also bumps
+    t = time.time() - 4 * DAY
+    os.utime(keys["b"] / "manifest.json", (t, t))
+    budget = 3 * (4 * MB) / (1 << 30) - 0.0001
+    p = gc.plan(s, o, budget, 0, **NONE)
+    assert p == [keys["b"]]  # a was just used (protected+newest); b is least recently used among the rest
+
+
+def mkdb():
+    c = sqlite3.connect(":memory:")
+    c.executescript("CREATE TABLE jobs (id INTEGER PRIMARY KEY, source TEXT, options TEXT DEFAULT '{}', "
+                    "status TEXT, out_dir TEXT DEFAULT '', result TEXT DEFAULT '', started REAL, finished REAL, fp TEXT);")
+    sched.ensure_schema(c)
+    return c
+
+
+def addjob(c, jid, source, status, fp=None, out_dir="", result=""):
+    c.execute("INSERT INTO jobs(id,source,status,fp,out_dir,result) VALUES(?,?,?,?,?,?)",
+              (jid, source, status, fp, out_dir, result))
+    c.commit()
 
 
 def test_gc_db_derived_active_sets(tmp_path):
-    c = sqlite3.connect(":memory:")
-    c.row_factory = sqlite3.Row
-    c.executescript("CREATE TABLE jobs (id INTEGER PRIMARY KEY, source TEXT, options TEXT, status TEXT, "
-                    "out_dir TEXT, result TEXT);")
-    sched.ensure_schema(c)
+    c = mkdb()
     src = tmp_path / "v.mp4"
     src.write_bytes(b"hello")
     from autoclip_vn.store import source_fingerprint
     fp = source_fingerprint(src)
-    c.execute("INSERT INTO jobs VALUES(1,?,'{}','running',?, '')", (str(src), str(tmp_path / "o1")))
-    c.execute("INSERT INTO jobs VALUES(2,?,'{}','done','', '')", (str(src) + "x",))
-    c.execute("INSERT INTO jobs VALUES(3,'u','{}','queued','','{\"fp\": \"fp_zz\"}')")
+    addjob(c, 1, str(src), "running", out_dir=str(tmp_path / "o1"))
+    addjob(c, 2, "https://x/y", "queued")  # queued URL without fp: ignored
+    addjob(c, 3, "u", "done", fp="fp_zz")
     c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,3,'x',0)")
-    busy, leased, outs = gc.active_from_conn(c)
-    assert fp in busy and "fp_zz" in leased
-    assert (tmp_path / "o1") in outs
+    a = gc.active_from_conn(c)
+    assert fp in a.busy and "fp_zz" in a.leased and a.unknown == ""
+    assert (tmp_path / "o1") in a.outs
+    assert c.row_factory is None  # caller's connection untouched
+
+
+def test_gc_url_job_protected_via_jobs_fp_real_db_rows(roots):
+    s, o = roots
+    c = mkdb()
+    run = art(s, "fp_url", "s", "k", age=100 * DAY)
+    free = art(s, "fp_free", "s", "k", age=100 * DAY)
+    addjob(c, 1, "https://youtu.be/abc", "running", fp="fp_url")
+    p = gc.plan(s, o, 0, 30, conn=c)  # no injected sets
+    assert p == [free] and run.exists()
+
+
+def test_gc_lease_maps_through_jobs_fp(roots):
+    s, o = roots
+    c = mkdb()
+    leased = art(s, "fp_lease", "s", "k", age=100 * DAY)
+    free = art(s, "fp_free", "s", "k", age=100 * DAY)
+    addjob(c, 7, "https://x", "done", fp="fp_lease")
+    c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,7,'x',0)")
+    assert gc.plan(s, o, 0, 30, conn=c) == [free] and leased.exists()
+
+
+def test_gc_running_job_unknown_fp_fails_closed(roots):
+    s, o = roots
+    c = mkdb()
+    art(s, "fp_a", "s", "k", age=100 * DAY)
+    addjob(c, 1, "https://x/dl", "running", fp=None)
+    p = gc.plan(s, o, 0, 30, conn=c)
+    assert p == [] and "job #1" in p.reason
+
+
+def test_gc_db_failure_fails_closed_and_no_db_limits(roots, tmp_path):
+    s, o = roots
+    art(s, "fp_old", "s", "k", age=100 * DAY)
+    mid = art(s, "fp_mid", "s", "k", age=3 * DAY)
+    broken = sqlite3.connect(":memory:")  # no jobs table
+    with pytest.raises(gc.GcError):
+        gc.plan(s, o, 0, 30, conn=broken)
+    # --no-db: only things older than max(max_days,1 day) -> max_days=2 keeps nothing younger than 2d
+    p = gc.plan(s, o, 0, 2, use_db=False)
+    assert mid in p and len(p) == 2
+    p = gc.plan(s, o, 0, 0, use_db=False)  # at least 1 day
+    assert len(p) == 2
+    p = gc.plan(s, o, 0, 10, use_db=False)
+    assert [x.parent.parent.name for x in p] == ["fp_old"]
+
+
+def test_gc_lease_appearing_after_plan_is_not_deleted(roots):
+    s, o = roots
+    c = mkdb()
+    a = art(s, "fp_a", "s", "k", age=100 * DAY)
+    b = art(s, "fp_b", "s", "k", age=100 * DAY)
+    addjob(c, 1, "u", "done", fp="fp_a")
+    plan = gc.plan(s, o, 0, 30, conn=c)
+    assert set(plan) == {a, b}
+    c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,1,'x',0)")
+    r = gc.apply(plan)
+    assert a.exists() and not b.exists()
+    assert r["deleted"] == 1 and len(r["skipped"]) == 1 and "now protected" in r["skipped"][0]
+
+
+def test_gc_apply_skips_when_touched_after_plan(roots):
+    s, o = roots
+    a = art(s, "fp_a", "s", "k", age=100 * DAY)
+    plan = gc.plan(s, o, 0, 30, **NONE)
+    os.utime(a / "manifest.json")  # cache hit after planning
+    r = gc.apply(plan)
+    assert a.exists() and r["deleted"] == 0 and r["skipped"]
+
+
+def test_gc_apply_rejects_symlinked_ancestor(roots, tmp_path):
+    s, o = roots
+    real = tmp_path / "elsewhere"
+    victim = real / "s" / "k"
+    victim.mkdir(parents=True)
+    (victim / "f").write_text("x")
+    (s / "fp_x").symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError):
+        gc.apply([s / "fp_x" / "s" / "k"], store_root=s, out_root=o)
+    assert (victim / "f").exists()
+
+
+def test_gc_outputs_excluded_by_default_and_reconciled(roots):
+    s, o = roots
+    c = mkdb()
+    out = outproj(o, "proj", age=100 * DAY)
+    addjob(c, 5, "u", "done", out_dir=str(out))
+    addjob(c, 6, "u", "done", out_dir=str(o / "other"))
+    assert gc.plan(s, o, 0, 30, conn=c) == []
+    plan = gc.plan(s, o, 0, 30, conn=c, include_outputs=True)
+    assert plan == [out]
+    r = gc.apply(plan)
+    assert not out.exists() and r["reconciled"] == [5]
+    assert c.execute("SELECT out_dir FROM jobs WHERE id=5").fetchone()[0] == ""
+    assert c.execute("SELECT out_dir FROM jobs WHERE id=6").fetchone()[0] == str(o / "other")
+
+
+def test_gc_symlink_child_in_out_root(roots, tmp_path):
+    s, o = roots
+    target = tmp_path / "precious"
+    target.mkdir()
+    (target / "f").write_bytes(b"x" * 5000)
+    link = o / "lnk"
+    link.symlink_to(target, target_is_directory=True)
+    t = time.time() - 100 * DAY
+    os.utime(link, (t, t), follow_symlinks=False)
+    plan = gc.plan(s, o, 0, 30, include_outputs=True, **NONE)
+    assert plan == [link]
+    gc.apply(plan)
+    assert not link.is_symlink() and (target / "f").exists()
+
+
+def test_gc_hardlinks_not_double_counted_nor_freed(roots, tmp_path):
+    s, o = roots
+    outside = tmp_path / "work_copy.bin"
+    outside.write_bytes(b"x" * (4 * MB))
+    a = s / "fp_a" / "legacy"
+    a.mkdir(parents=True)
+    os.link(outside, a / "f.bin")  # nlink 2, one link outside the store
+    (a / "manifest.json").write_text("{}")
+    t = time.time() - 100 * DAY
+    for p in (a / "f.bin", a / "manifest.json", a):
+        os.utime(p, (t, t))
+    # age-based: planned, but freeing reports 0 because another link survives
+    r = gc.apply(gc.plan(s, o, 0, 30, **NONE))
+    assert r["deleted"] == 1 and r["freed_bytes"] < 100 and outside.exists()
+    # budget-based: an entry freeing nothing is not selected
+    b = art(s, "fp_b", "legacy", "x", 4 * MB, age=100 * DAY)
+    os.link(b / "a.bin", tmp_path / "ext.bin")
+    assert gc.plan(s, o, 0.000001, 0, **NONE) == []
+    # two units hardlinking one inode: freed once both go
+    c = art(s, "fp_c", "s", "k1", 4 * MB, age=100 * DAY)
+    d = art(s, "fp_c", "s", "k2", 0, age=100 * DAY)
+    os.unlink(d / "a.bin")
+    os.link(c / "a.bin", d / "a.bin")
+    r = gc.apply([c, d], store_root=s, out_root=o)
+    assert 4 * MB <= r["freed_bytes"] < 4 * MB + 100  # inode counted once
+
+
+def test_engine_records_fp_on_job(tmp_path, monkeypatch):
+    from autoclip_vn import engine
+    from autoclip_vn.studio import db
+
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(db, "_conn", None)
+    jid = db.create("chorus", "https://x", {})
+    engine._record_fp(jid, "fp_123")
+    engine._record_fp(None, "fp_ignored")
+    assert db.conn().execute("SELECT fp FROM jobs WHERE id=?", (jid,)).fetchone()[0] == "fp_123"
+    monkeypatch.setattr(db, "_conn", None)
 
 
 def test_settings_retention_keys(tmp_path, monkeypatch):

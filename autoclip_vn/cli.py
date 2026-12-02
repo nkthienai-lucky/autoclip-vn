@@ -123,6 +123,8 @@ def gc_cmd(
     apply: bool = typer.Option(False, "--apply", help="Thực sự xoá (mặc định chỉ in kế hoạch)"),
     work_dir: Path = typer.Option(Path("work"), help="Thư mục cache (kho artifact ở <work>/.store)"),
     out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+    include_outputs: bool = typer.Option(False, "--include-outputs", help="Cả thư mục kết quả đã xong (mặc định giữ); job tương ứng bị bỏ out_dir"),
+    no_db: bool = typer.Option(False, "--no-db", help="Không đọc DB job/lease: chỉ dọn file tạm và artifact cũ hơn max(max-days, 1 ngày)"),
 ) -> None:
     """Dọn artifact/kết quả cũ theo LRU; không đụng job đang chạy hoặc đang giữ lease."""
     from . import gc as gcmod
@@ -132,13 +134,20 @@ def gc_cmd(
     gb = cfg["retention_gb"] if max_gb is None else max_gb
     days = cfg["retention_days"] if max_days is None else max_days
     store_root = Path(work_dir) / ".store"
-    plan = gcmod.plan(store_root, out_dir, gb, days)
+    try:
+        plan = gcmod.plan(store_root, out_dir, gb, days, include_outputs=include_outputs, use_db=not no_db)
+    except gcmod.GcError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(2)
+    if plan.reason:
+        console.print(f"[yellow]Không dọn gì:[/] {plan.reason}")
+        return
     from rich.table import Table
 
     tb = Table("Đường dẫn", "Dung lượng")
     total = 0
     for p in plan:
-        sz = gcmod._size(p)
+        sz = gcmod._freeable(p)
         total += sz
         tb.add_row(str(p), f"{sz / (1 << 20):.1f} MB")
     console.print(tb if plan else "Không có gì cần dọn.")
@@ -147,6 +156,10 @@ def gc_cmd(
         return
     r = gcmod.apply(plan)
     console.print(f"Đã xoá {r['deleted']} mục, giải phóng {r['freed_bytes'] / (1 << 20):.1f} MB.")
+    for e in r["skipped"]:
+        console.print(f"  [yellow]•[/] {e}")
+    if r["reconciled"]:
+        console.print(f"Đã bỏ out_dir của job {r['reconciled']} (kết quả đã bị xoá).")
     for e in r["errors"]:
         console.print(f"  [red]•[/] {e}")
     if r["errors"]:

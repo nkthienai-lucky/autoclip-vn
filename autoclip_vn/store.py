@@ -47,6 +47,14 @@ def _norm(v):
     return str(v)
 
 
+def _touch(manifest: Path) -> None:
+    """Đánh dấu vừa dùng (khoá LRU của gc là mtime manifest); lỗi bỏ qua."""
+    try:
+        os.utime(manifest)
+    except OSError:
+        pass
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -65,7 +73,10 @@ class Store:
         """Artifact đã commit (có manifest) hoặc None; không dựng gì."""
         d = self.root / source_fp / stage / self._key(stage, version, inputs)
         out = d / filename
-        return out if (d / "manifest.json").exists() and out.exists() else None
+        if (d / "manifest.json").exists() and out.exists():
+            _touch(d / "manifest.json")
+            return out
+        return None
 
     def get_or_build(self, source_fp: str, stage: str, version: int, inputs: dict,
                      build: Callable[[Path], None], *, filename: str,
@@ -74,12 +85,14 @@ class Store:
         d = self.root / source_fp / stage / key
         out, manifest = d / filename, d / "manifest.json"
         if manifest.exists() and out.exists():
+            _touch(manifest)
             if tracer is not None:
                 tracer.cached(stage)
             return out
         d.parent.mkdir(parents=True, exist_ok=True)
         with locked(d):
             if manifest.exists() and out.exists():  # job khác vừa dựng xong
+                _touch(manifest)
                 if tracer is not None:
                     tracer.cached(stage)
                 return out
