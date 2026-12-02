@@ -54,7 +54,9 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
 
             console.print("[yellow]Chưa cài demucs -> dùng HPSS (kém chính xác)[/]")
             y, sr = librosa.load(str(mix), sr=22050, mono=True, offset=start or 0.0, duration=duration)
-            h, _ = librosa.effects.hpss(y)
+            from .fastdsp import harmonic
+
+            h = harmonic(y)  # trùng bit với librosa.effects.hpss(y)[0] nhưng đa luồng, chỉ istft phần harmonic
             sf.write(str(tmp), h, sr)
             return
         dev = torch_device()
@@ -132,7 +134,9 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
         f0, conf = f0[0].cpu().numpy(), per[0].cpu().numpy()
     except ImportError:
         console.print("[cyan]Đo cao độ[/] (librosa.pyin)…")
-        f0, _, conf = librosa.pyin(y, fmin=65.0, fmax=1400.0, sr=sr, frame_length=1024, hop_length=hop)
+        from .fastdsp import pyin
+
+        f0, _, conf = pyin(y, sr, 65.0, 1400.0, 1024, hop)  # chia đoạn song song; khác bản tuần tự < 0.1% khung
         f0 = np.nan_to_num(f0)
     # Bỏ khung giọng quá nhỏ (tiếng nhạc lọt sang stem giọng).
     n = len(f0)

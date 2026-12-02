@@ -30,7 +30,7 @@ from . import chorus
 
 console = Console()
 OUT_W, OUT_H = 1080, 1920
-BG_VERSION = 1
+BG_VERSION = 2  # 2: nền 270x480 yuv444p, phóng lên trong bước render
 DURATION_RANGE = (10.0, 120.0)
 PALETTES = ("auto", *sorted(beatbg.PRESETS))
 LEAD_S, TAIL_S = 0.3, 0.7  # hiện câu trước từ đầu / giữ sau từ cuối
@@ -161,7 +161,7 @@ def background_stage(ctx: Ctx) -> dict:
               "beats": hashlib.sha1(json.dumps(beats).encode()).hexdigest()[:16], "w": OUT_W, "h": OUT_H}
 
     def build(tmp: Path) -> bool:
-        beatbg.render_background(beats, D, palette, tmp)
+        beatbg.render_background(beats, D, palette, tmp, lowres=True)
         return True
 
     with trace.current().stage("7_nen_dong"):
@@ -210,7 +210,7 @@ def render_stage(ctx: Ctx) -> dict:
     out = g["out_dir"] / "video.mp4"
     _require_audio(Path(src.video_path))
     with trace.current().stage("9_render"):
-        fc = (f"[0:v]setpts=PTS-STARTPTS,ass={_q(g['ass'])}:fontsdir={_q(FONTS_DIR)},format=yuv420p[vout];"
+        fc = (f"[0:v]setpts=PTS-STARTPTS,scale={OUT_W}:{OUT_H}:flags=bicubic,format=yuv420p,ass={_q(g['ass'])}:fontsdir={_q(FONTS_DIR)},format=yuv420p[vout];"
               f"[1:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,atrim=duration={D:.3f},"
               f"afade=t=in:d=0.15,afade=t=out:st={max(0.0, D - 0.8):.3f}:d=0.8,"
               f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
@@ -256,9 +256,9 @@ def build_graph(opts: Opts) -> Graph:
         Stage("pick_window", pick_window_stage, deps=("audio_analysis",)),
         Stage("lyrics", lyrics_stage, deps=("pick_window",), res=lyrics_res,
               cpu_fallback=engine.cpu_variant(lyrics_stage), cpu_res=c4),
-        Stage("background", background_stage, deps=("pick_window",), res=c4),
+        Stage("background", background_stage, deps=("pick_window",), res=engine.cpu(2)),
         Stage("subtitles", subtitles_stage, deps=("pick_window", "lyrics")),
-        Stage("render", render_stage, deps=("subtitles", "background"), res=Res(nvenc=1, cpu_threads=c4.cpu_threads)),
+        Stage("render", render_stage, deps=("subtitles", "background"), res=engine.render_res()),
         Stage("qa", qa_stage, deps=("render",)),
     ])
 

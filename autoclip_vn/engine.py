@@ -35,6 +35,24 @@ def cpu(n: int) -> Res:
     return Res(cpu_threads=max(1, min(n, (os.cpu_count() or 2) - 1)))
 
 
+def render_res(parallel: int = 1) -> Callable[[Any], Res]:
+    """Res cho bước mã hoá video (x264 trên CPU, NVENC trên GPU), quyết lúc chạy.
+
+    Bước dựng nằm trên đường găng và chạy một mình, nhưng cấp 4 luồng làm x264 bỏ phí máy nhiều nhân (đo 1080x1920 veryfast,
+    44 s: 4 luồng 17,8 s, 8 luồng 11,7 s, hơn 8 luồng không nhanh thêm). CPU: chia ngân sách luồng cho `parallel` bước
+    dựng chạy cùng lúc (tối thiểu 4, tối đa 8) để không vượt số nhân; GPU: giữ 4 như trước.
+    """
+    def res(ctx: Any) -> Res:
+        from .config import torch_device
+
+        n = 4
+        if torch_device() == "cpu":
+            n = max(4, min(8, ((os.cpu_count() or 2) - 1) // max(1, parallel)))
+        return Res(nvenc=1, cpu_threads=cpu(n).cpu_threads)
+
+    return res
+
+
 def cpu_variant(fn: Callable[[Ctx], Any]) -> Callable[[Ctx], Any]:
     """Bản CPU của bước GPU: torch_device() trả 'cpu' trong suốt lời gọi (Demucs/CREPE/Whisper chạy CPU)."""
     def run(ctx: Ctx) -> Any:
@@ -328,7 +346,7 @@ def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabl
     provider, _ = stt_identity(whisper_model)
     if provider == "api":
         return Res(net=1)
-    return Res(gpu_mb=2200) if torch_device() == "cuda" else cpu(4)
+    return Res(gpu_mb=2200) if torch_device() == "cuda" else cpu(6)  # whisper int8: 4->6 luồng nhanh hơn ~15%, >8 chậm hẳn
 
 
 # ---------- chạy job ----------

@@ -275,7 +275,7 @@ def build_graph(opts: Opts) -> Graph:
     ]
     for i in range(1, n + 1):
         stages += [Stage(f"clip_{i}", _clip_stage(i), deps=("rank_peaks",), res=c4),
-                   Stage(f"seg_{i}", _seg_stage(i), deps=(f"clip_{i}",), res=Res(nvenc=1, cpu_threads=c4.cpu_threads))]
+                   Stage(f"seg_{i}", _seg_stage(i), deps=(f"clip_{i}",), res=engine.render_res(parallel=min(n, 3)))]
     stages += [Stage("concat", concat_stage, deps=tuple(f"seg_{i}" for i in range(1, n + 1)), res=c4),
                Stage("qa", qa_stage, deps=("concat",))]
     return Graph(stages)

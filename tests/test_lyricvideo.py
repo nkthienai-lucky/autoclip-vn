@@ -140,7 +140,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(G.db, "record_run", lambda *a: 1)
     install(monkeypatch, e.cdir)
 
-    def fake_bg(beats, duration, palette, out, fps=30):
+    def fake_bg(beats, duration, palette, out, fps=30, lowres=False):
         e.bg_calls.append((list(beats), duration, palette))
         Path(out).write_bytes(b"bg")
         return Path(out)
@@ -270,3 +270,25 @@ def test_render_requires_audio_stream(env, monkeypatch):
     monkeypatch.setattr(lyricvideo, "_has_audio", lambda p: False)
     with pytest.raises(RuntimeError, match="không có luồng âm thanh"):
         env.run()
+
+
+# ---------- tối ưu CPU: tương đương bản tham chiếu ----------
+def test_fast_painter_matches_reference_frames():
+    """_Painter (planar gbrp, vector hoá) phải trùng bản tham chiếu theo từng điểm ảnh (sai số làm tròn <= 1/255)."""
+    pal = beatbg.PRESETS["tim"]
+    env = beatbg.pulse_envelope(np.array([0.1, 0.5, 0.9]), 40, 30)
+    fast = list(beatbg._frames(env, pal, 30))
+    ref = list(beatbg._frames_ref(env, pal, 30))
+    assert len(fast) == len(ref) == 40
+    for a, b in zip(fast, ref):
+        g, bl, r = np.frombuffer(a, np.uint8).reshape(3, beatbg.LOW_H, beatbg.LOW_W).astype(int)
+        rgb = np.stack([r, g, bl], -1)
+        assert np.abs(rgb - np.frombuffer(b, np.uint8).reshape(beatbg.LOW_H, beatbg.LOW_W, 3)).max() <= 1
+
+
+def test_lowres_background_is_small_444_and_upscales_in_render(tmp_path):
+    out = beatbg.render_background(np.array([0.2, 0.7, 1.2]), 1.5, ("#102040", "#ff6090"), tmp_path / "bg.mp4",
+                                   fps=10, lowres=True)
+    info = media.video_info(out)
+    assert (info["width"], info["height"]) == (beatbg.LOW_W, beatbg.LOW_H)
+    assert info["duration"] == pytest.approx(1.5, abs=0.15)

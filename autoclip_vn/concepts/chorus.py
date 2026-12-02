@@ -225,7 +225,7 @@ def build_graph(opts: Options) -> Graph:
               cpu_fallback=engine.cpu_variant(lyrics_stage), cpu_res=c4),
         Stage("copy_llm", copy_stage, deps=("lyrics",), res=Res(net=1)),
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("shots_faces", "lyrics", "copy_llm")),
-        Stage("render", render_stage, deps=("subtitles_gfx",), res=Res(nvenc=1, cpu_threads=c4.cpu_threads)),
+        Stage("render", render_stage, deps=("subtitles_gfx",), res=engine.render_res()),
         Stage("qa", qa_stage, deps=("render",)),
     ])
 

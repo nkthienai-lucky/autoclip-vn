@@ -96,3 +96,20 @@ def test_scan_single_decode_pass(clip, monkeypatch):
     monkeypatch.setattr(cv2, "VideoCapture", counting)
     decode.scan_window(clip, 0.0, 20.0, None)
     assert len(opened) == 1
+
+
+def test_face_sampler_forward_read_matches_seek(clip):
+    """FaceSampler._read_at (đi tiếp bằng grab) trả đúng khung như cap.set(POS_MSEC)+read, kể cả lặp mốc và lùi."""
+    from autoclip_vn.analysis.faces import FaceSampler
+
+    sam = FaceSampler(clip)
+    ref = cv2.VideoCapture(str(clip))
+    try:
+        for t in (1.0, 1.04, 1.04, 2.5, 3.9, 9.3, 5.0, 5.2, 19.9):  # tiến sát, trùng, xa (seek), lùi (seek), tiến sát
+            ok, a = sam._read_at(t)
+            ref.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+            ok2, b = ref.read()
+            assert ok and ok2 and np.array_equal(a, b), t
+    finally:
+        sam.close()
+        ref.release()
