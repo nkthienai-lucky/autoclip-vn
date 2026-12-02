@@ -244,3 +244,29 @@ def test_render_stage_real_ffmpeg_1080x1920_with_source_audio(tmp_path):
     vi = media.video_info(out)
     assert (vi["width"], vi["height"]) == (1080, 1920) and vi["has_audio"]
     assert vi["duration"] == pytest.approx(3.0, abs=0.3)
+
+
+# ---------- vòng sửa 1 ----------
+def test_ass_subtitle_colour_is_bgr_gold(tmp_path):
+    ass = lyricvideo.build_karaoke_ass([], "Bài", "Ca sĩ", 5.0, tmp_path / "k.ass")
+    text = ass.read_text(encoding="utf-8")
+    assert r"\c&H4CA8E8&" in text and "E8A84C" not in text.replace("&H4CA8E8&", "")  # R=E8 G=A8 B=4C -> BGR 4CA8E8
+
+
+def test_karaoke_lines_never_overlap_even_with_tiny_gap(tmp_path):
+    words = [Word(w=w, start=s, end=s + 0.3) for w, s in
+             [("a1", 1.0), ("a2", 1.4), ("a3", 1.8), ("a4.", 2.2), ("b1", 2.6), ("b2", 3.0), ("b3", 3.4), ("b4", 3.8)]]
+    ass = lyricvideo.build_karaoke_ass(words, "T", "", 8.0, tmp_path / "k.ass")  # câu a kết thúc 2.5, b bắt đầu 2.6 (hở 0.1s)
+    evs = sorted((e for e in pysubs2.load(str(ass), encoding="utf-8") if e.style == "Karaoke"), key=lambda e: e.start)
+    assert len(evs) == 2
+    assert evs[0].end <= evs[1].start
+    for e, ws in zip(evs, (words[:4], words[4:])):
+        assert e.start / 1000 <= ws[0].start and e.end / 1000 >= ws[-1].end
+    got = _parse_word_times(ass)
+    assert all(abs(g - w.start) <= 0.05 for (_, g), w in zip(got, words))
+
+
+def test_render_requires_audio_stream(env, monkeypatch):
+    monkeypatch.setattr(lyricvideo, "_has_audio", lambda p: False)
+    with pytest.raises(RuntimeError, match="không có luồng âm thanh"):
+        env.run()

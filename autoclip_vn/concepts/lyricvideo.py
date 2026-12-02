@@ -92,16 +92,18 @@ def build_karaoke_ass(words: list[Word], title: str, subtitle: str, duration: fl
     total_ms = int(round(duration * 1000))
     head = _esc(title.upper())
     if subtitle:
-        head += rf"\N{{\fs42\c&HE8A84C&}}{_esc(subtitle)}"
+        head += rf"\N{{\fs42\c&H4CA8E8&}}{_esc(subtitle)}"
     subs.append(pysubs2.SSAEvent(start=0, end=total_ms, style="Title", text=r"{\fad(300,300)}" + head))
     groups = sentence_groups(words)
-    starts = [max(0, int(round((g[0].start - LEAD_S) * 1000))) for g in groups]
+    prev_end = 0
     for i, g in enumerate(groups):
-        s = starts[i]
-        end = int(round((g[-1].end + TAIL_S) * 1000))
+        last_ms = int(round(g[-1].end * 1000))
+        s = max(prev_end, int(round((g[0].start - LEAD_S) * 1000)), 0)  # lead co lại theo khoảng trống, không đè câu trước
+        end = last_ms + int(TAIL_S * 1000)
         if i + 1 < len(groups):
-            end = min(end, starts[i + 1])
-        end = min(max(end, int(round(g[-1].end * 1000)) + 10), total_ms + 1000)
+            end = min(end, int(round((groups[i + 1][0].start - LEAD_S) * 1000)))
+        end = min(max(end, last_ms, s + 10), total_ms + 1000)
+        prev_end = end
         subs.append(pysubs2.SSAEvent(start=s, end=end, style="Karaoke",
                                      text=r"{\pos(540,1080)\fad(120,120)}" + karaoke_text(g, s / 1000)))
     subs.save(str(out), encoding="utf-8")
@@ -185,6 +187,20 @@ def subtitles_stage(ctx: Ctx) -> dict:
     return {"ass": ass, "out_dir": out_dir}
 
 
+def _has_audio(path: Path) -> bool | None:
+    from ..media import video_info
+
+    try:
+        return bool(video_info(path)["has_audio"])
+    except Exception:  # noqa: BLE001  không đọc được: để ffmpeg báo lỗi thật
+        return None
+
+
+def _require_audio(path: Path) -> None:
+    if _has_audio(path) is False:
+        raise RuntimeError("Nguồn không có luồng âm thanh — không thể dựng lyric video")
+
+
 def render_stage(ctx: Ctx) -> dict:
     from ..config import run_with_encoder_fallback
 
@@ -192,6 +208,7 @@ def render_stage(ctx: Ctx) -> dict:
     g, bg = ctx.results["subtitles"], ctx.results["background"]
     D = win.duration
     out = g["out_dir"] / "video.mp4"
+    _require_audio(Path(src.video_path))
     with trace.current().stage("9_render"):
         fc = (f"[0:v]setpts=PTS-STARTPTS,ass={_q(g['ass'])}:fontsdir={_q(FONTS_DIR)},format=yuv420p[vout];"
               f"[1:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,atrim=duration={D:.3f},"
