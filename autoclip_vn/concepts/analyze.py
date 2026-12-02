@@ -28,3 +28,7 @@ def build_graph(opts: Opts) -> Graph:
 def result(ctx, tracer) -> dict:
     idx = ctx.results["audio_analysis"]
     return {"title": idx.source.title, "tempo": idx.audio.tempo, "duration": idx.source.duration}
+
+
+def job_title(res: dict) -> str:
+    return res["title"]

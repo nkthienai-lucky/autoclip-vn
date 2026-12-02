@@ -201,8 +201,16 @@ def _result_fp(raw: str | None) -> str | None:
     return d.get("fp") if isinstance(d, dict) and isinstance(d.get("fp"), str) else None
 
 
-def _job_fp(source, result, fp) -> str | None:
-    return fp or _result_fp(result) or _local_fp(source or "")
+def _job_fps(source, result, fp) -> set[str] | None:
+    """Mọi vân tay nguồn của job (jobs.fp có thể là danh sách ngăn cách bằng dấu phẩy: job nhiều nguồn).
+    None = không xác định hoặc danh sách hỏng (có phần tử rỗng/khoảng trắng) -> gọi bên ngoài fail closed."""
+    if fp:
+        parts = str(fp).split(",")
+        if any(not x or x != x.strip() for x in parts):
+            return None
+        return set(parts)
+    one = _result_fp(result) or _local_fp(source or "")
+    return {one} if one else None
 
 
 def active_from_conn(c: sqlite3.Connection) -> Active:
@@ -215,9 +223,9 @@ def active_from_conn(c: sqlite3.Connection) -> Active:
     fpcol = "fp" if "fp" in cols else "NULL"
     for jid, src, status, out_dir, result, fp in c.execute(
             f"SELECT id,source,status,out_dir,result,{fpcol} FROM jobs WHERE status IN ('running','queued')"):
-        f = _job_fp(src, result, fp)
+        f = _job_fps(src, result, fp)
         if f:
-            a.busy.add(f)
+            a.busy |= f
         elif status == "running":
             a.unknown = f"job #{jid} đang chạy nhưng chưa biết vân tay nguồn"
         if out_dir:
@@ -231,9 +239,9 @@ def active_from_conn(c: sqlite3.Connection) -> Active:
         if jrow is None:  # job_id NULL (CLI `make`) hoặc job đã bị xoá: không biết artifact nào đang dùng
             a.unknown = "lease không gắn job (CLI?) đang giữ tài nguyên" + (f" (job #{jid} không còn)" if jid else "")
             continue
-        f = _job_fp(src, result, fp)
+        f = _job_fps(src, result, fp)
         if f:
-            a.leased.add(f)
+            a.leased |= f
         else:
             a.unknown = f"lease của job #{jid} chưa biết vân tay nguồn"
     return a

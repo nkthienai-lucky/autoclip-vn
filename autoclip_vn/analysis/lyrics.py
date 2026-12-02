@@ -100,7 +100,10 @@ def preload_cuda_libs() -> None:
     import importlib.util
 
     for pkg, pat in (("nvidia.cublas", "libcublas*.so.12"), ("nvidia.cudnn", "libcudnn*.so.9")):
-        spec = importlib.util.find_spec(pkg)
+        try:
+            spec = importlib.util.find_spec(pkg)
+        except (ImportError, ValueError):  # bản CPU thuần: không có gói `nvidia` -> find_spec(dotted) ném ModuleNotFoundError
+            continue
         if not spec or not spec.submodule_search_locations:
             continue
         for d in spec.submodule_search_locations:

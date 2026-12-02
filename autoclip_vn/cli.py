@@ -52,6 +52,55 @@ def make(
     console.print("Thời gian: " + ", ".join(f"{k}={v}s" for k, v in t.items()) + f"  | tổng {sum(t.values()):.1f}s")
 
 
+@app.command("run")
+def run_cmd(
+    kind: str = typer.Argument(..., help="Loại concept (xem `autoclip-vn run --help` hoặc /api/concepts)"),
+    source: str = typer.Argument(..., help="Link / 'ytsearch1:...' / file media"),
+    opt: list[str] = typer.Option([], "--opt", "-o", help="Tuỳ chọn dạng khoá=giá_trị, lặp được (vd -o duration=30)"),
+    source_b: Optional[str] = typer.Option(None, "--source-b", help="Nguồn thứ hai (concept cần hai nguồn)"),
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+) -> None:
+    """Chạy một concept bất kỳ trong sổ đăng ký, tuỳ chọn kiểm tra theo đặc tả của nó."""
+    from . import engine
+    from .concepts import registry
+
+    try:
+        c = registry.get(kind)
+    except ValueError as e:
+        raise typer.BadParameter(f"{e}. Có: {', '.join(registry.kinds())}") from e
+    specs = {o.name: o for o in c.options}
+    raw: dict = {}
+    for item in opt:
+        k, sep, v = item.partition("=")
+        if not sep or k not in specs:
+            raise typer.BadParameter(f"Tuỳ chọn không hợp lệ cho '{kind}': {item} (có: {', '.join(specs)})")
+        sp = specs[k]
+        if sp.kind == "bool":
+            if v.lower() not in ("true", "false", "1", "0", "yes", "no"):
+                raise typer.BadParameter(f"{k}: phải là true/false")
+            raw[k] = v.lower() in ("true", "1", "yes")
+        elif sp.kind in ("num", "int"):
+            try:
+                raw[k] = float(v)
+            except ValueError as e:
+                raise typer.BadParameter(f"{k}: phải là số") from e
+        else:
+            raw[k] = v
+    if source_b:
+        raw["source_b"] = source_b
+    from .studio.validate import check_source, clean_options
+
+    try:
+        clean = clean_options(kind, raw, [check_source(source)] if c.needs_second_source else None)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    res = engine.run_job(kind, source, {**clean, "work_dir": work_dir, "out_dir": out_dir})
+    console.rule("Kết quả")
+    console.print_json(data={k: v for k, v in res.items() if isinstance(v, (str, int, float, bool, list, dict))},
+                       default=str)
+
+
 @app.command()
 def notcao(
     source: str = typer.Argument(..., help="Link / 'ytsearch1:...' / file video có giọng hát"),

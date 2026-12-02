@@ -25,7 +25,6 @@ from .threads import configured
 from .trace import StageEvent, Tracer
 
 console = Console()
-KINDS = ("chorus", "single", "notcao", "analyze")
 INDEX_VERSION = 2  # cùng số phiên bản với MediaIndex.version
 LYRICS_VERSION = 1
 
@@ -105,14 +104,22 @@ def mark_cached(ctx: Ctx, graph_name: str) -> None:
 
 
 # ---------- bước chung: nạp nguồn + phân tích (index) ----------
+_fp_lock = threading.Lock()
+
+
 def _record_fp(job_id: int | None, fp: str) -> None:
-    """Ghi vân tay nguồn vào jobs.fp ngay khi nạp xong (gc dựa vào đó để không xoá artifact đang dùng)."""
+    """Ghi vân tay nguồn vào jobs.fp ngay khi nạp xong (gc dựa vào đó để không xoá artifact đang dùng).
+    Job nhiều nguồn (compare) cộng dồn, ngăn cách bằng dấu phẩy; job một nguồn giữ nguyên một vân tay."""
     if job_id is None:
         return
     try:
         from .studio import db
 
-        db.update(job_id, fp=fp)
+        with _fp_lock:
+            cur = (db.get(job_id) or {}).get("fp") or ""
+            fps = [x for x in cur.split(",") if x]
+            if fp not in fps:
+                db.update(job_id, fp=",".join([*fps, fp]))
     except Exception:  # noqa: BLE001 - chạy CLI không DB vẫn phải chạy được
         pass
 
@@ -335,21 +342,15 @@ def _opts(cls, raw: dict) -> Any:
 
 
 def _concept(kind: str):
-    if kind in ("chorus", "single"):
-        from .concepts import chorus
-        return chorus
-    if kind == "notcao":
-        from .concepts import notcao
-        return notcao
-    if kind == "analyze":
-        from .concepts import analyze
-        return analyze
-    raise ValueError(f"Loại job không hỗ trợ: {kind}")
+    from .concepts import registry
+
+    return registry.module_of(kind)
 
 
 def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
             sink: Callable[[StageEvent], None] | None = None,
             cancel: threading.Event | None = None) -> dict:
+    from .concepts import registry
     from .studio.runner import STAGES
 
     concept = _concept(kind)
@@ -358,6 +359,12 @@ def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
     if kind == "single":
         raw["segments"] = 1
     o = concept.make_opts(raw)
+    if registry.get(kind).needs_second_source:
+        if not getattr(o, "source_b", ""):
+            raise ValueError("Concept này cần nguồn thứ hai (source_b)")
+        check = getattr(concept, "check_sources", None)
+        if check is not None:
+            check(o, source)
     existing = trace.explicit()
     # Tracer đã cài tường minh bởi người gọi (trace.use) và không có sink riêng: dùng lại như trace.run() cũ.
     tracer = existing if (existing is not None and sink is None) else Tracer(sink=sink, plan=STAGES.get(kind))

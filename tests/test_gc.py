@@ -257,6 +257,29 @@ def test_gc_running_job_unknown_fp_fails_closed(roots):
     assert p == [] and "job #1" in p.reason
 
 
+def test_gc_multi_fp_job_protects_every_source(roots):
+    s, o = roots
+    c = mkdb()
+    a = art(s, "fp_a", "s", "k", age=100 * DAY)
+    b = art(s, "fp_b", "s", "k", age=100 * DAY)
+    free = art(s, "fp_free", "s", "k", age=100 * DAY)
+    addjob(c, 1, "x", "running", fp="fp_a,fp_b")
+    c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,1,'x',0)")
+    act = gc.active_from_conn(c)
+    assert {"fp_a", "fp_b"} <= act.busy and {"fp_a", "fp_b"} <= act.leased and act.unknown == ""
+    assert gc.plan(s, o, 0, 30, conn=c) == [free] and a.exists() and b.exists()
+
+
+@pytest.mark.parametrize("bad", ["fp_a,", ",fp_b", "fp_a,,fp_b", "fp_a, fp_b"])
+def test_gc_unreadable_fp_list_fails_closed(roots, bad):
+    s, o = roots
+    c = mkdb()
+    art(s, "fp_a", "s", "k", age=100 * DAY)
+    addjob(c, 1, "https://x", "running", fp=bad)
+    p = gc.plan(s, o, 0, 30, conn=c)
+    assert p == [] and "job #1" in p.reason
+
+
 def test_gc_db_failure_fails_closed_and_no_db_limits(roots, tmp_path):
     s, o = roots
     art(s, "fp_old", "s", "k", age=100 * DAY)

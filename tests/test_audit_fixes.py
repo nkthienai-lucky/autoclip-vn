@@ -553,3 +553,16 @@ def test_worker_launch_sets_blas_caps_when_cpu_threads_zero_and_multi_job(env, m
     assert wmod.Worker()._launch(db.get(jid3)) is True
     assert captured["env"]["AUTOCLIP_CPU_THREADS"] == "2"
     assert captured["env"]["OMP_NUM_THREADS"] == "2"
+
+
+def test_preload_cuda_libs_survives_missing_nvidia_package(monkeypatch):
+    """Bản CPU thuần không có gói `nvidia`: find_spec('nvidia.cublas') ném ModuleNotFoundError, không được làm hỏng nhận lời."""
+    import importlib.util
+
+    from autoclip_vn.analysis import lyrics
+
+    def boom(name, *a, **k):
+        raise ModuleNotFoundError("No module named 'nvidia'")
+
+    monkeypatch.setattr(importlib.util, "find_spec", boom)
+    lyrics.preload_cuda_libs()  # không ném
