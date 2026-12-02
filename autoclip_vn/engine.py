@@ -105,6 +105,18 @@ def mark_cached(ctx: Ctx, graph_name: str) -> None:
 
 
 # ---------- bước chung: nạp nguồn + phân tích (index) ----------
+def _record_fp(job_id: int | None, fp: str) -> None:
+    """Ghi vân tay nguồn vào jobs.fp ngay khi nạp xong (gc dựa vào đó để không xoá artifact đang dùng)."""
+    if job_id is None:
+        return
+    try:
+        from .studio import db
+
+        db.update(job_id, fp=fp)
+    except Exception:  # noqa: BLE001 - chạy CLI không DB vẫn phải chạy được
+        pass
+
+
 def ingest_stage(ctx: Ctx):
     from .ingest import ingest
 
@@ -113,6 +125,7 @@ def ingest_stage(ctx: Ctx):
     with tr.stage("1_nap_nguon"):
         info, work = ingest(ctx.source, Path(ctx.opts.work_dir), report)
     ctx.work, ctx.source_fp = work, info.fp
+    _record_fp(ctx.job_id, info.fp)
     try:
         import_legacy(work, ctx.store)  # hardlink cache cũ: không tính lại sau di trú
     except OSError:

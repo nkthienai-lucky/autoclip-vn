@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | failed | canceled
   stage TEXT DEFAULT '', marks INTEGER DEFAULT 0, progress REAL DEFAULT 0,
   title TEXT DEFAULT '', out_dir TEXT DEFAULT '', result TEXT DEFAULT '', error TEXT DEFAULT '',
-  batch TEXT DEFAULT '', parent INTEGER, created REAL, started REAL, finished REAL, pid INTEGER DEFAULT 0
+  batch TEXT DEFAULT '', parent INTEGER, created REAL, started REAL, finished REAL, pid INTEGER DEFAULT 0,
+  fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
@@ -41,8 +42,14 @@ def conn() -> sqlite3.Connection:
             _conn.executescript(SCHEMA)
             _ensure_sched_schema(_conn)
             cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
-            if "pid" not in cols:  # di trú từ bản cũ
-                _conn.execute("ALTER TABLE jobs ADD COLUMN pid INTEGER DEFAULT 0")
+            for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
+                             ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
+                if col not in cols:
+                    try:
+                        _conn.execute(f"ALTER TABLE jobs ADD COLUMN {ddl}")
+                    except sqlite3.OperationalError as e:  # tiến trình khác (Studio/CLI) vừa thêm
+                        if "duplicate column name" not in str(e):
+                            raise
             os.chmod(settings.DATA / "studio.db", 0o600)
         return _conn
 
