@@ -45,11 +45,19 @@ Rust can only shrink the draw part; the best Python variant already sits at the 
 ## DAG critical path
 
 `pick_window -> [shots_faces ‖ lyrics -> copy_llm -> subtitles_gfx ‖ panel] -> render`. `panel` depends only on
-`pick_window` and runs parallel to `shots_faces` (13-32 s warm, 25 s cold) and to the `lyrics -> copy_llm -> subtitles_gfx`
-chain (llm 2-53 s). Its 8-15 s is shorter than the shots_faces sibling in every baseline run and shorter than the
-lyrics+LLM chain in cold runs, so on the first pass it is NOT on the critical path. It becomes critical only on the
-rare re-render inside `render_stage` (stage `10_ve_panel` again) when the LLM renames the song/artist; there the
-parallel renderer cuts ~7 s -> ~3.4 s, which is the part worth taking, and which Rust could not improve beyond ~1 s.
+`pick_window` and runs parallel to `shots_faces` and to the `lyrics -> copy_llm -> subtitles_gfx` chain.
+
+Baseline stage times overlap: panel 8.1-15.0 s warm / 14.8 s cold; shots_faces 13.2-32.3 s warm / 25.5 s cold;
+llm 2.4-5.8 s warm / 52.8 s cold. Typical case (cold and the slow warm run): panel finishes before shots_faces and
+is off the critical path. Worst case: in the faster warm run panel (15.0 s) and shots_faces (13.2 s) are within
+~2 s, so panel can be the last sibling and then sits on the path. It is also on the path whenever the LLM renames
+the song/artist and `render_stage` re-renders the panel (`10_ve_panel` again), where the parallel renderer saves
+roughly 3-4 s. In neither case can Rust help by more than ~1 s (floor argument above), so the verdict does not depend
+on the critical-path question.
+
+Not measured: an end-to-end notcao DAG wall time with 1 vs 8 panel workers. Only the isolated `render_panel`
+timings above were taken; under real DAG load the panel workers compete with `shots_faces`/`lyrics` for the same
+cores, so the 1.9x isolated gain is an upper bound for the in-DAG gain.
 
 ## Decision
 

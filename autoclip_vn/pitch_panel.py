@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -246,15 +247,19 @@ def panel_workers(n_frames: int) -> int:
 
 
 def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:
+    extra = os.environ.get("AUTOCLIP_PANEL_TEST_FFMPEG_EXTRA", "").split()  # chỉ dùng trong test (ép ffmpeg lỗi)
     return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{PW}x{PH}",
-            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p",
+            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", *extra,
             *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)]
 
 
 def draw_frames(d: PanelData, lo: int, hi: int, fps: int):
     """Các khung lo..hi-1 dạng RGB thô; dựng PitchPanel (nền + font) một lần."""
     panel = PitchPanel(d)
+    fail_at = int(os.environ.get("AUTOCLIP_PANEL_TEST_FAIL_AT", "-1"))  # chỉ dùng trong test (lỗi muộn ở một đoạn)
     for i in range(lo, hi):
+        if i == fail_at:
+            raise RuntimeError("panel test failure")
         yield panel.frame(i / fps).tobytes()
 
 
@@ -262,18 +267,27 @@ def _encode(frames, cmd: list[str]) -> None:
     """Đẩy khung vào một tiến trình ffmpeg; lỗi thì giết ffmpeg và ném lại, không để mồ côi."""
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
+    ok = False
     try:
         for blob in frames:
             proc.stdin.write(blob)
         proc.stdin.close()
-    except BaseException as e:
-        proc.kill()
-        proc.wait()
-        if isinstance(e, BrokenPipeError):  # ffmpeg thoát sớm (đường ra hỏng, tham số sai)
-            raise RuntimeError("ffmpeg lỗi khi render panel") from e
-        raise
-    if proc.wait() != 0:
+        ok = True
+    except BrokenPipeError as e:  # ffmpeg thoát sớm (đường ra hỏng, tham số sai)
+        raise RuntimeError("ffmpeg lỗi khi render panel") from e
+    finally:
+        if not ok:
+            proc.kill()  # mọi đường lỗi (kể cả SystemExit do SIGTERM): giết và thu dọn ffmpeg của chính mình
+        rc = proc.wait()
+    if rc != 0:
         raise RuntimeError("ffmpeg lỗi khi render panel")
+
+
+def _worker_init() -> None:
+    """Pool.terminate gửi SIGTERM: đổi thành SystemExit để khối finally của _encode kịp giết ffmpeg con."""
+    def _bye(signum, frame):
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, _bye)
 
 
 def _encode_segment(args: tuple) -> str:
@@ -291,10 +305,10 @@ def _render_parallel(d: PanelData, out: Path, n: int, fps: int, workers: int, nt
     bounds = [n * i // workers for i in range(workers + 1)]
     with tempfile.TemporaryDirectory(prefix="panel_", dir=out.parent) as tmp:
         jobs = [(d, bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per) for i in range(workers)]
-        with mp.get_context("spawn").Pool(workers) as pool:  # spawn: engine chạy nhiều luồng, fork có thể kẹt khoá; __exit__ terminate -> không còn tiến trình con
+        with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:  # spawn: engine chạy nhiều luồng, fork có thể kẹt khoá; __exit__ terminate -> không còn tiến trình con
             segs = pool.map(_encode_segment, jobs, chunksize=1)
         lst = Path(tmp) / "list.txt"
-        lst.write_text("".join(f"file '{s}'\n" for s in segs))
+        lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
                             "-c", "copy", str(out)])
         if r.returncode != 0:

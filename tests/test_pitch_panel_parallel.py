@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 
 import numpy as np
 import pytest
@@ -17,12 +18,22 @@ def _data(duration=3.0):
                         song="Chiều mưa", artist="Đặng Ngọc", duration=duration)
 
 
-def _no_ffmpeg_children():
-    out = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
-    return out
+def _ffmpeg_using(marker: str) -> list[str]:
+    """Mọi tiến trình ffmpeg (ở bất kỳ cấp nào, kể cả đã bị mồ côi) có đường dẫn `marker` trong dòng lệnh."""
+    found = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if cmd and os.path.basename(cmd[0]) == "ffmpeg" and any(marker in a for a in cmd):
+            found.append(pid)
+    return found
 
 
-def test_panel_parallel_matches_sequential(monkeypatch, tmp_path):
+def test_panel_parallel_matches_sequential():
     """Khung vẽ theo từng đoạn ghép lại phải trùng từng byte với bản tuần tự."""
     d = _data()
     n = int(round(d.duration * 30))
@@ -39,6 +50,16 @@ def test_parallel_video_matches_sequential(monkeypatch, tmp_path):
     pp.render_panel(d, tmp_path / "seq.mp4")
     monkeypatch.setattr(pp, "panel_workers", lambda n: 3)
     pp.render_panel(d, tmp_path / "par.mp4")
+    def probe(f):
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+                            "stream=pix_fmt,profile,duration", "-of", "json", str(tmp_path / f"{f}.mp4")],
+                           capture_output=True, text=True).stdout
+        import json
+        return json.loads(r)["streams"][0]
+
+    ps, pq = probe("seq"), probe("par")
+    assert abs(float(ps["duration"]) - float(pq["duration"])) <= 1 / 30
+    assert ps["pix_fmt"] == pq["pix_fmt"] == "yuv420p" and ps["profile"] == pq["profile"]
     for f in ("seq", "par"):
         cnt = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v", "-show_entries",
                               "stream=nb_read_frames", "-of", "csv=p=0", str(tmp_path / f"{f}.mp4")],
@@ -77,17 +98,36 @@ def test_ffmpeg_failure_raises(monkeypatch, tmp_path, workers):
         pp.render_panel(_data(1.0), tmp_path / "missing_dir" / "o.mp4")
 
 
-def test_no_orphans_after_worker_exception(monkeypatch, tmp_path):
+def test_worker_ffmpeg_failure_raises_and_cleans(monkeypatch, tmp_path):
+    """ffmpeg của chính một tiến trình con lỗi (tham số sai) -> RuntimeError, thư mục tạm được dọn."""
     monkeypatch.delenv("AUTOCLIP_CPU_THREADS", raising=False)
     monkeypatch.setattr(pp, "panel_workers", lambda n: 3)
-    d = _data(2.0)
-    d.peak = "hỏng"  # frame() ném AttributeError trong mọi tiến trình con (spawn: không thừa kế monkeypatch)
-    before = set(_no_ffmpeg_children())
-    with pytest.raises(AttributeError):
-        pp.render_panel(d, tmp_path / "o.mp4")
-    import time
+    monkeypatch.setenv("AUTOCLIP_PANEL_TEST_FFMPEG_EXTRA", "-no_such_option 1")
+    with pytest.raises(RuntimeError, match="ffmpeg"):
+        pp.render_panel(_data(1.0), tmp_path / "o.mp4")
+    assert not list(tmp_path.glob("panel_*")) and not (tmp_path / "o.mp4").exists()
+
+
+def test_quote_in_output_path(monkeypatch, tmp_path):
+    out_dir = tmp_path / "it's here"
+    out_dir.mkdir()
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS", raising=False)
+    monkeypatch.setattr(pp, "panel_workers", lambda n: 2)
+    pp.render_panel(_data(1.0), out_dir / "o.mp4")
+    assert (out_dir / "o.mp4").stat().st_size > 0
+
+
+def test_no_orphan_ffmpeg_after_late_worker_failure(monkeypatch, tmp_path):
+    """Một tiến trình con lỗi muộn khi các đoạn khác đang mã hoá: không ffmpeg nào còn lại (kể cả mồ côi).
+    Không phụ thuộc thứ tự test: lọc theo đường dẫn tạm riêng của test, không đếm resource_tracker."""
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS", raising=False)
+    monkeypatch.setattr(pp, "panel_workers", lambda n: 3)
+    monkeypatch.setenv("AUTOCLIP_PANEL_TEST_FAIL_AT", "20")  # khung 20 thuộc đoạn đầu; hai đoạn kia đang chạy
+    with pytest.raises(RuntimeError, match="panel test failure"):
+        pp.render_panel(_data(4.0), tmp_path / "o.mp4")
+    marker = str(tmp_path)
     for _ in range(50):
-        left = set(_no_ffmpeg_children()) - before
+        left = _ffmpeg_using(marker)
         if not left:
             break
         time.sleep(0.1)
