@@ -26,6 +26,7 @@ from .res import Res
 from .sched import CancelledError, LeaseClient, ResourceError
 from .store import Store
 from .studio import db
+from .threads import bind_stage_cap
 from .trace import StageEvent, Tracer
 
 __all__ = ["Ctx", "Stage", "Graph"]
@@ -139,6 +140,9 @@ class Graph:
                         lease = leases.acquire(res, job_id=ctx.job_id, stage=s.name, cancel=ctx.cancel)
                     if ctx.cancel.is_set():
                         raise CancelledError("đã huỷ")
+                    if res.cpu_threads > 0:
+                        with bind_stage_cap(res.cpu_threads):
+                            return fn(ctx)
                     return fn(ctx)
                 finally:
                     if lease is not None:

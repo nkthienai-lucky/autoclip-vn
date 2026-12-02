@@ -48,8 +48,9 @@ def ensure_schema(c: sqlite3.Connection) -> None:
         if "start_time" not in {r[1] for r in c.execute(f"PRAGMA table_info({t})")}:
             try:
                 c.execute(f"ALTER TABLE {t} ADD COLUMN start_time INTEGER DEFAULT 0")
-            except sqlite3.OperationalError:  # tiến trình khác vừa thêm
-                pass
+            except sqlite3.OperationalError as e:  # tiến trình khác vừa thêm
+                if "duplicate column name" not in str(e):
+                    raise
 
 
 class ResourceError(RuntimeError):

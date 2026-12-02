@@ -236,13 +236,13 @@ SEG_FFMPEG_THREADS = 2  # mỗi đoạn mã hoá bằng ffmpeg riêng; 8 x 2 lu�
 
 
 def panel_workers(n_frames: int) -> int:
-    """Số tiến trình vẽ khung; 1 = tuần tự. Tôn trọng AUTOCLIP_CPU_THREADS."""
-    from .threads import configured
+    """Số tiến trình vẽ khung; 1 = tuần tự. Tôn trọng AUTOCLIP_CPU_THREADS / lease bước."""
+    from .threads import effective
 
     cores = os.cpu_count() or 1
     if cores < PARALLEL_MIN_CORES or n_frames < PARALLEL_MIN_FRAMES:
         return 1
-    cap = configured()
+    cap = effective()
     return max(1, min(MAX_WORKERS, cores, cap if cap > 0 else cores))
 
 
@@ -316,12 +316,13 @@ def _render_parallel(d: PanelData, out: Path, n: int, fps: int, workers: int, nt
 
 
 def render_panel(d: PanelData, out: Path, fps: int = 30) -> Path:
-    from .threads import configured
+    from .threads import effective
 
     n = int(round(d.duration * fps))
     workers = panel_workers(n)
+    cap = effective()
     if workers > 1:
-        _render_parallel(d, out, n, fps, workers, configured())
+        _render_parallel(d, out, n, fps, workers, cap)
     else:
-        _encode(draw_frames(d, 0, n, fps), _encoder_cmd(fps, out, configured()))
+        _encode(draw_frames(d, 0, n, fps), _encoder_cmd(fps, out, cap))
     return out

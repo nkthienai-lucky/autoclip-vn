@@ -75,9 +75,9 @@ def x264_args() -> list[str]:
     except (TypeError, ValueError):
         threads = 0
     if not threads:
-        from .threads import configured
+        from .threads import effective
 
-        threads = configured()
+        threads = effective()
     return ["-c:v", "libx264", "-preset", "veryfast" if torch_device() == "cpu" else "medium", "-crf", "20",
             "-maxrate", "15M", "-bufsize", "20M", "-profile:v", "high"] + (["-threads", str(threads)] if threads else [])
 

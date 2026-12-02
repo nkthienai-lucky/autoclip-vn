@@ -107,9 +107,9 @@ def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_f
 
 
 def _apply_caps() -> None:
-    from ..threads import apply_thread_caps, configured
+    from ..threads import apply_thread_caps, effective
 
-    apply_thread_caps(configured())
+    apply_thread_caps(effective())
 
 def make_detector(w: float, h: float, det_width: int = 640):
     """(detector YuNet, hệ số thu nhỏ, kích thước đầu vào) cho khung w x h."""

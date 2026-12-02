@@ -21,6 +21,8 @@ def client(tmp_path, monkeypatch):
 
     appmod._fails.clear()
     appmod._lease_clients.clear()
+    appmod._shutting_down.clear()
+    appmod.worker._stop.clear()
     return TestClient(appmod.app), appmod
 
 
@@ -156,3 +158,46 @@ def test_settings_accept_max_jobs_0_to_8(client, v):
     assert c.put("/api/settings", json={"max_jobs": v}).json()["max_jobs"] == v
     assert c.put("/api/settings", json={"max_jobs": 9}).status_code == 422
     assert c.put("/api/settings", json={"max_jobs": -1}).status_code == 422
+
+
+def test_events_stream_exits_on_shutdown(client):
+    _, appmod = client
+
+    async def run_flag(trigger):
+        gen = appmod.event_stream(FakeRequest(), poll=0.05, keepalive=10.0)
+        first = await asyncio.wait_for(gen.__anext__(), 2)
+        assert first.startswith(": connected")
+        trigger()
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(gen.__anext__(), 1)
+
+    asyncio.run(run_flag(appmod._shutting_down.set))
+    appmod._shutting_down.clear()
+    asyncio.run(run_flag(appmod.worker._stop.set))
+    appmod.worker._stop.clear()
+
+
+def test_cli_serve_passes_graceful_shutdown_timeout(monkeypatch, tmp_path):
+    import uvicorn
+    from typer.testing import CliRunner
+
+    from autoclip_vn.cli import app as cli_app
+
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setenv("AUTOCLIP_BIND", "")
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: seen.update(kw))
+    r = CliRunner().invoke(cli_app, ["serve"])
+    assert r.exit_code == 0
+    assert seen["timeout_graceful_shutdown"] == 2
+
+
+def test_ui_resources_bar_does_not_double_count_leased_vram():
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "autoclip_vn" / "studio" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    assert "b.gpu_mb+u.gpu_mb" not in html
+    assert "item('VRAM',u.gpu_mb,b.gpu_mb,' MB')" in html

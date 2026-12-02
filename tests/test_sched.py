@@ -375,3 +375,19 @@ def test_warning_flag_is_thread_safe(monkeypatch, capsys):
     [t.start() for t in ths]
     [t.join() for t in ths]
     assert capsys.readouterr().err.count("NVML") == 1
+
+
+def test_ensure_schema_reraises_non_duplicate_operational_error():
+    import sqlite3
+
+    class FakeConn:
+        def executescript(self, sql):
+            pass
+
+        def execute(self, sql):
+            if sql.startswith("PRAGMA"):
+                return []
+            raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        sched.ensure_schema(FakeConn())  # type: ignore[arg-type]

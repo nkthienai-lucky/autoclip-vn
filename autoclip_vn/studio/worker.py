@@ -14,6 +14,7 @@ import traceback
 
 from .. import settings
 from ..config import ROOT
+from ..sched import LeaseClient
 from . import db
 
 
@@ -58,6 +59,7 @@ class Worker:
 
     def start(self) -> None:
         self._acquire_instance_lock()
+        self._stop.clear()
         db.reset_orphans()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="job-worker")
         self._thread.start()
@@ -91,8 +93,13 @@ class Worker:
         return False
 
     def _loop(self) -> None:
+        last_reap = time.monotonic() - 5.0
         while not self._stop.is_set():
             try:
+                now = time.monotonic()
+                if now - last_reap >= 5.0:
+                    last_reap = now
+                    LeaseClient(settings.DATA / "studio.db").reap()
                 free = max_jobs() - len(self.procs)
                 if free > 0:
                     for job in db.queued(free + 8):
@@ -120,6 +127,11 @@ class Worker:
         if threads > 0:
             env.update(OMP_NUM_THREADS=str(threads), MKL_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS=str(threads),
                        AUTOCLIP_CPU_THREADS=str(threads))
+        else:
+            mj = max_jobs()
+            if mj > 1:
+                cap = str(max(1, ((os.cpu_count() or 2) - 1) // mj))
+                env.update(OMP_NUM_THREADS=cap, MKL_NUM_THREADS=cap, OPENBLAS_NUM_THREADS=cap)
         if cfg["device"] == "cpu":
             env["CUDA_VISIBLE_DEVICES"] = ""  # ép CPU toàn bộ (Whisper, Demucs, CREPE, NVENC)
         try:
@@ -184,6 +196,10 @@ class Worker:
                     pass
                 code = proc.wait()
             self.procs.pop(jid, None)
+            try:
+                LeaseClient(settings.DATA / "studio.db").reap()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
             try:
                 if jid in self.canceled:
                     self.canceled.discard(jid)

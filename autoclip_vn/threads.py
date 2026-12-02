@@ -1,9 +1,12 @@
 """Giới hạn số luồng theo từng thư viện (OpenCV, torch, BLAS, ffmpeg, Whisper). n <= 0 nghĩa là không giới hạn."""
 from __future__ import annotations
 
+import contextvars
 import os
+from contextlib import contextmanager
 
 ENV = "AUTOCLIP_CPU_THREADS"
+_stage_cap: contextvars.ContextVar[int] = contextvars.ContextVar("autoclip_stage_cpu_cap", default=0)
 
 
 def configured() -> int:
@@ -12,6 +15,21 @@ def configured() -> int:
         return max(0, int(os.environ.get(ENV, "0")))
     except ValueError:
         return 0
+
+
+@contextmanager
+def bind_stage_cap(n: int):
+    """Giới hạn luồng tạm thời theo lease của bước (chỉ dùng khi chưa đặt AUTOCLIP_CPU_THREADS)."""
+    tok = _stage_cap.set(max(0, int(n)))
+    try:
+        yield
+    finally:
+        _stage_cap.reset(tok)
+
+
+def effective() -> int:
+    """Số luồng hiệu lực: ưu tiên AUTOCLIP_CPU_THREADS, sau đó cap của lease bước."""
+    return configured() or _stage_cap.get()
 
 
 def apply_thread_caps(n: int) -> None:

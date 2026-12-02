@@ -28,15 +28,15 @@ class Graphics:
 
 
 def _thread_args() -> list[str]:
-    from .threads import configured, ffmpeg_global_args
+    from .threads import effective, ffmpeg_global_args
 
-    return ffmpeg_global_args(configured())
+    return ffmpeg_global_args(effective())
 
 
 def _in_threads() -> list[str]:
-    from .threads import configured, input_thread_args
+    from .threads import effective, input_thread_args
 
-    return input_thread_args(configured())
+    return input_thread_args(effective())
 
 
 def _even(x: float) -> int:

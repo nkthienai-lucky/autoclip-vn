@@ -523,3 +523,43 @@ def test_db_migration_tolerates_duplicate_column(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_conn", None)
     db.conn()  # second open: no error
     monkeypatch.setattr(db, "_conn", None)
+
+
+def test_gc_dead_pid_jobless_lease_ignored_while_live_fails_closed(roots):
+    import subprocess
+    import sys
+
+    s, o = roots
+    a = art(s, "fp_a", "s", "k", age=100 * DAY)
+    dead_proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead_proc.wait()
+
+    c = mkdb()
+    c.execute("INSERT INTO leases(pid,job_id,stage,created,start_time) VALUES(?,NULL,'x',0,0)", (dead_proc.pid,))
+    c.execute("INSERT INTO leases(pid,job_id,stage,created,start_time) VALUES(?,99,'x',0,0)", (dead_proc.pid,))
+    act = gc.active_from_conn(c)
+    assert act.unknown == ""
+    assert gc.plan(s, o, 0, 30, conn=c) == [a]
+
+    c.execute("INSERT INTO leases(pid,job_id,stage,created,start_time) VALUES(?,NULL,'x',0,?)",
+              (os.getpid(), sched._start_time(os.getpid())))
+    p = gc.plan(s, o, 0, 30, conn=c)
+    assert p == [] and "lease không gắn job" in p.reason
+
+
+def test_gc_uncommitted_key_dir_with_expired_tmp_not_double_subtracted(roots):
+    s, o = roots
+    d = s / "fp_a" / "s" / "k"  # key chưa commit (không manifest)
+    d.mkdir(parents=True)
+    old_tmp = d / ".tmp-1"
+    old_tmp.mkdir()
+    (old_tmp / "blob.bin").write_bytes(b"x" * (4 * MB))
+    t_old = time.time() - 5 * DAY
+    for p in (old_tmp / "blob.bin", old_tmp, d):
+        os.utime(p, (t_old, t_old))
+
+    b1 = art(s, "fp_b", "s", "k1", 4 * MB, age=3 * DAY)
+    b2 = art(s, "fp_b", "s", "k2", 4 * MB, age=1 * DAY)
+
+    plan = gc.plan(s, o, 5 * MB / (1 << 30), 0, **NONE)
+    assert old_tmp in plan and b1 in plan and b2 not in plan

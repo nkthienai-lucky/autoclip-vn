@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .sched import _pid_alive
 from .store import Store, import_legacy, source_fingerprint
 
 RECENT_S = 30 * 60  # artifact vừa chạm (ghi hoặc cache hit) trong 30 phút: không bao giờ xoá
@@ -52,11 +53,16 @@ class Plan(list):
 
 
 # ---------- đo dung lượng (hardlink-aware, không theo symlink) ----------
-def _inodes(p: Path) -> dict[tuple[int, int], tuple[int, int, int]]:
+def _inodes(p: Path, skip: frozenset[str] = frozenset()) -> dict[tuple[int, int], tuple[int, int, int]]:
     """{(dev,ino): (size, nlink, số link nằm trong p)} cho file thường dưới p."""
     out: dict[tuple[int, int], list[int]] = {}
+    ap = os.path.abspath(p)
+    if ap in skip or os.path.islink(p):
+        return {}
 
     def add(path: str) -> None:
+        if skip and os.path.abspath(path) in skip:
+            return
         try:
             st = os.lstat(path)
         except OSError:
@@ -69,12 +75,12 @@ def _inodes(p: Path) -> dict[tuple[int, int], tuple[int, int, int]]:
         else:
             out[k] = [st.st_size, st.st_nlink, 1]
 
-    if os.path.islink(p):
-        return {}
     if not os.path.isdir(p):
         add(str(p))
     else:
-        for dp, _dns, fns in os.walk(p, followlinks=False):
+        for dp, dns, fns in os.walk(p, followlinks=False):
+            if skip:
+                dns[:] = [d for d in dns if os.path.abspath(os.path.join(dp, d)) not in skip]
             for n in fns:
                 add(os.path.join(dp, n))
     return {k: (v[0], v[1], v[2]) for k, v in out.items()}
@@ -216,8 +222,12 @@ def active_from_conn(c: sqlite3.Connection) -> Active:
             a.unknown = f"job #{jid} đang chạy nhưng chưa biết vân tay nguồn"
         if out_dir:
             a.outs.add(Path(os.path.abspath(out_dir)))
-    for lid, jid, jrow, src, result, fp in c.execute(
-            f"SELECT l.id,l.job_id,j.id,j.source,j.result,j.{fpcol} FROM leases l LEFT JOIN jobs j ON j.id=l.job_id"):
+    lcols = {r[1] for r in c.execute("PRAGMA table_info(leases)")}
+    stcol = "l.start_time" if "start_time" in lcols else "0"
+    for lid, pid, start_time, jid, jrow, src, result, fp in c.execute(
+            f"SELECT l.id,l.pid,{stcol},l.job_id,j.id,j.source,j.result,j.{fpcol} FROM leases l LEFT JOIN jobs j ON j.id=l.job_id"):
+        if not _pid_alive(pid, start_time or 0):
+            continue
         if jrow is None:  # job_id NULL (CLI `make`) hoặc job đã bị xoá: không biết artifact nào đang dùng
             a.unknown = "lease không gắn job (CLI?) đang giữ tài nguyên" + (f" (job #{jid} không còn)" if jid else "")
             continue
@@ -294,6 +304,7 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
 
     tmps = [t for t in _tmps(store_root) if blocked(act, t, _fp_of(t, store_root), True) is None]
     result.tmps = frozenset(Path(os.path.abspath(t)) for t in tmps)
+    tmp_skip = frozenset(os.path.abspath(t) for t in tmps)
 
     units: list[tuple[Path, str, str]] = [(p, fp, "manifest.json") for p, fp in _units(store_root)]
     if include_outputs and out_root.is_dir():
@@ -306,11 +317,16 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
     total_ino: dict[tuple[int, int], tuple[int, int]] = {}
     cands: list[tuple[float, Path, dict]] = []
     for p, fp, marker in units:
-        ino = _inodes(p)
+        ino = _inodes(p, skip=tmp_skip)
         for k, (sz, nl, _h) in ino.items():
             total_ino[k] = (sz, nl)
         if blocked(act, p, fp, False) is None:
             cands.append((_last_use(p, marker), p, ino))
+
+    tmp_inos = [_inodes(t) for t in tmps]
+    for ino in tmp_inos:
+        for k, (sz, nl, _h) in ino.items():
+            total_ino[k] = (sz, nl)
 
     remaining = {k: nl for k, (_sz, nl) in total_ino.items()}
     total = sum(sz for sz, _ in total_ino.values())
@@ -318,13 +334,15 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
     def release(ino: dict) -> int:
         freed = 0
         for k, (sz, _nl, here) in ino.items():
+            if remaining[k] <= 0:
+                continue
             remaining[k] -= here
             if remaining[k] <= 0:
                 freed += sz
         return freed
 
-    for t in tmps:
-        total -= release(_inodes(t))
+    for ino in tmp_inos:
+        total -= release(ino)
 
     budget = int(max_gb * (1 << 30)) if max_gb and max_gb > 0 else None
     limit_s = max_days * DAY_S if max_days and max_days > 0 else None
@@ -335,6 +353,8 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
         freed_all = 0
         for _acc, _p, ino in cands:
             for k, (sz, _nl, here) in ino.items():
+                if rem[k] <= 0:
+                    continue
                 rem[k] -= here
                 if rem[k] <= 0:
                     freed_all += sz
@@ -350,7 +370,7 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
             if not (too_old or over):
                 continue
             if not too_old:  # chỉ vì ngân sách: bỏ qua mục không giải phóng được gì (hardlink ra ngoài)
-                trial = sum(sz for k, (sz, _nl, here) in ino.items() if remaining[k] - here <= 0)
+                trial = sum(sz for k, (sz, _nl, here) in ino.items() if remaining[k] > 0 and remaining[k] - here <= 0)
                 if trial == 0:
                     continue
             chosen.append(p)

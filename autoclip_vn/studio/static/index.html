@@ -283,7 +283,7 @@ async function loadRes(){
   if(tab!=='queue')return;
   try{const r=await api('/api/resources'),b=r.budget,u=r.usage;
     const item=(n,used,tot,unit)=>`<span>${esc(n)}: ${esc(used)}/${esc(tot)}${esc(unit)}<span class="bar"><i style="width:${pct(used,tot)}%"></i></span></span>`;
-    $('#resbox').innerHTML=`<b>Tài nguyên</b>${b.nvml?item('VRAM',u.gpu_mb,b.gpu_mb+u.gpu_mb,' MB'):'<span class="hint">GPU: không đọc được VRAM</span>'}${item('Luồng',u.cpu_threads,b.cpu_threads,'')}<span class="hint">Chạy song song tối đa ${esc(r.max_jobs)} · chờ ${esc(r.waiting)}</span>`;
+    $('#resbox').innerHTML=`<b>Tài nguyên</b>${b.nvml?item('VRAM',u.gpu_mb,b.gpu_mb,' MB'):'<span class="hint">GPU: không đọc được VRAM</span>'}${item('Luồng',u.cpu_threads,b.cpu_threads,'')}<span class="hint">Chạy song song tối đa ${esc(r.max_jobs)} · chờ ${esc(r.waiting)}</span>`;
   }catch(e){}
 }
 setInterval(()=>{if(!document.hidden)loadRes()},3000);

@@ -1,3 +1,4 @@
+import os
 import sys
 import types
 
@@ -196,3 +197,53 @@ def test_render_panel_encode_gets_threads(monkeypatch, tmp_path):
     monkeypatch.delenv("AUTOCLIP_CPU_THREADS")
     pitch_panel.render_panel(d, tmp_path / "o.mp4")
     assert "-threads" not in seen["cmd"]
+
+
+def test_graph_binds_stage_cpu_cap_to_effective(tmp_path, monkeypatch):
+    from autoclip_vn import graph as G
+    from autoclip_vn import pitch_panel, render, settings
+    from autoclip_vn.analysis import lyrics
+    from autoclip_vn.graph import Ctx, Graph, Stage
+    from autoclip_vn.res import Budget, Res
+    from autoclip_vn.sched import LeaseClient
+    from autoclip_vn.trace import Tracer
+
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS", raising=False)
+    base = dict(settings.load())
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 0})
+    monkeypatch.setattr(G.db, "record_run", lambda *a: 1)
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
+
+    lc = LeaseClient(tmp_path / "l.db", lambda: Budget(gpu_mb=0, cpu_threads=8, ram_mb=100000, net=4, nvenc=3, gpu_total_mb=0))
+    seen = {}
+
+    def stage_cpu(c):
+        seen["a_eff"] = threads.effective()
+        seen["a_cfg"] = threads.configured()
+        seen["render_g"] = render._thread_args()
+        seen["render_i"] = render._in_threads()
+        seen["whisper"] = lyrics._cpu_kwargs("cpu")
+        seen["x264"] = config.x264_args()
+        seen["panel_w"] = pitch_panel.panel_workers(960)
+
+    def stage_fb(c):
+        seen["fb_eff"] = threads.effective()
+
+    g = Graph([
+        Stage("a", stage_cpu, res=Res(cpu_threads=3)),
+        Stage("fb", stage_fb, res=Res(gpu_mb=1000), cpu_fallback=stage_fb, cpu_res=Res(cpu_threads=2)),
+    ])
+    g.run(Ctx(), lc, Tracer())
+
+    assert threads.effective() == 0
+    assert seen["a_eff"] == 3 and seen["a_cfg"] == 0
+    assert seen["render_g"] == threads.ffmpeg_global_args(3)
+    assert seen["render_i"] == ["-threads", "3"]
+    assert seen["whisper"] == {"cpu_threads": 3}
+    assert seen["x264"][seen["x264"].index("-threads") + 1] == "3"
+    assert seen["panel_w"] == 3
+    assert seen["fb_eff"] == 2
+
+    monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "5")
+    with threads.bind_stage_cap(3):
+        assert threads.effective() == 5

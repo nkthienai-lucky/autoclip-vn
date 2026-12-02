@@ -139,6 +139,8 @@ def reset_orphans() -> None:
     """Job đang chạy khi server tắt đột ngột -> kill tiến trình con còn sống rồi đánh dấu lỗi."""
     import signal
 
+    from ..sched import LeaseClient
+
     with _lock:
         for r in conn().execute("SELECT id,pid FROM jobs WHERE status='running' AND pid>0").fetchall():
             try:
@@ -150,6 +152,7 @@ def reset_orphans() -> None:
         conn().execute("UPDATE jobs SET status='failed', error='Server dừng giữa chừng', finished=? "
                        "WHERE status='running'", (time.time(),))
         conn().commit()
+    LeaseClient(settings.DATA / "studio.db").reap()
 
 
 def record_run(job_id: int | None, stage: str, status: str, cached: bool, seconds: float) -> int:

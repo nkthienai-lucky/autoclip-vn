@@ -93,7 +93,7 @@ def serve(
                       "Cài đặt (chạy local trước để đặt), hoặc thêm --allow-no-token.")
         raise typer.Exit(2)
     os.environ["AUTOCLIP_BIND"] = host  # middleware dùng để chặn Host lạ khi chỉ mở trên localhost
-    uvicorn.run("autoclip_vn.studio.app:app", host=host, port=port, log_level="warning")
+    uvicorn.run("autoclip_vn.studio.app:app", host=host, port=port, log_level="warning", timeout_graceful_shutdown=2)
 
 
 @app.command()

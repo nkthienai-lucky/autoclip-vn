@@ -443,3 +443,113 @@ def test_pump_reads_progress_from_stage_event(env):
         W.db.update = orig
     prog = [k["progress"] for k in seen if "stage" in k and k["stage"] != "xong"]
     assert prog == [0.25, 0.97]
+
+
+def test_reset_orphans_and_worker_reap_dead_pid_leases(env, tmp_path):
+    from autoclip_vn.sched import LeaseClient, _start_time
+    from autoclip_vn.studio.worker import Worker
+
+    _, _ = env
+    db.conn()
+    lc = LeaseClient(settings.DATA / "studio.db")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+
+    cx = lc._c()
+    cx.execute("INSERT INTO leases(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)",
+               (dead.pid, None, "dead", 2, time.time(), 0))
+    cx.execute("INSERT INTO leases(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)",
+               (os.getpid(), None, "live", 1, time.time(), _start_time(os.getpid())))
+
+    db.reset_orphans()
+    left = [r["stage"] for r in lc.usage()["leases"]]
+    assert left == ["live"]
+
+    # _pump reaps dead-PID leases left by a killed runner process
+    jid = db.create("analyze", "ytsearch1:x", {})
+    code = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "from autoclip_vn.sched import LeaseClient, _start_time\n"
+        "lc = LeaseClient(Path(os.environ['DB']))\n"
+        "lc._c().execute('INSERT INTO leases(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)',"
+        " (os.getpid(), int(os.environ['JID']), 'hung', 2, time.time(), _start_time(os.getpid())))\n"
+        "os._exit(137)\n"
+    )
+    root = str(settings.ROOT) if hasattr(settings, "ROOT") else os.path.dirname(os.path.dirname(__file__))
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": root, "DB": str(settings.DATA / "studio.db"), "JID": str(jid)},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    w = Worker()
+    w.procs[jid] = proc
+    db.claim(jid)
+    w._pump(db.get(jid), proc)
+    assert [r["stage"] for r in lc.usage()["leases"]] == ["live"]
+
+    # _loop periodically reaps dead-PID CLI leases
+    cx.execute("INSERT INTO leases(pid,job_id,stage,cpu_threads,created,start_time) VALUES(?,?,?,?,?,?)",
+               (dead.pid, None, "cli_dead", 2, time.time(), 0))
+    w2 = Worker()
+    w2._stop.clear()
+    t = threading.Thread(target=w2._loop, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 3.0
+    while any(r["stage"] == "cli_dead" for r in lc.usage()["leases"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    w2._stop.set()
+    t.join(2.0)
+    assert [r["stage"] for r in lc.usage()["leases"]] == ["live"]
+    cx.execute("DELETE FROM leases")
+
+
+def test_worker_launch_sets_blas_caps_when_cpu_threads_zero_and_multi_job(env, monkeypatch):
+    from autoclip_vn.studio import worker as wmod
+
+    _, _ = env
+    monkeypatch.setattr(os, "cpu_count", lambda: 16)
+    base = dict(settings.load())
+    captured = {}
+
+    class FakeProc:
+        pid = 12345
+        stdout = iter(())
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kw):
+        captured["env"] = kw["env"]
+        return FakeProc()
+
+    monkeypatch.setattr(wmod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(wmod.threading, "Thread", lambda *a, **kw: type("T", (), {"start": lambda self: None})())
+
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 0, "max_jobs": 4})
+    jid1 = db.create("analyze", "ytsearch1:a", {})
+    assert wmod.Worker()._launch(db.get(jid1)) is True
+    assert "AUTOCLIP_CPU_THREADS" not in captured["env"]
+    assert captured["env"]["OMP_NUM_THREADS"] == "3"
+    assert captured["env"]["MKL_NUM_THREADS"] == "3"
+    assert captured["env"]["OPENBLAS_NUM_THREADS"] == "3"
+
+    # max_jobs == 1: no cap injected when cpu_threads == 0
+    captured.clear()
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 0, "max_jobs": 1})
+    jid2 = db.create("analyze", "ytsearch1:b", {})
+    assert wmod.Worker()._launch(db.get(jid2)) is True
+    assert "OMP_NUM_THREADS" not in captured["env"]
+    assert "AUTOCLIP_CPU_THREADS" not in captured["env"]
+
+    # explicit cpu_threads > 0 sets both AUTOCLIP_CPU_THREADS and BLAS vars
+    captured.clear()
+    monkeypatch.setattr(settings, "load", lambda: {**base, "cpu_threads": 2, "max_jobs": 4})
+    jid3 = db.create("analyze", "ytsearch1:c", {})
+    assert wmod.Worker()._launch(db.get(jid3)) is True
+    assert captured["env"]["AUTOCLIP_CPU_THREADS"] == "2"
+    assert captured["env"]["OMP_NUM_THREADS"] == "2"

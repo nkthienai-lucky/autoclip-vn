@@ -113,9 +113,9 @@ def preload_cuda_libs() -> None:
 
 def _cpu_kwargs(dev: str) -> dict:
     """cpu_threads chỉ truyền cho đường CPU; 0/không cấu hình -> mặc định của faster-whisper."""
-    from ..threads import configured, whisper_cpu_threads
+    from ..threads import effective, whisper_cpu_threads
 
-    n = whisper_cpu_threads(configured())
+    n = whisper_cpu_threads(effective())
     return {"cpu_threads": n} if dev == "cpu" and n > 0 else {}
 
 

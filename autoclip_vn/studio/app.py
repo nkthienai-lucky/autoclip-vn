@@ -33,14 +33,19 @@ from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
+_shutting_down = threading.Event()
 LIBRARY_KINDS = ["chorus", "single", "notcao"]
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _shutting_down.clear()
     worker.start()
-    yield
-    worker.stop()
+    try:
+        yield
+    finally:
+        _shutting_down.set()
+        worker.stop()
 
 
 app = FastAPI(title="autoclip-vn studio", lifespan=lifespan)
@@ -260,8 +265,10 @@ async def event_stream(request, job_id: int | None = None, poll: float = SSE_POL
     last = await asyncio.to_thread(_snapshot, job_id)
     yield ": connected\n\n"
     quiet = time.monotonic()
-    while not await request.is_disconnected():
+    while not (_shutting_down.is_set() or worker._stop.is_set() or await request.is_disconnected()):
         await asyncio.sleep(poll)
+        if _shutting_down.is_set() or worker._stop.is_set() or await request.is_disconnected():
+            return
         cur = await asyncio.to_thread(_snapshot, job_id)
         fired = False
         for jid, ev in cur.items():
