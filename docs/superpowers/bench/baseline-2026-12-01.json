@@ -1,0 +1,276 @@
+{
+ "meta": {
+  "date": "2026-12-02",
+  "code": "baseline-pre-d1 (tag)",
+  "machine": "RTX 5060 8GB, 16 cores, WSL2, GPU free (0 MiB used)",
+  "notes": "single samples, ~±30% noise between runs; LLM stage used offline fallback; concurrency uses chorus on 3 warm sources via real runner processes; model numbers use 10 s synthetic audio (peak VRAM underestimates real windows)"
+ },
+ "stages_notcao": {
+  "vram_before": "0 MiB",
+  "cold": {
+   "kind": "notcao",
+   "source": "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_ayJY9ieBuEU/source.mp4",
+   "repeats": 1,
+   "stages": {
+    "1_nap_nguon": [
+     4.32
+    ],
+    "2_phan_tich_nhac": [
+     17.76
+    ],
+    "3_bo_vien_den": [
+     1.13
+    ],
+    "4_lap_chi_muc_loi": [
+     0.0
+    ],
+    "5_tach_giong": [
+     38.38
+    ],
+    "6_do_cao_do": [
+     10.57
+    ],
+    "7_chon_doan": [
+     1.2
+    ],
+    "7b_do_lai_chinh_xac": [
+     32.13
+    ],
+    "8_cat_canh_tim_mat": [
+     25.45
+    ],
+    "9_llm": [
+     52.82
+    ],
+    "10_ve_panel": [
+     14.77
+    ],
+    "11_render": [
+     14.35
+    ],
+    "12_qa_bia": [
+     1.42
+    ]
+   },
+   "total": [
+    214.3
+   ],
+   "gpu_busy": true,
+   "free_vram_mb": 313
+  },
+  "warm": {
+   "kind": "notcao",
+   "source": "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_ayJY9ieBuEU/source.mp4",
+   "repeats": 2,
+   "stages": {
+    "1_nap_nguon": [
+     0.05,
+     0.1
+    ],
+    "5_tach_giong": [
+     0.0,
+     0.0
+    ],
+    "6_do_cao_do": [
+     0.09,
+     0.01
+    ],
+    "7_chon_doan": [
+     1.2,
+     3.01
+    ],
+    "7b_do_lai_chinh_xac": [
+     0.08,
+     0.29
+    ],
+    "8_cat_canh_tim_mat": [
+     13.24,
+     32.28
+    ],
+    "9_llm": [
+     5.81,
+     2.43
+    ],
+    "10_ve_panel": [
+     15.04,
+     8.1
+    ],
+    "11_render": [
+     34.84,
+     10.06
+    ],
+    "12_qa_bia": [
+     4.33,
+     1.69
+    ]
+   },
+   "total": [
+    74.68,
+    57.97
+   ],
+   "gpu_busy": true,
+   "free_vram_mb": 1977
+  }
+ },
+ "stages_chorus": {
+  "vram_before": "0 MiB",
+  "cold": {
+   "kind": "chorus",
+   "source": "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_ayJY9ieBuEU/source.mp4",
+   "repeats": 1,
+   "stages": {
+    "1_nap_nguon": [
+     0.33
+    ],
+    "2_phan_tich_nhac": [
+     8.81
+    ],
+    "3_bo_vien_den": [
+     1.18
+    ],
+    "4_lap_chi_muc_loi": [
+     0.0
+    ],
+    "5_chon_doan": [
+     0.01
+    ],
+    "6_cat_canh_tim_mat": [
+     23.41
+    ],
+    "7_loi_bai_hat": [
+     6.88
+    ],
+    "8_llm_viet_chu": [
+     0.0
+    ],
+    "9_do_hoa_sub": [
+     0.14
+    ],
+    "10_render": [
+     14.06
+    ],
+    "11_qa_bia": [
+     1.79
+    ]
+   },
+   "total": [
+    56.61
+   ],
+   "gpu_busy": false,
+   "free_vram_mb": 7781
+  },
+  "warm": {
+   "kind": "chorus",
+   "source": "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_ayJY9ieBuEU/source.mp4",
+   "repeats": 2,
+   "stages": {
+    "1_nap_nguon": [
+     0.05,
+     0.06
+    ],
+    "5_chon_doan": [
+     0.01,
+     0.03
+    ],
+    "6_cat_canh_tim_mat": [
+     22.22,
+     21.08
+    ],
+    "7_loi_bai_hat": [
+     2.68,
+     2.46
+    ],
+    "8_llm_viet_chu": [
+     0.0,
+     0.0
+    ],
+    "9_do_hoa_sub": [
+     0.12,
+     0.12
+    ],
+    "10_render": [
+     14.02,
+     13.49
+    ],
+    "11_qa_bia": [
+     1.67,
+     1.69
+    ]
+   },
+   "total": [
+    40.769999999999996,
+    38.93
+   ],
+   "gpu_busy": false,
+   "free_vram_mb": 7781
+  }
+ },
+ "concurrency": {
+  "vram_before": "0 MiB",
+  "sources": [
+   "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_ayJY9ieBuEU/source.mp4",
+   "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_gJHSDZfJrRY/source.mp4",
+   "/tmp/claude-1000/-home-ad1-Code-openmotion-local/bcf7f0e5-6327-4d6c-b503-459dd8a14eb9/scratchpad/baseline/work/Youtube_9HUGSN5oB5o/source.mp4"
+  ],
+  "prewarm_s": [
+   52.57866168022156,
+   81.1730682849884,
+   203.63443613052368
+  ],
+  "max_jobs_1": {
+   "kind": "chorus",
+   "max_jobs": 1,
+   "wall": 232.00679649799997,
+   "per_job": [
+    57.1439553350001,
+    96.96813346299996,
+    77.89389610000012
+   ],
+   "oom": 0,
+   "gpu_busy": false,
+   "free_vram_mb": 7781
+  },
+  "max_jobs_3": {
+   "kind": "chorus",
+   "max_jobs": 3,
+   "wall": 166.0427780990001,
+   "per_job": [
+    166.00381970000012,
+    166.0270034,
+    166.04171339899995
+   ],
+   "oom": 0,
+   "gpu_busy": false,
+   "free_vram_mb": 7781
+  },
+  "done": true
+ },
+ "models": {
+  "demucs": {
+   "load_s": 1.464,
+   "peak_vram_mb": 887.0,
+   "run_s": 4.837
+  },
+  "crepe_tiny": {
+   "load_s": 0.0,
+   "peak_vram_mb": 230.0,
+   "run_s": 4.974
+  },
+  "crepe_full": {
+   "load_s": 0.0,
+   "peak_vram_mb": 1658.0,
+   "run_s": 1.231
+  },
+  "whisper_medium": {
+   "load_s": 13.722,
+   "peak_vram_mb": 1930.0,
+   "run_s": 0.721
+  },
+  "yunet": {
+   "load_s": 0.021,
+   "peak_vram_mb": 93.0,
+   "run_s": 0.004
+  },
+  "vram_before": "256 MiB"
+ }
+}
