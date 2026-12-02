@@ -6,10 +6,15 @@ import math
 import re
 from pathlib import Path
 
+from ..concepts import registry
 from ..ingest import ALLOWED_EXT
-from ..settings import WHISPER
 
-KINDS = {"chorus", "single", "notcao", "analyze"}
+
+
+def __getattr__(name: str):  # KINDS suy ra từ registry (tương thích import cũ)
+    if name == "KINDS":
+        return set(registry.kinds())
+    raise AttributeError(name)
 
 
 def _num(v, lo: float, hi: float, name: str, integer: bool = False) -> float | int:
@@ -40,45 +45,11 @@ def _bool(v, name: str) -> bool:
     return v
 
 
-OPTION_SPEC = {
-    "duration": lambda v: _num(v, 10, 120, "duration"),
-    "segments": lambda v: _num(v, 1, 4, "segments", True),
-    "start": lambda v: _num(v, 0, 86400, "start"),
-    "layout": lambda v: _enum(v, {"auto", "fill", "stack"}, "layout"),
-    "lyrics": lambda v: _bool(v, "lyrics"),
-    "whisper_model": lambda v: _enum(v, WHISPER, "whisper_model"),
-    "brand": lambda v: _str(v, 80, "brand"),
-    "tagline": lambda v: _str(v, 120, "tagline"),
-    "collection": lambda v: _num(v, 1, 9999, "collection", True),
-    "card_dark": lambda v: _str(v, 200, "card_dark"),
-    "card_highlight": lambda v: _str(v, 200, "card_highlight"),
-    "hook_seconds": lambda v: _num(v, 2, 10, "hook_seconds"),
-    "pre_roll": lambda v: _num(v, 5, 60, "pre_roll"),
-}
-ALLOWED_BY_KIND = {
-    "chorus": {"duration", "segments", "start", "layout", "lyrics", "whisper_model", "brand", "tagline", "collection",
-               "card_dark", "card_highlight", "hook_seconds"},
-    "single": {"duration", "start", "layout", "lyrics", "whisper_model", "brand", "tagline", "collection",
-               "card_dark", "card_highlight", "hook_seconds"},
-    "notcao": {"duration", "pre_roll", "brand"},
-    "analyze": {"duration"},
-}
-
-
 def clean_options(kind: str, raw: dict) -> dict:
-    """Chỉ nhận khoá trong danh sách cho phép (work_dir/out_dir do server quyết định, không nhận từ client)."""
-    if kind not in KINDS:
-        raise ValueError(f"kind phải thuộc {sorted(KINDS)}")
-    if not isinstance(raw, dict):
-        raise ValueError("options phải là đối tượng")
-    out = {}
-    for k, v in raw.items():
-        if v in (None, ""):
-            continue
-        if k not in ALLOWED_BY_KIND[kind]:
-            raise ValueError(f"Tuỳ chọn không hợp lệ cho '{kind}': {k}")
-        out[k] = OPTION_SPEC[k](v)
-    return out
+    """Chỉ nhận khoá trong đặc tả của concept (work_dir/out_dir do server quyết định, không nhận từ client)."""
+    if kind not in registry.kinds():
+        raise ValueError(f"kind phải thuộc {sorted(registry.kinds())}")
+    return registry.validate_options(kind, raw)
 
 
 _SEARCH = re.compile(r"^ytsearch([1-5]):.{1,200}$", re.S)

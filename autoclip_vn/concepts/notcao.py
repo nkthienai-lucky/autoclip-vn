@@ -446,3 +446,7 @@ def result(ctx: Ctx, tracer) -> dict:
     return {"video": str(ctx.results["render"]["video"]), "qa": ctx.results["qa"]["report"],
             "timings": dict(tracer.timings), "peak": ctx.results["pick_window"]["pk"].name,
             "hook": ctx.results["copy_llm"]["copy"]["hook"]}
+
+
+def job_title(res: dict) -> str:
+    return Path(res["video"]).parent.name

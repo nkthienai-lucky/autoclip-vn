@@ -28,7 +28,8 @@ from .. import settings
 from ..config import ROOT
 from ..models import EditPlan
 from . import db
-from .validate import KINDS, check_source, clean_edits, clean_options
+from ..concepts import registry
+from .validate import check_source, clean_edits, clean_options
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -188,6 +189,11 @@ class JobIn(BaseModel):
     kind: str
     sources: list[str]
     options: dict = {}
+
+
+@app.get("/api/concepts")
+def concepts():
+    return [registry.to_public(c) for c in registry.all_concepts()]
 
 
 @app.post("/api/jobs")

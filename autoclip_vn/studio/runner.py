@@ -12,25 +12,19 @@ if __name__ == "__main__":  # giới hạn luồng TRƯỚC các import nặng (
     apply_thread_caps(configured())
 
 from .. import trace
+from ..concepts import registry
 from ..config import ROOT
 from . import db
 
-ENGINE_KINDS = ("chorus", "single", "notcao", "analyze")
 TERM_GRACE_S = 10.0  # sau SIGTERM: đợi bước đang chạy tối đa ngần này giây rồi thoát (server sẽ kill nếu quá hạn)
 
-_MAKE = [*['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
-         "5_chon_doan", "6_cat_canh_tim_mat", "7_loi_bai_hat", "8_llm_viet_chu", "9_do_hoa_sub", "10_render", "11_qa_bia"]
 # Các giai đoạn theo thứ tự cho từng loại job: Tracer dùng làm kế hoạch để tính tiến độ.
 STAGES: dict[str, list[str]] = {
-    "chorus": _MAKE,
-    "single": _MAKE,
-    "notcao": [*['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
-               "5_tach_giong", "6_do_cao_do", "7_chon_doan", "7b_do_lai_chinh_xac", "8_cat_canh_tim_mat", "9_llm",
-               "10_ve_panel", "11_render", "12_qa_bia"],
+    **{c.kind: list(c.stages) for c in registry.all_concepts()},
     "rerender": ["1_ap_chinh_sua", "2_do_hoa_sub", "3_render", "4_qa"],
     "export": ["1_xuat"],
-    "analyze": ['1_nap_nguon', '2_phan_tich_nhac', '3_bo_vien_den', '4_lap_chi_muc_loi'],
 }
+ENGINE_KINDS = tuple(c.kind for c in registry.all_concepts())
 
 
 def _emit_stage(ev: trace.StageEvent, tracer: trace.Tracer) -> None:
@@ -89,12 +83,8 @@ def _run_engine(job: dict, kind: str, source: str, o: dict) -> tuple[dict, str]:
     raw = {**o, "work_dir": o.get("work_dir", str(ROOT / "work")), "out_dir": o.get("out_dir", str(ROOT / "out"))}
     res = engine.run_job(kind, source, raw, job_id=job["id"], cancel=cancel,
                          sink=lambda ev: _emit_stage(ev, trace.current()))
-    if kind == "notcao":
-        title = Path(res["video"]).parent.name
-    elif kind == "analyze":
-        title = res["title"]
-    else:
-        title = Path(res["out_dir"]).name
+    mod = registry.module_of(kind)
+    title = mod.job_title(res) if hasattr(mod, "job_title") else Path(res["out_dir"]).name
     return res, title
 
 

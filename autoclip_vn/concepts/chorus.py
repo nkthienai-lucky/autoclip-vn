@@ -237,3 +237,7 @@ def result(ctx: Ctx, tracer) -> dict:
             "timings": dict(tracer.timings),
             "segments": [w.model_dump() for w in ctx.results["pick_window"]],
             "lyrics_source": ctx.results["lyrics"]["lyrics_source"]}
+
+
+def job_title(res: dict) -> str:
+    return Path(res["out_dir"]).name

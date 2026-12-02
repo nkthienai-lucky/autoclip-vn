@@ -25,7 +25,6 @@ from .threads import configured
 from .trace import StageEvent, Tracer
 
 console = Console()
-KINDS = ("chorus", "single", "notcao", "analyze")
 INDEX_VERSION = 2  # cùng số phiên bản với MediaIndex.version
 LYRICS_VERSION = 1
 
@@ -335,16 +334,9 @@ def _opts(cls, raw: dict) -> Any:
 
 
 def _concept(kind: str):
-    if kind in ("chorus", "single"):
-        from .concepts import chorus
-        return chorus
-    if kind == "notcao":
-        from .concepts import notcao
-        return notcao
-    if kind == "analyze":
-        from .concepts import analyze
-        return analyze
-    raise ValueError(f"Loại job không hỗ trợ: {kind}")
+    from .concepts import registry
+
+    return registry.module_of(kind)
 
 
 def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,

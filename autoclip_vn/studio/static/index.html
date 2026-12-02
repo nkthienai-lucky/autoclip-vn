@@ -65,15 +65,8 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     <div class="row" style="margin-top:8px;align-items:center">
       <div><input type="file" id="upfile" accept="video/*,audio/*"><div class="hint">Hoặc tải file lên (thêm vào danh sách nguồn)</div></div>
     </div>
-    <div class="row">
-      <div><label>Độ dài (giây)</label><input id="o_duration" type="number" value="50" min="15" max="120"></div>
-      <div id="wrap_layout"><label>Bố cục</label><select id="o_layout"><option value="auto">Tự chọn</option><option value="fill">Fill (crop dọc)</option><option value="stack">Stack (video + nền mờ)</option></select></div>
-      <div id="wrap_preroll" class="hide"><label>Dẫn trước nốt cao (giây)</label><input id="o_pre_roll" type="number" value="22"></div>
-    </div>
-    <div class="row">
-      <div><label>Tên kênh trên khung</label><input id="o_brand"></div>
-      <div id="wrap_collection"><label>COLLECTION # (tuỳ chọn)</label><input id="o_collection" type="number" min="1"></div>
-    </div>
+    <div id="wrap_srcb" class="hide"><label>Nguồn thứ hai</label><input id="o_source_b" placeholder="Link, ytsearch1:… hoặc đường dẫn file"></div>
+    <div class="row" id="optform" style="flex-wrap:wrap"></div>
     <div style="margin-top:16px"><button class="btn" id="go">Thêm vào hàng đợi</button> <span class="hint" id="gohint"></span></div>
   </div>
 </section>
@@ -129,12 +122,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let tab='create', settings={}, concept='notcao', jobs=[], timer=null;
-const CONCEPTS=[
- {id:'notcao',t:'Đo nốt cao',d:'Video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất.',dur:32},
- {id:'single',t:'Một đoạn hay nhất',d:'Cắt một đoạn điệp khúc/cao trào, hook card, lời bài hát.',dur:45},
- {id:'chorus',t:'Hai đoạn ghép (điệp khúc đầu + cuối)',d:'Kiểu kênh âm nhạc: 2 phần có tiêu đề riêng, hook card 5 giây.',dur:50},
- {id:'analyze',t:'Chỉ phân tích',d:'Tải nguồn, phân tích nhạc, không dựng video.',dur:30},
-];
+let CONCEPTS=[];
 async function api(path,opt={}){
   const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opt,body:opt.body&&typeof opt.body!=='string'?JSON.stringify(opt.body):opt.body});
   if(r.status===401){await login();return api(path,opt)}
@@ -152,14 +140,38 @@ function show(t){tab=t;$$('main>section').forEach(s=>s.classList.toggle('hide',s
 $('#nav').onclick=e=>{if(e.target.dataset.tab)show(e.target.dataset.tab)};
 
 // ----- Tạo mới -----
-function drawConcepts(){
-  $('#concepts').innerHTML=CONCEPTS.map(c=>`<div class="concept ${c.id===concept?'on':''}" data-c="${c.id}"><b>${esc(c.t)}</b><span>${esc(c.d)}</span></div>`).join('');
-  const c=CONCEPTS.find(x=>x.id===concept);$('#o_duration').value=c.dur;
-  $('#wrap_layout').classList.toggle('hide',concept==='notcao'||concept==='analyze');
-  $('#wrap_preroll').classList.toggle('hide',concept!=='notcao');
-  $('#wrap_collection').classList.toggle('hide',concept==='notcao'||concept==='analyze');
+function optField(o){
+  const id='o_'+o.name, lab=`<label for="${id}" title="${esc(o.help)}">${esc(o.label)}</label>`, h=o.help?`<div class="hint">${esc(o.help)}</div>`:'';
+  const dv=o.default==null?'':o.default;
+  let inp;
+  if(o.kind==='num'||o.kind==='int')inp=`<input id="${id}" type="number" value="${esc(dv)}" min="${o.lo}" max="${o.hi}" step="${o.kind==='int'?1:'any'}">`;
+  else if(o.kind==='enum')inp=`<select id="${id}">${o.default==null?'<option value="">(mặc định)</option>':''}${o.choices.map(c=>`<option value="${esc(c)}" ${c===o.default?'selected':''}>${esc(c)}</option>`).join('')}</select>`;
+  else if(o.kind==='bool')inp=`<div><input id="${id}" type="checkbox" ${o.default?'checked':''}></div>`;
+  else inp=`<input id="${id}" type="text" value="${esc(dv)}" maxlength="${o.hi||200}">`;
+  return `<div data-opt="${esc(o.name)}">${lab}${inp}${h}</div>`;
 }
-$('#concepts').onclick=e=>{const c=e.target.closest('.concept');if(c){concept=c.dataset.c;drawConcepts()}};
+function drawConcepts(){
+  $('#concepts').innerHTML=CONCEPTS.map(c=>`<div class="concept ${c.kind===concept?'on':''}" data-c="${esc(c.kind)}"><b>${esc(c.title)}</b><span>${esc(c.description)}</span></div>`).join('');
+  const c=CONCEPTS.find(x=>x.kind===concept);if(!c)return;
+  $('#optform').innerHTML=c.options.map(optField).join('');
+  $('#wrap_srcb').classList.toggle('hide',!c.needs_second_source);
+}
+function readOptions(c){
+  const o={};
+  for(const sp of c.options){
+    const el=$('#o_'+sp.name);if(!el)continue;
+    if(sp.kind==='bool')o[sp.name]=el.checked;
+    else if(el.value!==''){o[sp.name]=(sp.kind==='num'||sp.kind==='int')?+el.value:el.value}
+  }
+  if(c.needs_second_source&&$('#o_source_b').value.trim())o.source_b=$('#o_source_b').value.trim();
+  return o;
+}
+async function loadConcepts(){
+  try{CONCEPTS=await api('/api/concepts')}catch(e){toast('Không tải được danh sách concept');return}
+  if(!CONCEPTS.some(c=>c.kind===concept))concept=CONCEPTS[0]?.kind;
+  drawConcepts();
+}
+$('#concepts').onclick=e=>{const c=e.target.closest('.concept');if(c){concept=c.dataset.c;drawConcepts();const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name}};
 $('#upfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);
   $('#gohint').textContent='Đang tải file lên…';
   const r=await fetch('/api/upload',{method:'POST',body:fd});if(!r.ok){toast('Tải lên lỗi');return}
@@ -167,10 +179,8 @@ $('#upfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;const fd=
 $('#go').onclick=async()=>{
   const sources=$('#sources').value.split('\n').map(s=>s.trim()).filter(Boolean);
   if(!sources.length)return toast('Chưa có nguồn');
-  const o={duration:+$('#o_duration').value,brand:$('#o_brand').value};
-  if(concept==='notcao')o.pre_roll=+$('#o_pre_roll').value;
-  else if(concept!=='analyze'){o.layout=$('#o_layout').value;if($('#o_collection').value)o.collection=+$('#o_collection').value}
-  if(concept==='analyze')delete o.brand;
+  const c=CONCEPTS.find(x=>x.kind===concept);if(!c)return toast('Chưa chọn concept');
+  const o=readOptions(c);
   try{const r=await api('/api/jobs',{method:'POST',body:{kind:concept,sources,options:o}});
     toast(`Đã thêm ${r.ids.length} việc vào hàng đợi`);$('#sources').value='';show('queue')}catch(e){toast(e.message)}
 };
@@ -276,7 +286,7 @@ $('#cleartoken').onclick=async()=>{if(!confirm('Tắt mã truy cập? Ai truy c�
 $('#testllm').onclick=async()=>{$('#llmres').textContent='Đang thử…';
   try{await $('#savesettings').onclick();const r=await api('/api/settings/test-llm',{method:'POST'});$('#llmres').textContent=`OK (${r.seconds}s): ${r.reply}`}catch(e){$('#llmres').textContent='Lỗi: '+e.message}};
 
-drawConcepts();api('/api/settings').then(s=>{settings=s;$('#o_brand').value=s.brand.name}).catch(()=>{});
+api('/api/settings').then(s=>{settings=s}).catch(()=>{}).then(loadConcepts).then(()=>{CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name});
 // ----- Tài nguyên -----
 const pct=(a,b)=>b>0?Math.min(100,Math.round(100*a/b)):0;
 async function loadRes(){
