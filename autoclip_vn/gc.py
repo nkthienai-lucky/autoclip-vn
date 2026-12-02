@@ -39,11 +39,16 @@ class Plan(list):
 
     store_root: Path | None = None
     out_root: Path | None = None
+    notes: list  # thông báo không chặn (vd. ngân sách không đạt được)
     reason: str = ""  # vì sao kế hoạch rỗng (fail closed)
     tmps: frozenset = frozenset()
     guard: Callable[[Path], str | None] | None = None
     conn: sqlite3.Connection | None = None
     use_db: bool = True
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.notes = []
 
 
 # ---------- đo dung lượng (hardlink-aware, không theo symlink) ----------
@@ -211,8 +216,11 @@ def active_from_conn(c: sqlite3.Connection) -> Active:
             a.unknown = f"job #{jid} đang chạy nhưng chưa biết vân tay nguồn"
         if out_dir:
             a.outs.add(Path(os.path.abspath(out_dir)))
-    for jid, src, result, fp in c.execute(
-            f"SELECT l.job_id,j.source,j.result,j.{fpcol} FROM leases l JOIN jobs j ON j.id=l.job_id"):
+    for lid, jid, jrow, src, result, fp in c.execute(
+            f"SELECT l.id,l.job_id,j.id,j.source,j.result,j.{fpcol} FROM leases l LEFT JOIN jobs j ON j.id=l.job_id"):
+        if jrow is None:  # job_id NULL (CLI `make`) hoặc job đã bị xoá: không biết artifact nào đang dùng
+            a.unknown = "lease không gắn job (CLI?) đang giữ tài nguyên" + (f" (job #{jid} không còn)" if jid else "")
+            continue
         f = _job_fp(src, result, fp)
         if f:
             a.leased.add(f)
@@ -232,6 +240,8 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
     Trạng thái job/lease lấy từ `conn` (hoặc studio.db); lỗi -> GcError. use_db=False (CLI --no-db): chỉ thu dọn
     file tạm và artifact cũ hơn max(max_days, 1 ngày). busy_fps/leased_fps/busy_out: tiêm trực tiếp (cho test).
     """
+    if include_outputs and not use_db:
+        raise ValueError("include_outputs không dùng được khi use_db=False (không biết job nào đang ghi kết quả)")
     store_root, out_root = Path(store_root), Path(out_root)
     now = time.time() if now is None else now
     inject = any(x is not None for x in (busy_fps, leased_fps, busy_out))
@@ -277,8 +287,6 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
 
     result = Plan()
     result.store_root, result.out_root, result.guard, result.conn, result.use_db = store_root, out_root, guard, conn, use_db
-    if (use_db or inject) and not max_gb and not max_days:
-        return result  # không đặt giới hạn nào: kế hoạch rỗng
     act = load_active()
     if act.unknown:
         result.reason = act.unknown
@@ -322,6 +330,18 @@ def plan(store_root: Path, out_root: Path, max_gb: float, max_days: int, *, prot
     limit_s = max_days * DAY_S if max_days and max_days > 0 else None
     if not use_db and not inject:  # chế độ không DB: chỉ dựa vào tuổi, tối thiểu 1 ngày
         budget, limit_s = None, max(max_days, 1) * DAY_S
+    if budget is not None:  # phần không thể giải phóng (hardlink ra ngoài, mục được bảo vệ) đã vượt ngân sách?
+        rem = dict(remaining)
+        freed_all = 0
+        for _acc, _p, ino in cands:
+            for k, (sz, _nl, here) in ino.items():
+                rem[k] -= here
+                if rem[k] <= 0:
+                    freed_all += sz
+        floor = total - freed_all
+        if floor >= budget:
+            result.notes.append(f"ngân sách không đạt được: {floor / (1 << 30):.2f} GB không thể giải phóng")
+            budget = None
     chosen: list[Path] = []
     if budget is not None or limit_s is not None:
         for acc, p, ino in sorted(cands, key=lambda t: (t[0], str(t[1]))):

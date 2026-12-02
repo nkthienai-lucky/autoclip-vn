@@ -134,6 +134,9 @@ def gc_cmd(
     gb = cfg["retention_gb"] if max_gb is None else max_gb
     days = cfg["retention_days"] if max_days is None else max_days
     store_root = Path(work_dir) / ".store"
+    if include_outputs and no_db:
+        console.print("[red]không dùng được --include-outputs cùng --no-db[/]")
+        raise typer.Exit(2)
     try:
         plan = gcmod.plan(store_root, out_dir, gb, days, include_outputs=include_outputs, use_db=not no_db)
     except gcmod.GcError as e:
@@ -141,7 +144,11 @@ def gc_cmd(
         raise typer.Exit(2)
     if plan.reason:
         console.print(f"[yellow]Không dọn gì:[/] {plan.reason}")
+        console.print("Nếu job `running`/lease là bản cũ bị treo: khởi động lại Studio server (reset_orphans sẽ dọn), "
+                      "hoặc huỷ/xoá job đó rồi chạy lại.")
         return
+    for n in plan.notes:
+        console.print(f"[yellow]{n}[/]")
     from rich.table import Table
 
     tb = Table("Đường dẫn", "Dung lượng")

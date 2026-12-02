@@ -441,3 +441,85 @@ def test_cli_gc_default_dry_run_then_apply(tmp_path, monkeypatch):
     r = CliRunner().invoke(app, ["migrate", "--work-dir", str(work)])
     assert r.exit_code == 0 and "0 dòng runs" in r.output
     monkeypatch.setattr(db, "_conn", None)
+
+
+def test_gc_lease_without_job_fails_closed(roots):
+    s, o = roots
+    art(s, "fp_a", "s", "k", age=100 * DAY)
+    c = mkdb()
+    c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,NULL,'x',0)")
+    p = gc.plan(s, o, 0, 30, conn=c)
+    assert p == [] and "lease không gắn job" in p.reason
+    c2 = mkdb()
+    c2.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,99,'x',0)")  # job row deleted
+    p = gc.plan(s, o, 0, 30, conn=c2)
+    assert p == [] and "lease không gắn job" in p.reason
+
+
+def test_gc_apply_guard_fails_closed_on_jobless_lease(roots):
+    s, o = roots
+    c = mkdb()
+    a = art(s, "fp_a", "s", "k", age=100 * DAY)
+    plan = gc.plan(s, o, 0, 30, conn=c)
+    assert plan == [a]
+    c.execute("INSERT INTO leases(pid,job_id,stage,created) VALUES(1,NULL,'x',0)")
+    r = gc.apply(plan)
+    assert a.exists() and r["deleted"] == 0 and r["skipped"]
+
+
+def test_gc_include_outputs_rejected_without_db(roots):
+    s, o = roots
+    with pytest.raises(ValueError):
+        gc.plan(s, o, 0, 30, use_db=False, include_outputs=True)
+
+
+def test_cli_include_outputs_with_no_db_errors(tmp_path):
+    from typer.testing import CliRunner
+
+    from autoclip_vn.cli import app
+
+    r = CliRunner().invoke(app, ["gc", "--include-outputs", "--no-db", "--work-dir", str(tmp_path / "w"),
+                                 "--out-dir", str(tmp_path / "o")])
+    assert r.exit_code == 2 and "--no-db" in r.output
+
+
+def test_gc_tmp_collected_even_without_limits(roots):
+    s, o = roots
+    d = s / "fp_a" / "s" / "k"
+    d.mkdir(parents=True)
+    part = d / ".manifest.1.part"
+    part.write_text("x")
+    t = time.time() - 7200
+    os.utime(part, (t, t))
+    art(s, "fp_b", "s", "k", age=100 * DAY)
+    assert gc.plan(s, o, 0, 0, **NONE) == [part]
+
+
+def test_gc_unreachable_budget_deletes_nothing(roots, tmp_path):
+    s, o = roots
+    outside = tmp_path / "big.bin"
+    outside.write_bytes(b"x" * (8 * MB))
+    legacy = s / "fp_a" / "legacy"
+    legacy.mkdir(parents=True)
+    os.link(outside, legacy / "f.bin")  # can never be freed
+    (legacy / "manifest.json").write_text("{}")
+    t = time.time() - 100 * DAY
+    for p in (legacy / "f.bin", legacy / "manifest.json", legacy):
+        os.utime(p, (t, t))
+    keep = art(s, "fp_b", "s", "k", 1000, age=100 * DAY)
+    p = gc.plan(s, o, 1 * MB / (1 << 30), 0, **NONE)  # budget 1 MB < 8 MB floor
+    assert p == [] and keep.exists() and p.notes and "không đạt được" in p.notes[0]
+    assert gc.plan(s, o, 0, 30, **NONE)  # age-based still works
+
+
+def test_db_migration_tolerates_duplicate_column(tmp_path, monkeypatch):
+    from autoclip_vn.studio import db
+
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(db, "_conn", None)
+    c = db.conn()
+    cols = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
+    assert {"pid", "fp"} <= cols
+    monkeypatch.setattr(db, "_conn", None)
+    db.conn()  # second open: no error
+    monkeypatch.setattr(db, "_conn", None)
