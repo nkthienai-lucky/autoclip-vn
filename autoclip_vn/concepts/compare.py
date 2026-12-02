@@ -209,7 +209,7 @@ def _label(sa, sb) -> tuple[str, str]:
 
 def _out_dir(ctx: Ctx) -> Path:
     sa, sb = ctx.results["audio_a"].source, ctx.results["audio_b"].source
-    d = Path(ctx.opts.out_dir) / f"compare_{slug(sa.title)[:30]}_vs_{slug(sb.title)[:30]}"
+    d = Path(ctx.opts.out_dir) / f"compare_{slug(sa.title)[:30]}_{(sa.fp or 'x')[:6]}_vs_{slug(sb.title)[:30]}_{(sb.fp or 'x')[:6]}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

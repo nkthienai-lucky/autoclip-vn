@@ -173,7 +173,7 @@ def background_stage(ctx: Ctx) -> dict:
 
 def _out_dir(ctx: Ctx) -> Path:
     src, win = ctx.results["audio_analysis"].source, ctx.results["pick_window"]
-    d = Path(ctx.opts.out_dir) / f"lyricvideo_{slug(src.title)[:40]}_{int(win.start)}"
+    d = Path(ctx.opts.out_dir) / f"lyricvideo_{slug(src.title)[:40]}_{(src.fp or 'x')[:6]}_{int(win.start)}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

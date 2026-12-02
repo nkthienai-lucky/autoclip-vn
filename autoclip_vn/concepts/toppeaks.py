@@ -85,7 +85,7 @@ def peak_window(peak: NoteEvent, total: float, clip_seconds: float) -> Window:
 # ---------- các bước ----------
 def _out_dir(ctx: Ctx) -> Path:
     src = ctx.results["audio_analysis"].source
-    d = Path(ctx.opts.out_dir) / f"toppeaks_{slug(src.title)[:40]}"
+    d = Path(ctx.opts.out_dir) / f"toppeaks_{slug(src.title)[:40]}_{(src.fp or 'x')[:6]}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
