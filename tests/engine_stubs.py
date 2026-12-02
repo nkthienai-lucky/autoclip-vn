@@ -36,7 +36,7 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     """mp: pytest.MonkeyPatch. cdir: thư mục đếm + nơi đặt file nguồn giả."""
     from autoclip_vn import highnote, ingest as ingest_mod, pipeline
     from autoclip_vn.analysis import lyrics as lyrics_mod
-    from autoclip_vn.concepts import chorus, compare, notcao
+    from autoclip_vn.concepts import chorus, compare, notcao, toppeaks
     from autoclip_vn import media
 
     cdir = Path(cdir)
@@ -174,3 +174,12 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     mp.setattr(compare, "render_compare", fake_render_compare)
     mp.setattr(compare, "extract_cover", lambda *a, **k: None)
     mp.setattr(compare.qa, "check", lambda *a, **k: dict(QA))
+
+    # --- toppeaks ---
+    def fake_concat(cmd):
+        bump(cdir, "concat")
+        Path(cmd[-1]).write_bytes(b"video")
+
+    mp.setattr(toppeaks, "_ffmpeg", fake_concat)
+    mp.setattr(toppeaks, "extract_cover", lambda *a, **k: None)
+    mp.setattr(toppeaks.qa, "check", lambda *a, **k: dict(QA))

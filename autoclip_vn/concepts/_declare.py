@@ -56,3 +56,13 @@ register(Concept(
        help="Link, ytsearch1:… hoặc đường dẫn file; phải khác nguồn thứ nhất")),
     "autoclip_vn.concepts.compare", needs_second_source=True,
     description="Cùng một bài, hai giọng: hai đường cao độ chồng trên một trục, nốt cao nhất của từng người."))
+register(Concept(
+    "toppeaks", "Top cao trào",
+    (*_INGEST, "5_tach_giong", "6_do_cao_do", "7_xep_hang_dinh", "8_cat_canh_tim_mat", "9_dung_doan",
+     "10_ghep_dem_nguoc", "11_qa_bia"),
+    (O("count", "Số đỉnh", "int", 3, 3, 5),
+     O("clip_seconds", "Độ dài mỗi đoạn (giây)", "num", 8, 4, 15),
+     O("min_gap", "Khoảng cách tối thiểu giữa hai đỉnh (giây)", "num", 12, 4, 60,
+       help="Hai nốt cao gần nhau hơn mức này chỉ giữ nốt cao hơn")),
+    "autoclip_vn.concepts.toppeaks",
+    description="Các nốt cao nhất của bài, ghép đếm ngược #3 → #1."))
