@@ -9,7 +9,10 @@ Nội dung:
 
 from __future__ import annotations
 
+import multiprocessing as mp
+import os
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,22 +228,86 @@ class PitchPanel:
         return img
 
 
-def render_panel(d: PanelData, out: Path, fps: int = 30) -> Path:
-    panel = PitchPanel(d)
-    n = int(round(d.duration * fps))
+PARALLEL_MIN_FRAMES = 60
+PARALLEL_MIN_CORES = 4
+MAX_WORKERS = 8
+SEG_FFMPEG_THREADS = 2  # mỗi đoạn mã hoá bằng ffmpeg riêng; 8 x 2 luồng ~ bão hoà bộ mã hoá
+
+
+def panel_workers(n_frames: int) -> int:
+    """Số tiến trình vẽ khung; 1 = tuần tự. Tôn trọng AUTOCLIP_CPU_THREADS."""
     from .threads import configured
 
-    nthreads = configured()
-    proc = subprocess.Popen(
-        ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{PW}x{PH}",
-         "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p",
-         *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)],
-        stdin=subprocess.PIPE,
-    )
+    cores = os.cpu_count() or 1
+    if cores < PARALLEL_MIN_CORES or n_frames < PARALLEL_MIN_FRAMES:
+        return 1
+    cap = configured()
+    return max(1, min(MAX_WORKERS, cores, cap if cap > 0 else cores))
+
+
+def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:
+    return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{PW}x{PH}",
+            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p",
+            *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)]
+
+
+def draw_frames(d: PanelData, lo: int, hi: int, fps: int):
+    """Các khung lo..hi-1 dạng RGB thô; dựng PitchPanel (nền + font) một lần."""
+    panel = PitchPanel(d)
+    for i in range(lo, hi):
+        yield panel.frame(i / fps).tobytes()
+
+
+def _encode(frames, cmd: list[str]) -> None:
+    """Đẩy khung vào một tiến trình ffmpeg; lỗi thì giết ffmpeg và ném lại, không để mồ côi."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
-    for i in range(n):
-        proc.stdin.write(panel.frame(i / fps).tobytes())
-    proc.stdin.close()
+    try:
+        for blob in frames:
+            proc.stdin.write(blob)
+        proc.stdin.close()
+    except BaseException as e:
+        proc.kill()
+        proc.wait()
+        if isinstance(e, BrokenPipeError):  # ffmpeg thoát sớm (đường ra hỏng, tham số sai)
+            raise RuntimeError("ffmpeg lỗi khi render panel") from e
+        raise
     if proc.wait() != 0:
         raise RuntimeError("ffmpeg lỗi khi render panel")
+
+
+def _encode_segment(args: tuple) -> str:
+    d, lo, hi, fps, seg, nthreads = args
+    _encode(draw_frames(d, lo, hi, fps), _encoder_cmd(fps, seg, nthreads))
+    return seg
+
+
+def _render_parallel(d: PanelData, out: Path, n: int, fps: int, workers: int, nthreads: int) -> None:
+    """Chia khung thành `workers` đoạn liền kề; mỗi tiến trình vẽ + mã hoá đoạn của mình (không chuyển khung
+    thô qua tiến trình chính), rồi nối bằng concat copy. Khung vẽ giống hệt bản tuần tự; chỉ ranh giới GOP khác."""
+    if not out.parent.is_dir():
+        raise RuntimeError(f"ffmpeg lỗi khi render panel: không có thư mục {out.parent}")
+    per = max(1, nthreads // workers) if nthreads > 0 else SEG_FFMPEG_THREADS
+    bounds = [n * i // workers for i in range(workers + 1)]
+    with tempfile.TemporaryDirectory(prefix="panel_", dir=out.parent) as tmp:
+        jobs = [(d, bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per) for i in range(workers)]
+        with mp.get_context("spawn").Pool(workers) as pool:  # spawn: engine chạy nhiều luồng, fork có thể kẹt khoá; __exit__ terminate -> không còn tiến trình con
+            segs = pool.map(_encode_segment, jobs, chunksize=1)
+        lst = Path(tmp) / "list.txt"
+        lst.write_text("".join(f"file '{s}'\n" for s in segs))
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+                            "-c", "copy", str(out)])
+        if r.returncode != 0:
+            raise RuntimeError("ffmpeg lỗi khi nối các đoạn panel")
+
+
+def render_panel(d: PanelData, out: Path, fps: int = 30) -> Path:
+    from .threads import configured
+
+    n = int(round(d.duration * fps))
+    workers = panel_workers(n)
+    if workers > 1:
+        _render_parallel(d, out, n, fps, workers, configured())
+    else:
+        _encode(draw_frames(d, 0, n, fps), _encoder_cmd(fps, out, configured()))
     return out
