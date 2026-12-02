@@ -116,6 +116,55 @@ def analyze(
     console.print("Thời gian: " + ", ".join(f"{k}={v}s" for k, v in t.items()) + f"  | tổng {sum(t.values()):.1f}s")
 
 
+@app.command("gc")
+def gc_cmd(
+    max_gb: Optional[float] = typer.Option(None, "--max-gb", help="Dung lượng tối đa (GB); mặc định theo Cài đặt retention_gb (0 = không giới hạn)"),
+    max_days: Optional[int] = typer.Option(None, "--max-days", help="Tuổi tối đa (ngày); mặc định theo Cài đặt retention_days"),
+    apply: bool = typer.Option(False, "--apply", help="Thực sự xoá (mặc định chỉ in kế hoạch)"),
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache (kho artifact ở <work>/.store)"),
+    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+) -> None:
+    """Dọn artifact/kết quả cũ theo LRU; không đụng job đang chạy hoặc đang giữ lease."""
+    from . import gc as gcmod
+    from . import settings
+
+    cfg = settings.load()
+    gb = cfg["retention_gb"] if max_gb is None else max_gb
+    days = cfg["retention_days"] if max_days is None else max_days
+    store_root = Path(work_dir) / ".store"
+    plan = gcmod.plan(store_root, out_dir, gb, days)
+    from rich.table import Table
+
+    tb = Table("Đường dẫn", "Dung lượng")
+    total = 0
+    for p in plan:
+        sz = gcmod._size(p)
+        total += sz
+        tb.add_row(str(p), f"{sz / (1 << 20):.1f} MB")
+    console.print(tb if plan else "Không có gì cần dọn.")
+    if not apply:
+        console.print(f"[yellow]Chạy thử[/]: {len(plan)} mục, {total / (1 << 20):.1f} MB sẽ được giải phóng. Thêm --apply để xoá.")
+        return
+    r = gcmod.apply(plan)
+    console.print(f"Đã xoá {r['deleted']} mục, giải phóng {r['freed_bytes'] / (1 << 20):.1f} MB.")
+    for e in r["errors"]:
+        console.print(f"  [red]•[/] {e}")
+    if r["errors"]:
+        raise typer.Exit(1)
+
+
+@app.command()
+def migrate(
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache cũ"),
+) -> None:
+    """Nhập cache cũ work/<id>/ vào kho artifact và gắn bảng runs cho job cũ (chạy lại an toàn)."""
+    from . import gc as gcmod
+    from .studio import db
+
+    r = gcmod.migrate(work_dir, db.conn())
+    console.print(f"Nhập {r['files']} file từ {r['legacy_dirs']} thư mục cũ; gắn {r['runs']} dòng runs cho {r['jobs']} job.")
+
+
 bench_app = typer.Typer(help="Đo chuẩn hiệu năng (ghi JSON vào docs/superpowers/bench/).")
 app.add_typer(bench_app, name="bench")
 

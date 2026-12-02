@@ -23,6 +23,8 @@ DEFAULTS: dict[str, Any] = {
     "cpu_threads": 0,  # 0 = tất cả
     "max_jobs": 1,  # số job chạy song song (0 = tự động)
     "nvenc_sessions": 0,  # phiên NVENC đồng thời tối đa (0 = mặc định 3)
+    "retention_gb": 0,  # dung lượng tối đa của kho artifact + kết quả (GB, 0 = không giới hạn) cho `autoclip-vn gc`
+    "retention_days": 0,  # tuổi tối đa (ngày, 0 = không giới hạn)
     "pitch_scan": "vocals",  # vocals (chính xác) | mix (nhanh, hợp CPU: bỏ Demucs khi quét)
     "llm": {"base_url": "", "api_key": "", "model": ""},
     "stt": {"provider": "local", "local_model": "medium", "base_url": "", "api_key": "", "model": "whisper-1"},
@@ -39,6 +41,8 @@ SPEC: dict[str, Any] = {
     "cpu_threads": ("int", (0, 256)),
     "max_jobs": ("int", (0, 8)),  # 0 = tự động theo nhân CPU/GPU
     "nvenc_sessions": ("int", (0, 16)),
+    "retention_gb": ("int", (0, 100000)),
+    "retention_days": ("int", (0, 3650)),
     "pitch_scan": ("enum", {"vocals", "mix"}),
     "llm": {"base_url": ("url", 300), "api_key": ("str", 512), "model": ("str", 200)},
     "stt": {"provider": ("enum", {"local", "api"}), "local_model": ("enum", WHISPER), "base_url": ("url", 300),
