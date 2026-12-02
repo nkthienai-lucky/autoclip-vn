@@ -74,7 +74,7 @@ def _side(ctx: Ctx, side: str) -> Ctx:
     """Ctx riêng của nhánh A/B: nguồn, work, fp, kết quả các bước trước của chính nhánh đó."""
     res = {base: ctx.results[f"{k}_{side}"] for k, base in _BASE.items() if f"{k}_{side}" in ctx.results}
     sub = dataclasses.replace(ctx, source=ctx.source if side == "a" else ctx.opts.source_b, results=res,
-                              cached=set(), job_id=ctx.job_id if side == "a" else None)
+                              cached=set())
     if "ingest" in res:
         info, work = res["ingest"]
         sub.work, sub.source_fp = work, info.fp
@@ -99,10 +99,6 @@ def _pitch_stage(sub: Ctx):
     info, _ = sub.results["ingest"]
     ts, midi = notcao.pitch_for(sub, info)
     return ts, midi
-
-
-def _branch_res(k: str, side: str, fn):
-    return lambda ctx: fn(_side(ctx, side))
 
 
 # ---------- đường bao giọng + căn hai bản ----------
@@ -330,10 +326,10 @@ def build_graph(opts: Opts) -> Graph:
             Stage(f"ingest_{side}", ing, res=Res(net=1)),
             Stage(f"audio_{side}", _branch("audio", side, engine.audio_analysis_stage), deps=(f"ingest_{side}",),
                   res=engine.cpu(2)),
-            Stage(f"vocals_{side}", voc, deps=(f"ingest_{side}",), res=_branch_res("vocals", side, notcao.vocals_res),
+            Stage(f"vocals_{side}", voc, deps=(f"ingest_{side}",), res=lambda ctx, s=side: notcao.vocals_res(_side(ctx, s)),
                   cpu_fallback=engine.cpu_variant(voc), cpu_res=c4),
             Stage(f"pitch_{side}", pit, deps=(f"vocals_{side}",),
-                  res=_branch_res("pitch", side, notcao.pitch_scan_res),
+                  res=lambda ctx, s=side: notcao.pitch_scan_res(_side(ctx, s)),
                   cpu_fallback=engine.cpu_variant(pit), cpu_res=c4),
         ]
     return Graph([

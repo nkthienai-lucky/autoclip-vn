@@ -198,3 +198,20 @@ def test_cli_run_passes_validated_source_b(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert seen["opts"]["source_b"] == str(b.resolve()) and seen["opts"]["duration"] == 20.0
     assert compare.make_opts(seen["opts"]).source_b == str(b.resolve())  # engine._opts giữ source_b
+
+
+def test_compare_job_records_both_fps_and_gc_protects_b(env, tmp_path):
+    from autoclip_vn import gc
+
+    jid = db.create("compare", "a.mp4", {})
+    engine.run_job("compare", "a.mp4", {"work_dir": str(env.tmp / "work"), "out_dir": str(env.tmp / "out"),
+                                         "source_b": "b.mp4"}, job_id=jid)
+    fps = set(db.get(jid)["fp"].split(","))
+    assert fps == {"fp_vid_a_mp4", "fp_vid_b_mp4"}
+    db.update(jid, status="running")
+    act = gc.active_from_conn(db.conn())
+    assert fps <= act.busy and act.unknown == ""
+    single = db.create("notcao", "a.mp4", {})
+    engine.run_job("notcao", "a.mp4", {"work_dir": str(env.tmp / "work"), "out_dir": str(env.tmp / "out")},
+                   job_id=single)
+    assert "," not in db.get(single)["fp"]  # job một nguồn giữ một vân tay

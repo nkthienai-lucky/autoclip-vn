@@ -104,14 +104,22 @@ def mark_cached(ctx: Ctx, graph_name: str) -> None:
 
 
 # ---------- bước chung: nạp nguồn + phân tích (index) ----------
+_fp_lock = threading.Lock()
+
+
 def _record_fp(job_id: int | None, fp: str) -> None:
-    """Ghi vân tay nguồn vào jobs.fp ngay khi nạp xong (gc dựa vào đó để không xoá artifact đang dùng)."""
+    """Ghi vân tay nguồn vào jobs.fp ngay khi nạp xong (gc dựa vào đó để không xoá artifact đang dùng).
+    Job nhiều nguồn (compare) cộng dồn, ngăn cách bằng dấu phẩy; job một nguồn giữ nguyên một vân tay."""
     if job_id is None:
         return
     try:
         from .studio import db
 
-        db.update(job_id, fp=fp)
+        with _fp_lock:
+            cur = (db.get(job_id) or {}).get("fp") or ""
+            fps = [x for x in cur.split(",") if x]
+            if fp not in fps:
+                db.update(job_id, fp=",".join([*fps, fp]))
     except Exception:  # noqa: BLE001 - chạy CLI không DB vẫn phải chạy được
         pass
 
