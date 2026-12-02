@@ -346,7 +346,7 @@ def lyrics_res(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabl
     provider, _ = stt_identity(whisper_model)
     if provider == "api":
         return Res(net=1)
-    return Res(gpu_mb=2200) if torch_device() == "cuda" else cpu(4)
+    return Res(gpu_mb=2200) if torch_device() == "cuda" else cpu(6)  # whisper int8: 4->6 luồng nhanh hơn ~15%, >8 chậm hẳn
 
 
 # ---------- chạy job ----------

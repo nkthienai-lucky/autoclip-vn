@@ -247,3 +247,17 @@ def test_graph_binds_stage_cpu_cap_to_effective(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOCLIP_CPU_THREADS", "5")
     with threads.bind_stage_cap(3):
         assert threads.effective() == 5
+
+
+def test_render_res_widens_x264_lease_on_cpu_and_splits_for_parallel(monkeypatch):
+    from autoclip_vn import config, engine
+
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 16)
+    monkeypatch.setattr(config, "torch_device", lambda: "cpu")
+    assert engine.render_res()(None).cpu_threads == 8 and engine.render_res()(None).nvenc == 1
+    assert engine.render_res(parallel=3)(None).cpu_threads == 5  # 3 x 5 = 15 = ngân sách luồng, không vượt nhân
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 4)
+    assert engine.render_res(parallel=3)(None).cpu_threads == 3  # máy nhỏ: kẹp theo nhân-1
+    monkeypatch.setattr(config, "torch_device", lambda: "cuda")
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 16)
+    assert engine.render_res()(None).cpu_threads == 4  # GPU: NVENC, giữ như trước
