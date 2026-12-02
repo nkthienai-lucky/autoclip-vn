@@ -66,3 +66,14 @@ register(Concept(
        help="Hai nốt cao gần nhau hơn mức này chỉ giữ nốt cao hơn")),
     "autoclip_vn.concepts.toppeaks",
     description="Các nốt cao nhất của bài, ghép đếm ngược #3 → #1."))
+register(Concept(
+    "lyricvideo", "Lyric video",
+    (*_INGEST, "5_chon_doan", "6_loi_bai_hat", "7_nen_dong", "8_do_hoa_sub", "9_render", "10_qa_bia"),
+    (_DURATION(45),
+     O("start", "Điểm bắt đầu (giây)", "num", None, 0, 86400, help="Để trống = tự chọn điệp khúc"),
+     O("palette", "Bảng màu nền", "enum", "auto", choices=("auto", "tim", "xanh", "cam", "luc"),
+       help="auto = tự chọn theo tên bài"),
+     O("lyrics", "Lời bài hát", "bool", True),
+     O("whisper_model", "Model nhận lời", "enum", None, choices=_WHISPER, help="Để trống = theo Cài đặt")),
+    "autoclip_vn.concepts.lyricvideo",
+    description="Nền động đập theo nhịp + lời chạy karaoke từng từ trên âm thanh gốc của điệp khúc."))

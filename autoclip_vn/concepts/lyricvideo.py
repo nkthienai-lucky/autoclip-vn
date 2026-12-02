@@ -1,0 +1,259 @@
+"""Concept LYRIC VIDEO: nền động đập theo beat + lời chạy karaoke theo từng từ, âm thanh gốc của bài.
+
+DAG: ingest -> audio_analysis -> pick_window (điệp khúc) -> [lyrics ∥ background] -> subtitles (ASS karaoke)
+     -> render (âm gốc, loudnorm) -> qa.
+Không có lời (không phụ đề, Whisper rỗng/lỗi) vẫn ra video: nền động + tiêu đề, kèm cảnh báo "không có lời".
+Ít beat: nền đập đều (cảnh báo). Lời/nền dùng chung cache theo nguồn với concept khác.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import pysubs2
+from rich.console import Console
+
+from .. import beatbg, engine, qa, trace
+from ..analysis.lyrics import words_from_json3
+from ..config import FONTS_DIR
+from ..graph import Ctx, Graph, Stage
+from ..models import Window, Word
+from ..pipeline import slug, snap_to_lyrics
+from ..render import _q, _thread_args, extract_cover
+from ..res import Res
+from ..select import select_window
+from ..subtitles import _esc, sentence_groups
+from . import chorus
+
+console = Console()
+OUT_W, OUT_H = 1080, 1920
+BG_VERSION = 1
+DURATION_RANGE = (10.0, 120.0)
+PALETTES = ("auto", *sorted(beatbg.PRESETS))
+LEAD_S, TAIL_S = 0.3, 0.7  # hiện câu trước từ đầu / giữ sau từ cuối
+GOLD, WHITE = pysubs2.Color(232, 168, 76), pysubs2.Color(255, 255, 255)
+NO_LYRICS = "không có lời — dựng nền động + tiêu đề"
+
+
+@dataclass
+class Opts:
+    duration: float = 45.0
+    palette: str = "auto"
+    start: float | None = None
+    lyrics: bool = True
+    whisper_model: str | None = None
+    work_dir: Path = Path("work")
+    out_dir: Path = Path("out")
+
+    def __post_init__(self) -> None:
+        d = self.duration
+        if isinstance(d, bool) or not isinstance(d, (int, float)) or not DURATION_RANGE[0] <= d <= DURATION_RANGE[1]:
+            raise ValueError(f"duration: phải là số trong {DURATION_RANGE[0]}..{DURATION_RANGE[1]}")
+        if self.palette not in PALETTES:
+            raise ValueError(f"palette: phải thuộc {list(PALETTES)}")
+        if self.start is not None and (isinstance(self.start, bool) or not isinstance(self.start, (int, float))
+                                       or self.start < 0):
+            raise ValueError("start: phải là số >= 0")
+
+
+def make_opts(raw: dict) -> Opts:
+    return engine._opts(Opts, raw)
+
+
+# ---------- ASS karaoke ----------
+def karaoke_text(group: list[Word], base: float) -> str:
+    """Chuỗi ASS cho một câu: \\kf theo từng từ, khoảng lặng bằng \\k rỗng. Mốc tính từ `base` (giây) nên
+    sai số mỗi từ <= 0.005 s (làm tròn centisecond theo mốc tuyệt đối, không cộng dồn)."""
+    cur, parts = 0, []
+    for i, w in enumerate(group):
+        s = max(cur, round((w.start - base) * 100))
+        e = max(s + 1, round((w.end - base) * 100))
+        if s > cur:
+            parts.append(rf"{{\k{s - cur}}}")
+        parts.append(rf"{{\kf{e - s}}}{_esc(w.w)}" + (" " if i + 1 < len(group) else ""))
+        cur = e
+    return "".join(parts)
+
+
+def build_karaoke_ass(words: list[Word], title: str, subtitle: str, duration: float, out: Path) -> Path:
+    subs = pysubs2.SSAFile()
+    subs.info.update({"PlayResX": str(OUT_W), "PlayResY": str(OUT_H), "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
+    dark = pysubs2.Color(11, 11, 22, 60)
+    subs.styles["Title"] = pysubs2.SSAStyle(
+        fontname="Be Vietnam Pro ExtraBold", fontsize=60, primarycolor=WHITE, outlinecolor=dark, backcolor=dark,
+        outline=4, shadow=0, alignment=pysubs2.Alignment.TOP_CENTER, marginl=70, marginr=70, marginv=170)
+    subs.styles["Karaoke"] = pysubs2.SSAStyle(
+        fontname="Be Vietnam Pro", bold=True, fontsize=66, primarycolor=GOLD, secondarycolor=WHITE,
+        outlinecolor=dark, backcolor=dark, outline=4, shadow=0, alignment=pysubs2.Alignment.MIDDLE_CENTER,
+        marginl=80, marginr=80)
+    total_ms = int(round(duration * 1000))
+    head = _esc(title.upper())
+    if subtitle:
+        head += rf"\N{{\fs42\c&HE8A84C&}}{_esc(subtitle)}"
+    subs.append(pysubs2.SSAEvent(start=0, end=total_ms, style="Title", text=r"{\fad(300,300)}" + head))
+    groups = sentence_groups(words)
+    starts = [max(0, int(round((g[0].start - LEAD_S) * 1000))) for g in groups]
+    for i, g in enumerate(groups):
+        s = starts[i]
+        end = int(round((g[-1].end + TAIL_S) * 1000))
+        if i + 1 < len(groups):
+            end = min(end, starts[i + 1])
+        end = min(max(end, int(round(g[-1].end * 1000)) + 10), total_ms + 1000)
+        subs.append(pysubs2.SSAEvent(start=s, end=end, style="Karaoke",
+                                     text=r"{\pos(540,1080)\fad(120,120)}" + karaoke_text(g, s / 1000)))
+    subs.save(str(out), encoding="utf-8")
+    return out
+
+
+# ---------- các bước ----------
+def pick_window_stage(ctx: Ctx) -> Window:
+    o: Opts = ctx.opts
+    idx = ctx.results["audio_analysis"]
+    src = idx.source
+    with trace.current().stage("5_chon_doan"):
+        win = select_window(idx.audio, src.duration, target=o.duration, forced_start=o.start,
+                            lyric_rep=idx.lyric_repetition or None)
+        if o.lyrics and src.subtitle_path and o.start is None:
+            groups = sentence_groups(words_from_json3(Path(src.subtitle_path), 0.0, src.duration))
+            win = snap_to_lyrics(win, groups, src.duration)
+        console.print(f"[green]Đoạn:[/] {win.start:.2f}s → {win.end:.2f}s")
+    return win
+
+
+def lyrics_stage(ctx: Ctx) -> dict:
+    o: Opts = ctx.opts
+    src = ctx.results["audio_analysis"].source
+    win = ctx.results["pick_window"]
+    with trace.current().stage("6_loi_bai_hat"):
+        words, source, hit = chorus._words_for(ctx, src, win, o)
+        console.print(f"[green]Lời:[/] {len(words)} từ (nguồn: {source})")
+    if hit:
+        engine.mark_cached(ctx, "lyrics")
+    return {"words": words, "source": source}
+
+
+def lyrics_res(ctx: Ctx) -> Res:
+    o: Opts = ctx.opts
+    src = ctx.results["audio_analysis"].source
+    return engine.lyrics_res(ctx, [ctx.results["pick_window"]], o.whisper_model, o.lyrics, src.subtitle_path,
+                             "mix", chorus._subs_fp(src))
+
+
+def _beats_in(idx, win: Window) -> list[float]:
+    return [round(b - win.start, 3) for b in idx.audio.beats if win.start <= b < win.end]
+
+
+def background_stage(ctx: Ctx) -> dict:
+    o: Opts = ctx.opts
+    idx = ctx.results["audio_analysis"]
+    src, win = idx.source, ctx.results["pick_window"]
+    D = win.duration
+    palette = beatbg.pick_palette(o.palette, src.title)
+    beats = _beats_in(idx, win)
+    used, steady = beatbg.plan_beats(beats, D)
+    warnings = [f"ít nhịp ({len(beats)} beat trong đoạn): nền đập đều {beatbg.STEADY_BPM:g} BPM"] if steady else []
+    inputs = {"start": engine.f3(win.start), "end": engine.f3(win.end), "palette": list(palette),
+              "beats": hashlib.sha1(json.dumps(beats).encode()).hexdigest()[:16], "w": OUT_W, "h": OUT_H}
+
+    def build(tmp: Path) -> bool:
+        beatbg.render_background(beats, D, palette, tmp)
+        return True
+
+    with trace.current().stage("7_nen_dong"):
+        p, hit = engine.cached_build(ctx, "lyric_bg", BG_VERSION, inputs, "bg.mp4", build)
+    if hit:
+        engine.mark_cached(ctx, "background")
+    return {"path": p, "warnings": warnings, "beats": len(used)}
+
+
+def _out_dir(ctx: Ctx) -> Path:
+    src, win = ctx.results["audio_analysis"].source, ctx.results["pick_window"]
+    d = Path(ctx.opts.out_dir) / f"lyricvideo_{slug(src.title)[:40]}_{int(win.start)}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def subtitles_stage(ctx: Ctx) -> dict:
+    src, win = ctx.results["audio_analysis"].source, ctx.results["pick_window"]
+    words = ctx.results["lyrics"]["words"]
+    out_dir = _out_dir(ctx)
+    with trace.current().stage("8_do_hoa_sub"):
+        ass = build_karaoke_ass(words, src.title, src.uploader, win.duration, out_dir / "subs.ass")
+    return {"ass": ass, "out_dir": out_dir}
+
+
+def render_stage(ctx: Ctx) -> dict:
+    from ..config import run_with_encoder_fallback
+
+    src, win = ctx.results["audio_analysis"].source, ctx.results["pick_window"]
+    g, bg = ctx.results["subtitles"], ctx.results["background"]
+    D = win.duration
+    out = g["out_dir"] / "video.mp4"
+    with trace.current().stage("9_render"):
+        fc = (f"[0:v]setpts=PTS-STARTPTS,ass={_q(g['ass'])}:fontsdir={_q(FONTS_DIR)},format=yuv420p[vout];"
+              f"[1:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,atrim=duration={D:.3f},"
+              f"afade=t=in:d=0.15,afade=t=out:st={max(0.0, D - 0.8):.3f}:d=0.8,"
+              f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
+        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(), "-i", str(bg["path"]),
+               "-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", "-i", str(src.video_path),
+               "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]"]
+
+        def full_cmd(enc, tmp_out):
+            return cmd + enc + ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k", "-t", f"{D:.3f}",
+                                "-movflags", "+faststart", str(tmp_out)]
+
+        run_with_encoder_fallback(full_cmd, out)
+    return {"video": out}
+
+
+def qa_stage(ctx: Ctx) -> dict:
+    win = ctx.results["pick_window"]
+    out = ctx.results["render"]["video"]
+    out_dir = ctx.results["subtitles"]["out_dir"]
+    tr = trace.current()
+    with tr.stage("10_qa_bia"):
+        extract_cover(out, min(win.duration - 0.5, 3.0), out_dir / "cover.jpg")
+        report = qa.check(out, win.duration)
+    (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "debug.json").write_text(json.dumps({
+        "window": win.model_dump(), "lyrics_source": ctx.results["lyrics"]["source"],
+        "warnings": _warnings(ctx), "timings": dict(tr.timings)}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"report": report}
+
+
+def _warnings(ctx: Ctx) -> list[str]:
+    o: Opts = ctx.opts
+    w = list(ctx.results["background"]["warnings"])
+    if o.lyrics and not ctx.results["lyrics"]["words"]:
+        w.insert(0, NO_LYRICS)
+    return w
+
+
+def build_graph(opts: Opts) -> Graph:
+    c4 = engine.cpu(4)
+    return Graph([
+        *engine.index_graph(),
+        Stage("pick_window", pick_window_stage, deps=("audio_analysis",)),
+        Stage("lyrics", lyrics_stage, deps=("pick_window",), res=lyrics_res,
+              cpu_fallback=engine.cpu_variant(lyrics_stage), cpu_res=c4),
+        Stage("background", background_stage, deps=("pick_window",), res=c4),
+        Stage("subtitles", subtitles_stage, deps=("pick_window", "lyrics")),
+        Stage("render", render_stage, deps=("subtitles", "background"), res=Res(nvenc=1, cpu_threads=c4.cpu_threads)),
+        Stage("qa", qa_stage, deps=("render",)),
+    ])
+
+
+def result(ctx: Ctx, tracer) -> dict:
+    win = ctx.results["pick_window"]
+    return {"out_dir": str(ctx.results["subtitles"]["out_dir"]), "video": str(ctx.results["render"]["video"]),
+            "qa": ctx.results["qa"]["report"], "timings": dict(tracer.timings),
+            "segments": [win.model_dump()], "lyrics_source": ctx.results["lyrics"]["source"],
+            "palette": list(beatbg.pick_palette(ctx.opts.palette, ctx.results["audio_analysis"].source.title)),
+            "warnings": _warnings(ctx)}
+
+
+def job_title(res: dict) -> str:
+    return Path(res["out_dir"]).name
