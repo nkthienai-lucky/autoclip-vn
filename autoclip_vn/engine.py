@@ -342,6 +342,7 @@ def _concept(kind: str):
 def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
             sink: Callable[[StageEvent], None] | None = None,
             cancel: threading.Event | None = None) -> dict:
+    from .concepts import registry
     from .studio.runner import STAGES
 
     concept = _concept(kind)
@@ -350,6 +351,12 @@ def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
     if kind == "single":
         raw["segments"] = 1
     o = concept.make_opts(raw)
+    if registry.get(kind).needs_second_source:
+        if not getattr(o, "source_b", ""):
+            raise ValueError("Concept này cần nguồn thứ hai (source_b)")
+        check = getattr(concept, "check_sources", None)
+        if check is not None:
+            check(o, source)
     existing = trace.explicit()
     # Tracer đã cài tường minh bởi người gọi (trace.use) và không có sink riêng: dùng lại như trace.run() cũ.
     tracer = existing if (existing is not None and sink is None) else Tracer(sink=sink, plan=STAGES.get(kind))

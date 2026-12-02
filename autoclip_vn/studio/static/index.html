@@ -65,7 +65,6 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     <div class="row" style="margin-top:8px;align-items:center">
       <div><input type="file" id="upfile" accept="video/*,audio/*"><div class="hint">Hoặc tải file lên (thêm vào danh sách nguồn)</div></div>
     </div>
-    <div id="wrap_srcb" class="hide"><label>Nguồn thứ hai</label><input id="o_source_b" placeholder="Link, ytsearch1:… hoặc đường dẫn file"></div>
     <div class="row" id="optform" style="flex-wrap:wrap"></div>
     <div style="margin-top:16px"><button class="btn" id="go">Thêm vào hàng đợi</button> <span class="hint" id="gohint"></span></div>
   </div>
@@ -154,7 +153,6 @@ function drawConcepts(){
   $('#concepts').innerHTML=CONCEPTS.map(c=>`<div class="concept ${c.kind===concept?'on':''}" data-c="${esc(c.kind)}"><b>${esc(c.title)}</b><span>${esc(c.description)}</span></div>`).join('');
   const c=CONCEPTS.find(x=>x.kind===concept);if(!c)return;
   $('#optform').innerHTML=c.options.map(optField).join('');
-  $('#wrap_srcb').classList.toggle('hide',!c.needs_second_source);
 }
 function readOptions(c){
   const o={};
@@ -163,7 +161,6 @@ function readOptions(c){
     if(sp.kind==='bool')o[sp.name]=el.checked;
     else if(el.value!==''){o[sp.name]=(sp.kind==='num'||sp.kind==='int')?+el.value:el.value}
   }
-  if(c.needs_second_source&&$('#o_source_b').value.trim())o.source_b=$('#o_source_b').value.trim();
   return o;
 }
 async function loadConcepts(){

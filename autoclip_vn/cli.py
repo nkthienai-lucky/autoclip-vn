@@ -87,14 +87,14 @@ def run_cmd(
                 raise typer.BadParameter(f"{k}: phải là số") from e
         else:
             raw[k] = v
+    if source_b:
+        raw["source_b"] = source_b
+    from .studio.validate import check_source, clean_options
+
     try:
-        clean = registry.validate_options(kind, raw)
+        clean = clean_options(kind, raw, [check_source(source)] if c.needs_second_source else None)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    if c.needs_second_source:
-        if not source_b:
-            raise typer.BadParameter("Concept này cần --source-b (nguồn thứ hai)")
-        clean["source_b"] = source_b
     res = engine.run_job(kind, source, {**clean, "work_dir": work_dir, "out_dir": out_dir})
     console.rule("Kết quả")
     console.print_json(data={k: v for k, v in res.items() if isinstance(v, (str, int, float, bool, list, dict))},

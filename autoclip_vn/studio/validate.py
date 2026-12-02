@@ -45,11 +45,20 @@ def _bool(v, name: str) -> bool:
     return v
 
 
-def clean_options(kind: str, raw: dict) -> dict:
-    """Chỉ nhận khoá trong đặc tả của concept (work_dir/out_dir do server quyết định, không nhận từ client)."""
+def clean_options(kind: str, raw: dict, sources: list[str] | None = None) -> dict:
+    """Chỉ nhận khoá trong đặc tả của concept (work_dir/out_dir do server quyết định, không nhận từ client).
+    Concept cần nguồn thứ hai: `source_b` bắt buộc, kiểm tra như `source`, và phải khác mọi nguồn trong `sources`
+    (đã qua check_source)."""
     if kind not in registry.kinds():
         raise ValueError(f"kind phải thuộc {sorted(registry.kinds())}")
-    return registry.validate_options(kind, raw)
+    out = registry.validate_options(kind, raw)
+    if registry.get(kind).needs_second_source:
+        if "source_b" not in out:
+            raise ValueError("source_b: concept này cần nguồn thứ hai")
+        out["source_b"] = check_source(out["source_b"])
+        if any(s == out["source_b"] for s in sources or []):
+            raise ValueError("source_b: hai nguồn phải khác nhau")
+    return out
 
 
 _SEARCH = re.compile(r"^ytsearch([1-5]):.{1,200}$", re.S)

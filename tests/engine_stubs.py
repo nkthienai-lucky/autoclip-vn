@@ -36,7 +36,7 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     """mp: pytest.MonkeyPatch. cdir: thư mục đếm + nơi đặt file nguồn giả."""
     from autoclip_vn import highnote, ingest as ingest_mod, pipeline
     from autoclip_vn.analysis import lyrics as lyrics_mod
-    from autoclip_vn.concepts import chorus, notcao
+    from autoclip_vn.concepts import chorus, compare, notcao
     from autoclip_vn import media
 
     cdir = Path(cdir)
@@ -44,7 +44,8 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     work_default = cdir / "work"
 
     def fake_ingest(source, work_root, report=None):
-        work = Path(work_root) / "vid"
+        sid = "vid" if source == "fake.mp4" else "vid_" + "".join(c if c.isalnum() else "_" for c in str(source))[:40]
+        work = Path(work_root) / sid
         work.mkdir(parents=True, exist_ok=True)
         video = work / "source.mp4"
         if not video.exists():
@@ -53,8 +54,8 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
             if report is not None:
                 report["fetched"] = True
             bump(cdir, "ingest")
-        return SourceInfo(id="vid", title="Artist - Song", uploader="Up", video_path=str(video), duration=200.0,
-                          width=1920, height=1080, fps=30.0, fp="fp_vid"), work
+        return SourceInfo(id=sid, title="Artist - Song", uploader="Up", video_path=str(video), duration=200.0,
+                          width=1920, height=1080, fps=30.0, fp=f"fp_{sid}"), work
 
     mp.setattr(ingest_mod, "ingest", fake_ingest)
 
@@ -163,3 +164,13 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     mp.setattr(config, "run_with_encoder_fallback", fake_encode)
     mp.setattr(notcao, "extract_cover", lambda *a, **k: None)
     mp.setattr(notcao.qa, "check", lambda *a, **k: dict(QA))
+
+    # --- compare ---
+    def fake_render_compare(a, b, out, labels, fps=30):
+        bump(cdir, "panel_compare")
+        Path(out).write_bytes(b"panel")
+        return Path(out)
+
+    mp.setattr(compare, "render_compare", fake_render_compare)
+    mp.setattr(compare, "extract_cover", lambda *a, **k: None)
+    mp.setattr(compare.qa, "check", lambda *a, **k: dict(QA))

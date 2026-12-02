@@ -200,7 +200,7 @@ def concepts():
 def create_jobs(body: JobIn):
     try:
         sources = [check_source(x) for x in body.sources if x.strip()]
-        opts = clean_options(body.kind, body.options)
+        opts = clean_options(body.kind, body.options, sources)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     if not sources:
@@ -221,7 +221,7 @@ def _public(j: dict) -> dict:
     j = dict(j)
     j["elapsed"] = round((j["finished"] or time.time()) - j["started"], 1) if j.get("started") else 0
     if j.get("result") and j["status"] == "done":
-        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio")}
+        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "highest", "warnings", "window")}
     return j
 
 

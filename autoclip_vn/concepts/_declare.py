@@ -47,3 +47,12 @@ register(Concept(
 register(Concept(
     "analyze", "Phân tích", _INGEST, (_DURATION(30),), "autoclip_vn.concepts.analyze",
     description="Tải nguồn, phân tích nhạc, không dựng video."))
+register(Concept(
+    "compare", "So sánh hai giọng",
+    (*_INGEST, "5_tach_giong", "6_do_cao_do", "7_can_hai_ban", "8_chon_doan", "9_ve_panel", "10_do_hoa_sub",
+     "11_render", "12_qa_bia"),
+    (_DURATION(30), O("pre_roll", "Dẫn trước nốt cao (giây)", "num", 20, 5, 60),
+     O("source_b", "Nguồn thứ hai (bản so sánh)", "str", None, hi=2000,
+       help="Link, ytsearch1:… hoặc đường dẫn file; phải khác nguồn thứ nhất")),
+    "autoclip_vn.concepts.compare", needs_second_source=True,
+    description="Cùng một bài, hai giọng: hai đường cao độ chồng trên một trục, nốt cao nhất của từng người."))

@@ -53,23 +53,27 @@ def _link_into(src: Path, tmp: Path) -> None:
     engine.link_or_copy(src, tmp)
 
 
+def _vocals(ctx: Ctx, video: Path, work: Path) -> tuple[Path, bool]:
+    """Giọng đã tách (qua Store) hoặc bản trộn khi quét nhanh. Trả (đường dẫn, đã có sẵn trong cache)."""
+    if _fast_scan():
+        console.print("[cyan]Chế độ quét nhanh[/]: quét trên bản trộn, tách giọng sau.")
+        return mix_wav(video, work), False
+
+    def build(tmp: Path) -> bool:
+        leg = engine.legacy_file(ctx, "vocals.wav")
+        if leg is not None:
+            _link_into(leg, tmp)
+            return False
+        _link_into(separate_vocals(video, work), tmp)  # ghi work/vocals.wav (cache cũ) rồi hardlink vào kho
+        return True
+
+    return engine.cached_build(ctx, "vocals", VOCALS_VERSION, {"model": "htdemucs"}, "vocals.wav", build)
+
+
 def vocals_stage(ctx: Ctx) -> Path:
     info, work = ctx.results["ingest"]
-    video = Path(info.video_path)
     with trace.current().stage("5_tach_giong"):
-        if _fast_scan():
-            console.print("[cyan]Chế độ quét nhanh[/]: quét trên bản trộn, tách giọng sau.")
-            return mix_wav(video, work)
-
-        def build(tmp: Path) -> bool:
-            leg = engine.legacy_file(ctx, "vocals.wav")
-            if leg is not None:
-                _link_into(leg, tmp)
-                return False
-            _link_into(separate_vocals(video, work), tmp)  # ghi work/vocals.wav (cache cũ) rồi hardlink vào kho
-            return True
-
-        p, hit = engine.cached_build(ctx, "vocals", VOCALS_VERSION, {"model": "htdemucs"}, "vocals.wav", build)
+        p, hit = _vocals(ctx, Path(info.video_path), work)
     if hit:
         engine.mark_cached(ctx, "vocals")
     return p
@@ -109,14 +113,34 @@ def _pitch_have(ctx: Ctx, model: str, start: float, duration: float | None, tag_
     return engine.have(ctx, "pitch", PITCH_VERSION, inputs, "pitch.npz", _pitch_cache_name(tag_prefix, model, start, duration))
 
 
+def _scan(ctx: Ctx, vocals) -> tuple[np.ndarray, np.ndarray, bool]:
+    fast = _fast_scan()
+    return _pitch(ctx, vocals, "tiny", 0.0, None, "mix_" if fast else "", "mix" if fast else "vocals")
+
+
 def pitch_scan_stage(ctx: Ctx):
     vocals = ctx.results["vocals"]
-    fast = _fast_scan()
     with trace.current().stage("6_do_cao_do"):
-        ts, f0, hit = _pitch(ctx, vocals, "tiny", 0.0, None, "mix_" if fast else "", "mix" if fast else "vocals")
+        ts, f0, hit = _scan(ctx, vocals)
     if hit:
         engine.mark_cached(ctx, "pitch_scan")
     return ts, f0
+
+
+def pitch_for(ctx: Ctx, source) -> tuple[np.ndarray, np.ndarray]:
+    """(times, midi đã làm mượt) của cả bài cho `source` (SourceInfo đã nạp trong ctx). Dùng lại giọng đã tách
+    trong ctx.results["vocals"] nếu có, nếu không tự tách; cùng khoá cache như concept notcao."""
+    vocals = ctx.results.get("vocals")
+    if vocals is None:
+        with trace.current().stage("5_tach_giong"):
+            vocals, hit = _vocals(ctx, Path(source.video_path), ctx.work)
+        if hit:
+            engine.mark_cached(ctx, "vocals")
+    with trace.current().stage("6_do_cao_do"):
+        ts, f0, hit = _scan(ctx, vocals)
+    if hit:
+        engine.mark_cached(ctx, "pitch_scan")
+    return ts, median_smooth(hz_to_midi(f0), 5)
 
 
 def pitch_scan_res(ctx: Ctx) -> Res:
