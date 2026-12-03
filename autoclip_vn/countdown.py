@@ -27,13 +27,13 @@ def _accent(rank: int) -> tuple[int, int, int]:
 def _spotlight(w: int, h: int, accent: tuple[int, int, int]) -> Image.Image:
     """Nền tối có ánh hào quang tâm điểm giúp thẻ đếm ngược có chiều sâu sân khấu."""
     yy, xx = np.mgrid[0:h:4, 0:w:4].astype(np.float32)
-    dx = (xx * 4.0 - w * 0.5) / max(w * 0.45, 1.0)
-    dy = (yy * 4.0 - h * 0.44) / max(h * 0.30, 1.0)
+    dx = (xx - w * 0.5) / max(w * 0.45, 1.0)
+    dy = (yy - h * 0.44) / max(h * 0.30, 1.0)
     glow = np.exp(-(dx * dx + dy * dy) * 1.45)
     base = np.zeros((yy.shape[0], yy.shape[1], 3), dtype=np.float32)
     for c in range(3):
-        base[:, :, c] = BG[c] + glow * accent[c] * 0.24
-    vy = 1.0 - 0.35 * np.abs(yy * 4.0 / max(h, 1) - 0.5) * 2.0
+        base[:, :, c] = BG[c] + glow * accent[c] * 0.28
+    vy = 1.0 - 0.35 * np.abs(yy / max(h, 1) - 0.5) * 2.0
     base *= np.clip(vy[:, :, None], 0.65, 1.0)
     small = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8), "RGB")
     return small.resize((w, h), Image.Resampling.BILINEAR)
