@@ -1,0 +1,310 @@
+"""Dịch vụ hàng đợi đăng: duyệt bắt buộc bản quyền, đóng gói ZIP sẵn sàng đăng, và đẩy lên kênh."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+
+from ..studio import db
+from . import secrets, store
+from .connectors import PublishConnector, PublishError, TikTokConnector, YouTubeShortsConnector
+from .models import PLATFORMS, Post
+
+_HASHTAG_CLEAN = re.compile(r"[^\w\u00C0-\u1EF9]+", re.U)
+
+
+def _job_project(job_id: int) -> tuple[dict, Path]:
+    j = db.get(int(job_id))
+    if not j:
+        raise ValueError(f"Không tìm thấy job #{job_id}")
+    if j.get("status") != "done":
+        raise ValueError(f"Job #{job_id} chưa hoàn thành ({j.get('status')})")
+    out_dir = Path(j.get("out_dir") or "")
+    if not out_dir.is_dir() or not (out_dir / "video.mp4").is_file():
+        raise ValueError(f"Job #{job_id} không còn video.mp4 trong thư mục kết quả")
+    return j, out_dir
+
+
+def _clean_hashtags(raw: list[str] | str | None) -> list[str]:
+    if raw is None:
+        return []
+    items = re.split(r"[\s,]+", raw) if isinstance(raw, str) else list(raw)
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        s = _HASHTAG_CLEAN.sub("", str(it or "").lstrip("#").strip())
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s[:60])
+        if len(out) >= 30:
+            break
+    return out
+
+
+def _defaults_from_project(job: dict, out_dir: Path) -> tuple[str, str, list[str]]:
+    title = str(job.get("title") or out_dir.name or f"Clip #{job['id']}").strip()[:150]
+    desc = ""
+    tags: list[str] = []
+    cap_p = out_dir / "caption.txt"
+    if cap_p.is_file():
+        lines = cap_p.read_text(encoding="utf-8", errors="replace").splitlines()
+        body_lines: list[str] = []
+        for ln in lines:
+            if ln.strip().startswith("#"):
+                tags.extend(re.findall(r"#([^\s#]+)", ln))
+            else:
+                body_lines.append(ln)
+        desc = "\n".join(body_lines).strip()
+    plan_p = out_dir / "plan.json"
+    if plan_p.is_file():
+        try:
+            plan = json.loads(plan_p.read_text(encoding="utf-8"))
+            meta = plan.get("meta") or {}
+            if meta.get("title"):
+                title = str(meta["title"]).strip()[:150]
+            if not desc and meta.get("caption"):
+                desc = str(meta["caption"]).strip()
+            if not tags and isinstance(meta.get("hashtags"), list):
+                tags = list(meta["hashtags"])
+        except (OSError, ValueError):
+            pass
+    return title, desc, _clean_hashtags(tags)
+
+
+def parse_schedule(val: str | float | int | None) -> float | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        ts = float(val)
+    else:
+        s = str(val).strip()
+        if not s:
+            return None
+        try:
+            ts = float(s)
+        except ValueError:
+            try:
+                iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+                dt = datetime.fromisoformat(iso)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ts = dt.timestamp()
+            except ValueError as e:
+                raise ValueError(f"Thời gian hẹn không hợp lệ: {s}") from e
+    if ts < 1_577_836_800 or ts > 4_102_444_800:  # 2020..2100
+        raise ValueError("Thời gian hẹn nằm ngoài khoảng hợp lệ (2020..2100)")
+    return ts
+
+
+def create_post(
+    job_id: int,
+    platform: str = "export",
+    title: str = "",
+    description: str = "",
+    hashtags: list[str] | str | None = None,
+    scheduled_at: str | float | int | None = None,
+) -> dict:
+    if platform not in PLATFORMS:
+        raise ValueError(f"Nền tảng phải thuộc {PLATFORMS}")
+    job, out_dir = _job_project(job_id)
+    d_title, d_desc, d_tags = _defaults_from_project(job, out_dir)
+    clean_title = (title.strip() or d_title)[:200]
+    clean_desc = (description.strip() if description and description.strip() else d_desc)[:2200]
+    clean_tags = _clean_hashtags(hashtags) if hashtags is not None else d_tags
+    sched_ts = parse_schedule(scheduled_at)
+    return store.create_post(job_id, platform, clean_title, clean_desc, clean_tags, sched_ts)
+
+
+def _require_post(post_id: int) -> dict:
+    p = store.get_post(post_id)
+    if p is None:
+        raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+    return p
+
+
+def _require_approved(p: dict) -> None:
+    if not p.get("copyright_ack") or p.get("approved_at") is None:
+        raise ValueError("Bài đăng chưa được duyệt hoặc chưa xác nhận bản quyền (approved_at + copyright_ack).")
+    if p.get("status") == "canceled":
+        raise ValueError("Bài đăng đã bị huỷ.")
+
+
+def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
+    p = _require_post(post_id)
+    if p["status"] == "canceled":
+        raise ValueError("Bài đăng đã bị huỷ.")
+    if not copyright_ack:
+        raise ValueError("Bắt buộc xác nhận bản quyền (copyright_ack=True) khi duyệt bài đăng.")
+    now = time.time()
+    next_status = "scheduled" if p.get("scheduled_at") is not None else "approved"
+    if p["status"] == "published":
+        next_status = "published"
+    out = store.update_post(post_id, copyright_ack=1, approved_at=p.get("approved_at") or now, status=next_status, error="")
+    assert out is not None
+    return out
+
+
+def schedule_post(post_id: int, scheduled_at: str | float | int | None) -> dict:
+    p = _require_post(post_id)
+    if p["status"] in ("published", "canceled"):
+        raise ValueError(f"Không thể hẹn lịch bài ở trạng thái '{p['status']}'")
+    ts = parse_schedule(scheduled_at)
+    next_status = p["status"]
+    if p.get("approved_at") is not None and p.get("copyright_ack"):
+        next_status = "scheduled" if ts is not None else "approved"
+    out = store.update_post(post_id, scheduled_at=ts, status=next_status)
+    assert out is not None
+    return out
+
+
+def update_post_fields(
+    post_id: int,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    hashtags: list[str] | str | None = None,
+    scheduled_at: str | float | int | None = ...,  # type: ignore[assignment]
+) -> dict:
+    p = _require_post(post_id)
+    patch: dict = {}
+    if title is not None:
+        patch["title"] = title.strip()[:200]
+    if description is not None:
+        patch["description"] = description.strip()[:2200]
+    if hashtags is not None:
+        patch["hashtags"] = _clean_hashtags(hashtags)
+    if patch:
+        updated = store.update_post(post_id, **patch)
+        assert updated is not None
+        p = updated
+    if scheduled_at is not ...:
+        p = schedule_post(post_id, scheduled_at)
+    return p
+
+
+def build_export_pack(post_id: int) -> Path:
+    p = _require_post(post_id)
+    _require_approved(p)
+    _, out_dir = _job_project(p["job_id"])
+    dest = out_dir / f"publish_pack_{post_id}.zip"
+    tmp = out_dir / f".publish_pack_{post_id}.{os.getpid()}.part"
+
+    metadata = {
+        "post_id": p["id"],
+        "job_id": p["job_id"],
+        "platform": p["platform"],
+        "title": p["title"],
+        "description": p["description"],
+        "hashtags": p["hashtags"],
+        "scheduled_at": p["scheduled_at"],
+        "approved_at": p["approved_at"],
+        "copyright_ack": p["copyright_ack"],
+    }
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(out_dir / "video.mp4", "video.mp4")
+            if (out_dir / "cover.jpg").is_file():
+                zf.write(out_dir / "cover.jpg", "cover.jpg")
+            cap_text = (p["description"] or "")
+            if p["hashtags"]:
+                tags_line = " ".join(f"#{t.lstrip('#')}" for t in p["hashtags"])
+                cap_text = f"{p['title']}\n\n{cap_text}\n\n{tags_line}".strip()
+            elif (out_dir / "caption.txt").is_file() and not cap_text:
+                cap_text = (out_dir / "caption.txt").read_text(encoding="utf-8", errors="replace")
+            else:
+                cap_text = f"{p['title']}\n\n{cap_text}".strip()
+            zf.writestr("caption.txt", cap_text.encode("utf-8"))
+            for srt in sorted(out_dir.glob("subtitles*.srt")):
+                if srt.is_file():
+                    zf.write(srt, srt.name)
+            zf.writestr("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"))
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    store.update_post(post_id, export_path=str(dest))
+    return dest
+
+
+def publish_post(
+    post_id: int,
+    *,
+    connector: PublishConnector | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict:
+    p = _require_post(post_id)
+    _require_approved(p)
+    _, out_dir = _job_project(p["job_id"])
+    video_path = out_dir / "video.mp4"
+
+    if p["platform"] == "export":
+        pack = build_export_pack(post_id)
+        out = store.update_post(
+            post_id,
+            status="published",
+            published_at=time.time(),
+            export_path=str(pack),
+            error="",
+        )
+        assert out is not None
+        return out
+
+    store.update_post(post_id, status="publishing", error="")
+    creds = secrets.get_secret(p["platform"])
+    if connector is None:
+        if p["platform"] == "youtube":
+            connector = YouTubeShortsConnector(transport=transport)
+        elif p["platform"] == "tiktok":
+            connector = TikTokConnector(transport=transport)
+        else:
+            raise ValueError(f"Nền tảng không hỗ trợ kết nối trực tiếp: {p['platform']}")
+
+    post_obj = Post(
+        id=p["id"],
+        job_id=p["job_id"],
+        platform=p["platform"],
+        title=p["title"],
+        description=p["description"],
+        hashtags=list(p["hashtags"]),
+        scheduled_at=p["scheduled_at"],
+        status="publishing",
+        copyright_ack=bool(p["copyright_ack"]),
+        approved_at=p["approved_at"],
+    )
+    try:
+        res = connector.publish(post_obj, video_path, creds)
+    except Exception as e:  # noqa: BLE001
+        msg = secrets.redact(str(e), tuple(creds.values()))
+        store.update_post(post_id, status="failed", error=msg)
+        raise PublishError(msg) from e
+
+    out = store.update_post(
+        post_id,
+        status="published",
+        published_at=time.time(),
+        remote_id=res.remote_id,
+        remote_url=res.remote_url,
+        error="",
+    )
+    assert out is not None
+    return out
+
+
+def cancel_post(post_id: int) -> dict:
+    p = _require_post(post_id)
+    if p["status"] == "published":
+        raise ValueError("Bài đã đăng, không thể huỷ")
+    out = store.update_post(post_id, status="canceled")
+    assert out is not None
+    return out
+
+
+def delete_post(post_id: int) -> bool:
+    return store.delete_post(post_id)

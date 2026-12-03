@@ -672,5 +672,115 @@ def discover_reject(
     console.print(f"Đã từ chối {n} ứng viên.")
 
 
+publish_app = typer.Typer(help="Hàng đợi đăng, duyệt bản quyền và đóng gói ZIP (D6).")
+app.add_typer(publish_app, name="publish")
+
+
+@publish_app.command("create")
+def publish_create(
+    job_id: int = typer.Argument(..., help="ID job video đã xong"),
+    platform: str = typer.Option("export", "--platform", "-p", help="export | youtube | tiktok"),
+    title: str = typer.Option("", "--title"),
+    description: str = typer.Option("", "--description"),
+    hashtags: str = typer.Option("", "--hashtags", help="Cách nhau bằng dấu phẩy hoặc khoảng trắng"),
+    at: Optional[str] = typer.Option(None, "--at", help="ISO-8601 hoặc epoch giây"),
+) -> None:
+    """Tạo bài đăng mới (mặc định trạng thái draft, luôn chờ duyệt)."""
+    from .publish import service
+
+    try:
+        p = service.create_post(job_id, platform, title=title, description=description, hashtags=hashtags or None, scheduled_at=at)
+    except ValueError as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    console.print(f"Đã tạo bài #[bold]{p['id']}[/] ({p['platform']}, {p['status']}): {p['title']}")
+
+
+@publish_app.command("list")
+def publish_list(
+    status: str = typer.Option("", "--status"),
+    platform: str = typer.Option("", "--platform"),
+    limit: int = typer.Option(30, "--limit"),
+) -> None:
+    """Liệt kê hàng đợi đăng."""
+    from rich.table import Table
+
+    from .publish import store
+
+    rows = store.list_posts(status=status, platform=platform, limit=limit)
+    tb = Table("ID", "Job", "Nền tảng", "Trạng thái", "Bản quyền", "Tiêu đề")
+    for p in rows:
+        tb.add_row(str(p["id"]), str(p["job_id"]), p["platform"], p["status"], "✓" if p["copyright_ack"] else "-", p["title"][:50])
+    console.print(tb)
+
+
+@publish_app.command("approve")
+def publish_approve(
+    post_id: int = typer.Argument(..., help="ID bài đăng"),
+    copyright_ack: bool = typer.Option(False, "--copyright-ack", help="Xác nhận có quyền sử dụng/đăng nội dung"),
+) -> None:
+    """Duyệt bài đăng (bắt buộc --copyright-ack)."""
+    from .publish import service
+
+    try:
+        p = service.approve_post(post_id, copyright_ack=copyright_ack)
+    except ValueError as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    console.print(f"Đã duyệt bài #[bold]{p['id']}[/] -> {p['status']}")
+
+
+@publish_app.command("schedule")
+def publish_schedule(
+    post_id: int = typer.Argument(..., help="ID bài đăng"),
+    at: str = typer.Argument(..., help="Thời điểm hẹn (ISO-8601 hoặc epoch; '' để bỏ hẹn)"),
+) -> None:
+    """Hẹn giờ đăng cho bài đã tạo."""
+    from .publish import service
+
+    try:
+        p = service.schedule_post(post_id, at or None)
+    except ValueError as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    console.print(f"Bài #[bold]{p['id']}[/] -> status={p['status']}, scheduled_at={p['scheduled_at']}")
+
+
+@publish_app.command("export-pack")
+def publish_export_pack(post_id: int = typer.Argument(..., help="ID bài đăng đã duyệt")) -> None:
+    """Đóng gói file ZIP sẵn sàng đăng (yêu cầu đã duyệt và xác nhận bản quyền)."""
+    from .publish import service
+
+    try:
+        pack = service.build_export_pack(post_id)
+    except ValueError as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    console.print(f"Đã tạo gói ZIP: [bold]{pack}[/]")
+
+
+@publish_app.command("run")
+def publish_run(post_id: int = typer.Argument(..., help="ID bài đăng đã duyệt")) -> None:
+    """Thực thi đăng bài hoặc tạo export pack (bắt buộc đã duyệt & bản quyền)."""
+    from .publish import PublishError, service
+
+    try:
+        p = service.publish_post(post_id)
+    except (ValueError, PublishError) as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(1 if isinstance(e, PublishError) else 2)
+    console.print(f"Bài #[bold]{p['id']}[/] -> {p['status']} {p.get('remote_url') or p.get('export_path')}")
+
+
+@publish_app.command("stats")
+def publish_stats() -> None:
+    """Thống kê tổng hợp công việc và hàng đợi đăng."""
+    import json
+
+    from .publish import store
+
+    typer.echo(json.dumps(store.stats_summary(), ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     app()

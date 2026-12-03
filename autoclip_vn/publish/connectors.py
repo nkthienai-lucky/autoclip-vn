@@ -1,0 +1,176 @@
+"""Trình kết nối đăng video thật cho YouTube Shorts và TikTok (tiêm transport trong test)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+
+from .models import Post, PublishResult
+from .secrets import redact
+
+
+class PublishError(RuntimeError):
+    """Lỗi khi gọi API đăng video lên nền tảng ngoài (đã ẩn secret)."""
+
+
+class PublishConnector(Protocol):
+    platform: str
+
+    def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult: ...
+
+
+def _http_err(prefix: str, resp: httpx.Response, creds: dict[str, str]) -> PublishError:
+    body = redact(resp.text[:300], tuple(creds.values()))
+    return PublishError(f"{prefix} (HTTP {resp.status_code}): {body or 'lỗi phản hồi API'}")
+
+
+class YouTubeShortsConnector:
+    platform = "youtube"
+    TOKEN_URL = "https://oauth2.googleapis.com/token"
+    UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+
+    def __init__(self, timeout: float = 60.0, transport: httpx.BaseTransport | None = None) -> None:
+        self.timeout = timeout
+        self.transport = transport
+
+    def _access_token(self, client: httpx.Client, creds: dict[str, str]) -> str:
+        tok = creds.get("access_token", "").strip()
+        if tok:
+            return tok
+        cid = creds.get("client_id", "").strip()
+        csec = creds.get("client_secret", "").strip()
+        rtok = creds.get("refresh_token", "").strip()
+        if not (cid and csec and rtok):
+            raise PublishError("Thiếu thông tin YouTube OAuth trong data/secrets.json (access_token hoặc refresh_token + client_id + client_secret).")
+        try:
+            r = client.post(
+                self.TOKEN_URL,
+                data={"client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token"},
+            )
+        except httpx.HTTPError as e:
+            raise PublishError(redact(f"Không làm mới được YouTube token: {e}", tuple(creds.values()))) from e
+        if r.status_code >= 400:
+            raise _http_err("YouTube OAuth thất bại", r, creds)
+        new_tok = (r.json() or {}).get("access_token", "")
+        if not new_tok:
+            raise PublishError("YouTube OAuth không trả về access_token")
+        return str(new_tok)
+
+    def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult:
+        if not video_path.is_file():
+            raise PublishError(f"Không thấy file video: {video_path}")
+        raw_bytes = video_path.read_bytes()
+        title = (post.title or video_path.stem)[:100]
+        if "#shorts" not in title.lower() and len(title) <= 92:
+            title = f"{title} #Shorts"
+        tags = [t.lstrip("#") for t in post.hashtags if t.strip()][:30]
+        desc = post.description or ""
+        if post.hashtags:
+            tag_line = " ".join(f"#{t.lstrip('#')}" for t in post.hashtags if t.strip())
+            if tag_line and tag_line not in desc:
+                desc = f"{desc}\n\n{tag_line}".strip()
+        meta = {
+            "snippet": {
+                "title": title,
+                "description": desc[:5000],
+                "tags": tags,
+                "categoryId": "10",  # Music
+            },
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+        }
+        try:
+            with httpx.Client(transport=self.transport, timeout=self.timeout) as client:
+                tok = self._access_token(client, creds)
+                init = client.post(
+                    self.UPLOAD_URL,
+                    headers={
+                        "Authorization": f"Bearer {tok}",
+                        "X-Upload-Content-Length": str(len(raw_bytes)),
+                        "X-Upload-Content-Type": "video/mp4",
+                    },
+                    json=meta,
+                )
+                if init.status_code >= 400:
+                    raise _http_err("YouTube khởi tạo tải lên lỗi", init, creds)
+                upload_url = init.headers.get("location") or init.headers.get("Location")
+                if not upload_url:
+                    raise PublishError("YouTube không trả về Location upload URL")
+                up = client.put(
+                    upload_url,
+                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "video/mp4"},
+                    content=raw_bytes,
+                )
+                if up.status_code >= 400:
+                    raise _http_err("YouTube tải video thất bại", up, creds)
+                data = up.json() if up.content else {}
+                vid = str(data.get("id") or "").strip()
+                if not vid:
+                    raise PublishError("YouTube không trả về video id")
+                return PublishResult(remote_id=vid, remote_url=f"https://www.youtube.com/shorts/{vid}", raw=data)
+        except httpx.HTTPError as e:
+            raise PublishError(redact(f"Lỗi mạng YouTube upload: {e}", tuple(creds.values()))) from e
+
+
+class TikTokConnector:
+    platform = "tiktok"
+    INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+
+    def __init__(self, timeout: float = 60.0, transport: httpx.BaseTransport | None = None) -> None:
+        self.timeout = timeout
+        self.transport = transport
+
+    def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult:
+        tok = creds.get("access_token", "").strip()
+        if not tok:
+            raise PublishError("Thiếu TikTok access_token trong data/secrets.json.")
+        if not video_path.is_file():
+            raise PublishError(f"Không thấy file video: {video_path}")
+        raw_bytes = video_path.read_bytes()
+        size = len(raw_bytes)
+        tags = " ".join(f"#{t.lstrip('#')}" for t in post.hashtags if t.strip())
+        caption = " ".join(x for x in (post.title, post.description, tags) if x).strip()[:2200]
+        payload = {
+            "post_info": {
+                "title": caption,
+                "privacy_level": "SELF_ONLY",
+                "disable_duet": False,
+                "disable_comment": False,
+                "disable_stitch": False,
+            },
+            "source_info": {
+                "source": "FILE_UPLOAD",
+                "video_size": size,
+                "chunk_size": size,
+                "total_chunk_count": 1,
+            },
+        }
+        try:
+            with httpx.Client(transport=self.transport, timeout=self.timeout) as client:
+                init = client.post(
+                    self.INIT_URL,
+                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json; charset=UTF-8"},
+                    json=payload,
+                )
+                if init.status_code >= 400:
+                    raise _http_err("TikTok khởi tạo đăng lỗi", init, creds)
+                body = init.json() if init.content else {}
+                data = body.get("data") or {}
+                pub_id = str(data.get("publish_id") or "").strip()
+                upload_url = str(data.get("upload_url") or "").strip()
+                if not pub_id or not upload_url:
+                    raise PublishError("TikTok không trả về publish_id hoặc upload_url")
+                up = client.put(
+                    upload_url,
+                    headers={
+                        "Content-Type": "video/mp4",
+                        "Content-Range": f"bytes 0-{size - 1}/{size}",
+                    },
+                    content=raw_bytes,
+                )
+                if up.status_code >= 400:
+                    raise _http_err("TikTok tải video lên thất bại", up, creds)
+                return PublishResult(remote_id=pub_id, remote_url="", raw=body)
+        except httpx.HTTPError as e:
+            raise PublishError(redact(f"Lỗi mạng TikTok upload: {e}", tuple(creds.values()))) from e

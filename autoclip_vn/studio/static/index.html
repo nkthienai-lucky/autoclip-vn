@@ -94,6 +94,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     <button data-tab="discover">Tìm nguồn</button>
     <button data-tab="queue">Hàng đợi<span class="badge hide" id="qbadge">0</span></button>
     <button data-tab="library">Thư viện</button>
+    <button data-tab="publish">Đăng & Lịch</button>
     <button data-tab="settings">Cài đặt</button>
   </nav>
 </header>
@@ -157,6 +158,41 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
   <h2>Thư viện</h2>
   <div class="grid g3 lib" id="lib"></div>
   <div class="hint" id="libempty"></div>
+</section>
+
+<section id="tab-publish" class="hide">
+  <h2>Đăng & Lịch</h2>
+  <div class="card res" id="pub_stats"><b>Thống kê</b><span class="hint">đang tải…</span></div>
+  <div class="grid g2">
+    <div class="card">
+      <h3 style="margin-top:0">Tạo bài đăng mới (chờ duyệt)</h3>
+      <div class="row">
+        <div><label>Video từ Thư viện</label><select id="pub_job"></select></div>
+        <div><label>Nền tảng</label><select id="pub_plat"><option value="export">Gói ZIP (tải tay)</option><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div>
+      </div>
+      <label>Tiêu đề</label><input id="pub_title" placeholder="Để trống = lấy từ dự án">
+      <label>Mô tả / Caption</label><textarea id="pub_desc" style="min-height:60px" placeholder="Để trống = lấy từ caption.txt"></textarea>
+      <div class="row">
+        <div><label>Hashtags</label><input id="pub_tags" placeholder="nhacviet, remix"></div>
+        <div><label>Hẹn giờ (ISO, vd 2026-12-25T19:00)</label><input id="pub_at" placeholder="Để trống = không hẹn"></div>
+      </div>
+      <div style="margin-top:10px"><button class="btn" id="pub_add">Thêm bài đăng (draft)</button></div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Kết nối kênh (lưu secrets.json mode 600)</h3>
+      <div class="hint" id="conn_st">Đang kiểm tra…</div>
+      <label>Nền tảng</label><select id="conn_plat"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select>
+      <div class="row"><div><label>Tên kênh / tài khoản</label><input id="conn_name" placeholder="@mychannel"></div><div><label>Access Token</label><input id="conn_tok" type="password" autocomplete="off"></div></div>
+      <div class="row"><div><label>Client ID</label><input id="conn_cid" autocomplete="off"></div><div><label>Client Secret</label><input id="conn_csec" type="password" autocomplete="off"></div></div>
+      <label>Refresh Token</label><input id="conn_rtok" type="password" autocomplete="off">
+      <div style="margin-top:10px;display:flex;gap:8px"><button class="btn sm" id="conn_save">Lưu secret</button><button class="btn danger sm" id="conn_clr">Xoá kết nối</button></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <label><input type="checkbox" id="pub_cp_ack"> <b>Tôi xác nhận có quyền sử dụng & đăng tải nội dung khi bấm Duyệt.</b></label>
+    <table><thead><tr><th>#</th><th>Video</th><th>Nền tảng</th><th>Trạng thái</th><th>Hẹn lịch</th><th>Kết quả</th><th></th></tr></thead><tbody id="pub_body"></tbody></table>
+    <div class="hint" id="pub_empty">Chưa có bài đăng nào.</div>
+  </div>
 </section>
 
 <section id="tab-settings" class="hide">
@@ -644,7 +680,7 @@ async function login(){
 }
 function toast(m,ms=3500){const t=$('#toast');t.textContent=m;t.classList.remove('hide');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.add('hide'),ms)}
 function show(t){tab=t;$$('main>section').forEach(s=>s.classList.toggle('hide',s.id!=='tab-'+t));$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue'){loadJobs();loadRes()}if(t==='discover')loadDiscover()}
+  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue'){loadJobs();loadRes()}if(t==='discover')loadDiscover();if(t==='publish')loadPublish()}
 $('#nav').onclick=e=>{if(e.target.dataset.tab)show(e.target.dataset.tab)};
 
 // ----- Tạo mới -----
@@ -1486,6 +1522,63 @@ $('#disc_approve').onclick=()=>{
       $('#modal').classList.remove('on');toast(`Đã xếp ${r.job_ids.length} job vào hàng đợi`);loadDiscover(curDisc.id);loadJobs();
     }catch(e){toast(e.message)}
   };
+};
+
+// ----- Đăng & Lịch (D6) -----
+async function loadPublish(){
+  try{
+    const [posts,stats,conns,projects]=await Promise.all([
+      api('/api/posts?limit=60'),api('/api/stats/summary'),api('/api/publish/connectors'),api('/api/library')
+    ]);
+    $('#pub_job').innerHTML=projects.length?projects.map(p=>`<option value="${p.id}">#${p.id} · ${esc(p.title)}</option>`).join(''):'<option value="">Chưa có video xong</option>';
+    $('#pub_stats').innerHTML=`<b>Thống kê</b><span>Video xong: ${esc(stats.done_jobs)}/${esc(stats.total_jobs)}</span><span>Bài đăng: ${esc(stats.total_posts)} (đã đăng ${esc(stats.published)} · hẹn ${esc(stats.scheduled)} · chờ duyệt ${esc(stats.pending_approval)})</span><span>Tỉ lệ duyệt: ${Math.round((stats.approval_rate||0)*100)}%</span>`;
+    const cs=Object.entries(conns).map(([k,v])=>`${k}: ${v.configured?'đã cấu hình'+(v.account_name?' ('+v.account_name+')':''):'chưa cấu hình'}`).join(' · ');
+    $('#conn_st').textContent=cs;
+    $('#pub_empty').textContent=posts.length?'':'Chưa có bài đăng nào.';
+    $('#pub_body').innerHTML=posts.map(p=>{
+      const canAct=p.copyright_ack&&p.approved_at!=null;
+      const sched=p.scheduled_at?new Date(p.scheduled_at*1000).toLocaleString():'-';
+      const out=p.remote_url?`<a href="${esc(p.remote_url)}" target="_blank" rel="noopener" style="color:var(--acc2)">${esc(p.remote_id||'Mở')}</a>`:(p.export_path?`<a class="pill" style="text-decoration:none" href="/api/posts/${p.id}/export-pack" download>ZIP</a>`:(p.error?`<span style="color:var(--err)">${esc(p.error).slice(0,90)}</span>`:'-'));
+      return `<tr><td>${p.id}</td><td><b>${esc(p.title)}</b><div class="hint">Job #${p.job_id}</div></td>
+        <td>${esc(p.platform)}</td><td><span class="tag ${esc(p.status==='published'?'done':p.status==='draft'?'queued':p.status)}">${esc(p.status)}</span></td>
+        <td class="hint">${esc(sched)}</td><td>${out}</td>
+        <td style="white-space:nowrap">${!canAct?`<button class="btn sm" data-pact="approve" data-id="${p.id}">Duyệt</button> `:''}${canAct?`<button class="btn sec sm" data-pact="zip" data-id="${p.id}">ZIP</button> <button class="btn sm" data-pact="pub" data-id="${p.id}">Đăng</button> `:''}<button class="btn danger sm" data-pact="del" data-id="${p.id}">Xoá</button></td></tr>`;
+    }).join('');
+  }catch(e){toast('Lỗi tải tab Đăng & Lịch: '+e.message)}
+}
+$('#pub_add').onclick=async()=>{
+  const jid=+$('#pub_job').value;if(!jid)return toast('Chưa có video xong để tạo bài');
+  try{
+    await api('/api/posts',{method:'POST',body:{job_id:jid,platform:$('#pub_plat').value,title:$('#pub_title').value,description:$('#pub_desc').value,hashtags:$('#pub_tags').value||null,scheduled_at:$('#pub_at').value.trim()||null}});
+    toast('Đã tạo bài đăng nháp');$('#pub_title').value='';$('#pub_desc').value='';$('#pub_tags').value='';$('#pub_at').value='';loadPublish();
+  }catch(e){toast(e.message)}
+};
+$('#pub_body').onclick=async e=>{
+  const b=e.target.closest('button[data-pact]');if(!b)return;const id=+b.dataset.id,act=b.dataset.pact;
+  try{
+    if(act==='approve'){
+      if(!$('#pub_cp_ack').checked)return toast('Vui lòng tick xác nhận bản quyền ở trên trước khi duyệt');
+      await api(`/api/posts/${id}/approve`,{method:'POST',body:{copyright_ack:true}});toast('Đã duyệt bài');
+    }else if(act==='zip'){
+      const r=await api(`/api/posts/${id}/export-pack`,{method:'POST'});toast('Đã tạo gói ZIP: '+r.file);
+    }else if(act==='pub'){
+      const r=await api(`/api/posts/${id}/publish`,{method:'POST'});toast('Hoàn tất: '+r.status);
+    }else if(act==='del'){
+      await api(`/api/posts/${id}`,{method:'DELETE'});
+    }
+    loadPublish();
+  }catch(err){toast(err.message);loadPublish()}
+};
+$('#conn_save').onclick=async()=>{
+  const plat=$('#conn_plat').value;
+  try{
+    await api(`/api/publish/connectors/${plat}`,{method:'PUT',body:{account_name:$('#conn_name').value,access_token:$('#conn_tok').value,client_id:$('#conn_cid').value,client_secret:$('#conn_csec').value,refresh_token:$('#conn_rtok').value}});
+    $('#conn_tok').value='';$('#conn_csec').value='';$('#conn_rtok').value='';toast('Đã lưu secret (mode 600)');loadPublish();
+  }catch(e){toast(e.message)}
+};
+$('#conn_clr').onclick=async()=>{
+  const plat=$('#conn_plat').value;if(!confirm(`Xoá thông tin kết nối ${plat}?`))return;
+  await api(`/api/publish/connectors/${plat}`,{method:'DELETE'});toast('Đã xoá');loadPublish();
 };
 
 api('/api/settings').then(s=>{settings=s}).catch(()=>{}).then(loadConcepts).then(()=>{CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});syncDiscoverConcepts();const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name});

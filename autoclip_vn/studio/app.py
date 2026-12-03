@@ -40,6 +40,21 @@ from .worker import Worker, auto_max_jobs, max_jobs
 from ..discover import service as discover_service, store as discover_store
 from ..discover.rank import Filters, MAX_DUR, MIN_DUR, PER_QUERY
 from ..discover.search import Searcher, YtDlpSearcher
+from ..publish import (
+    PublishError,
+    approve_post,
+    build_export_pack,
+    clear_secret,
+    connector_status,
+    create_post,
+    delete_post,
+    get_post,
+    list_posts,
+    publish_post,
+    save_secret,
+    stats_summary,
+)
+from ..publish.service import update_post_fields
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
@@ -1038,4 +1053,156 @@ def api_discover_reject(did: int, body: DiscoverRejectIn):
     if discover_store.get_discovery(did) is None:
         raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
     return {"rejected": discover_service.reject(did, body.candidate_ids)}
+
+
+# ---------- Hàng đợi đăng & gói xuất (D6) ----------
+class PostCreateIn(BaseModel):
+    job_id: int
+    platform: str = "export"
+    title: str = ""
+    description: str = ""
+    hashtags: list[str] | str | None = None
+    scheduled_at: str | float | int | None = None
+
+
+class PostPatchIn(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    hashtags: list[str] | str | None = None
+    scheduled_at: str | float | int | None = None
+
+
+class PostApproveIn(BaseModel):
+    copyright_ack: bool = False
+
+
+class ConnectorSecretIn(BaseModel):
+    client_id: str | None = None
+    client_secret: str | None = None
+    refresh_token: str | None = None
+    access_token: str | None = None
+    open_id: str | None = None
+    account_name: str | None = None
+
+
+@app.get("/api/posts")
+def api_posts_list(status: str = "", platform: str = "", limit: int = 100):
+    try:
+        return list_posts(status=status, platform=platform, limit=limit)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/posts")
+def api_posts_create(body: PostCreateIn):
+    try:
+        return create_post(
+            body.job_id,
+            body.platform,
+            title=body.title,
+            description=body.description,
+            hashtags=body.hashtags,
+            scheduled_at=body.scheduled_at,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/posts/{pid}")
+def api_posts_get(pid: int):
+    p = get_post(pid)
+    if p is None:
+        raise HTTPException(404, "Không tìm thấy bài đăng")
+    return p
+
+
+@app.patch("/api/posts/{pid}")
+def api_posts_patch(pid: int, body: PostPatchIn):
+    fields = body.model_dump(exclude_unset=True)
+    try:
+        return update_post_fields(pid, **fields)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+
+
+@app.delete("/api/posts/{pid}")
+def api_posts_delete(pid: int):
+    if not delete_post(pid):
+        raise HTTPException(404, "Không tìm thấy bài đăng")
+    return {"ok": True}
+
+
+@app.post("/api/posts/{pid}/approve")
+def api_posts_approve(pid: int, body: PostApproveIn):
+    try:
+        return approve_post(pid, copyright_ack=body.copyright_ack)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+
+
+@app.post("/api/posts/{pid}/export-pack")
+def api_posts_export_pack(pid: int):
+    try:
+        pack = build_export_pack(pid)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+    return {"post_id": pid, "file": pack.name, "download_url": f"/api/posts/{pid}/export-pack"}
+
+
+@app.get("/api/posts/{pid}/export-pack")
+def api_posts_export_pack_download(pid: int):
+    p = get_post(pid)
+    if p is None:
+        raise HTTPException(404, "Không tìm thấy bài đăng")
+    exp = Path(p["export_path"]) if p.get("export_path") else None
+    j = db.get(p["job_id"])
+    proj = Path(j["out_dir"]).resolve() if j and j.get("out_dir") else None
+    if not exp or not proj:
+        raise HTTPException(404, "Chưa đóng gói export pack cho bài đăng này")
+    real = exp.resolve()
+    if proj not in real.parents or not real.is_file():
+        raise HTTPException(404, "File export pack không tồn tại")
+    return FileResponse(real, media_type="application/zip", filename=real.name, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/posts/{pid}/publish")
+def api_posts_publish(pid: int):
+    try:
+        return publish_post(pid)
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+    except PublishError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.get("/api/publish/connectors")
+def api_publish_connectors():
+    return connector_status()
+
+
+@app.put("/api/publish/connectors/{platform}")
+def api_publish_connector_save(platform: str, body: ConnectorSecretIn):
+    try:
+        return save_secret(platform, body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.delete("/api/publish/connectors/{platform}")
+def api_publish_connector_delete(platform: str):
+    try:
+        existed = clear_secret(platform)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {"cleared": existed}
+
+
+@app.get("/api/stats/summary")
+def api_stats_summary():
+    return stats_summary()
+
 

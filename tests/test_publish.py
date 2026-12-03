@@ -1,0 +1,200 @@
+"""Kiểm thử D6 Basic: secrets (0600), duyệt bản quyền, export pack ZIP, YouTube/TikTok connectors, API/CLI/guard."""
+
+from __future__ import annotations
+
+import json
+import os
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from autoclip_vn import cli, settings
+from autoclip_vn.publish import (
+    PublishError,
+    TikTokConnector,
+    YouTubeShortsConnector,
+    approve_post,
+    build_export_pack,
+    connector_status,
+    create_post,
+    publish_post,
+    save_secret,
+    schedule_post,
+)
+from autoclip_vn.publish import secrets as pub_secrets, store as pub_store
+from autoclip_vn.studio import app as studio_app, db
+
+
+@pytest.fixture()
+def pub_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DATA", tmp_path / "data")
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+    monkeypatch.setattr(studio_app.worker, "start", lambda: None)
+    monkeypatch.setattr(studio_app.worker, "stop", lambda: None)
+
+    out_dir = tmp_path / "out" / "proj_demo"
+    out_dir.mkdir(parents=True)
+    (out_dir / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42DEMO_VIDEO")
+    (out_dir / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0DEMO_COVER")
+    (out_dir / "caption.txt").write_text("Giai điệu dịu êm\n\n#nhacviet #ballad", encoding="utf-8")
+    (out_dir / "subtitles_en.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nGentle melody\n", encoding="utf-8")
+
+    jid = db.create("chorus", "https://www.youtube.com/watch?v=demo1", {}, out_dir=str(out_dir), title="Bài Demo")
+    db.update(jid, status="done", result={"qa": {"ok": True}})
+    return tmp_path, jid, out_dir
+
+
+def test_secrets_mode_600_masking_and_redaction(pub_env):
+    tmp_path, _, _ = pub_env
+    st = save_secret("youtube", {
+        "client_id": "cid-123",
+        "client_secret": "csec-verysecret999",
+        "refresh_token": "rtok-secret888",
+        "account_name": "@DemoMusic",
+    })
+    p = pub_secrets.secrets_path()
+    assert p.is_file() and (os.stat(p).st_mode & 0o777) == 0o600
+    assert st["youtube"]["configured"] is True
+    assert st["youtube"]["has_refresh_token"] is True
+    assert st["youtube"]["account_name"] == "@DemoMusic"
+    assert "csec-verysecret999" not in json.dumps(st)
+    assert "rtok-secret888" not in json.dumps(st)
+    assert not settings.SETTINGS_FILE.exists() or "verysecret999" not in settings.SETTINGS_FILE.read_text()
+
+    red = pub_secrets.redact("HTTP 401 Bearer abcdef123456 with csec-verysecret999")
+    assert "verysecret999" not in red and "abcdef123456" not in red
+
+
+def test_approval_gate_export_pack_and_schedule(pub_env):
+    _, jid, _ = pub_env
+    post = create_post(jid, platform="export")
+    assert post["status"] == "draft"
+    assert post["title"] == "Bài Demo"
+    assert post["hashtags"] == ["nhacviet", "ballad"]
+
+    # Chưa duyệt / chưa xác nhận bản quyền -> từ chối cả export pack lẫn publish
+    with pytest.raises(ValueError, match="copyright_ack|chưa được duyệt"):
+        build_export_pack(post["id"])
+    with pytest.raises(ValueError, match="copyright_ack|chưa được duyệt"):
+        publish_post(post["id"])
+    with pytest.raises(ValueError, match="copyright_ack"):
+        approve_post(post["id"], copyright_ack=False)
+
+    # Hẹn lịch trước khi duyệt vẫn giữ status=draft; sau khi duyệt chuyển scheduled
+    s_post = schedule_post(post["id"], "2026-12-25T12:00:00Z")
+    assert s_post["status"] == "draft" and s_post["scheduled_at"] is not None
+
+    app = approve_post(post["id"], copyright_ack=True)
+    assert app["status"] == "scheduled" and app["copyright_ack"] is True and app["approved_at"] is not None
+
+    pack = build_export_pack(post["id"])
+    assert pack.is_file() and pack.suffix == ".zip"
+    with zipfile.ZipFile(pack) as zf:
+        names = set(zf.namelist())
+        assert {"video.mp4", "cover.jpg", "caption.txt", "subtitles_en.srt", "metadata.json"} <= names
+        meta = json.loads(zf.read("metadata.json").decode("utf-8"))
+        assert meta["post_id"] == post["id"] and meta["copyright_ack"] is True
+
+    pub = publish_post(post["id"])
+    assert pub["status"] == "published" and pub["export_path"] == str(pack)
+
+
+def test_youtube_and_tiktok_connectors_with_mock_transport(pub_env):
+    _, jid, _ = pub_env
+    save_secret("youtube", {
+        "client_id": "yt-cid",
+        "client_secret": "yt-secret-xyz",
+        "refresh_token": "yt-rtok-xyz",
+    })
+    save_secret("tiktok", {"access_token": "tk-tok-secret-999"})
+
+    def yt_handler(req: httpx.Request) -> httpx.Response:
+        if "oauth2.googleapis.com" in str(req.url):
+            return httpx.Response(200, json={"access_token": "ya29-fresh-token"})
+        if req.method == "POST":
+            return httpx.Response(200, headers={"Location": "https://upload.youtube.local/session/1"})
+        if req.method == "PUT":
+            return httpx.Response(200, json={"id": "ytShort777"})
+        return httpx.Response(404)
+
+    p_yt = create_post(jid, platform="youtube", title="Điệp khúc cực cháy")
+    approve_post(p_yt["id"], copyright_ack=True)
+    done_yt = publish_post(p_yt["id"], connector=YouTubeShortsConnector(transport=httpx.MockTransport(yt_handler)))
+    assert done_yt["status"] == "published"
+    assert done_yt["remote_id"] == "ytShort777"
+    assert done_yt["remote_url"] == "https://www.youtube.com/shorts/ytShort777"
+
+    # TikTok lỗi 401 phản hồi lại chính token bí mật -> phải bị ẩn hoàn toàn trong error DB
+    def tk_fail(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="invalid Bearer tk-tok-secret-999")
+
+    p_tk = create_post(jid, platform="tiktok")
+    approve_post(p_tk["id"], copyright_ack=True)
+    with pytest.raises(PublishError) as exc:
+        publish_post(p_tk["id"], connector=TikTokConnector(transport=httpx.MockTransport(tk_fail)))
+    assert "tk-tok-secret-999" not in str(exc.value)
+    failed = pub_store.get_post(p_tk["id"])
+    assert failed is not None and failed["status"] == "failed" and "tk-tok-secret-999" not in failed["error"]
+
+
+def test_publish_api_cli_and_serve_auth_guard(pub_env, monkeypatch):
+    _, jid, _ = pub_env
+    c = TestClient(studio_app.app)
+
+    r_create = c.post("/api/posts", json={"job_id": jid, "platform": "export", "title": "API Clip"})
+    assert r_create.status_code == 200
+    pid = r_create.json()["id"]
+
+    # Chưa duyệt -> export-pack & publish đều bị 422
+    assert c.post(f"/api/posts/{pid}/export-pack").status_code == 422
+    assert c.post(f"/api/posts/{pid}/publish").status_code == 422
+
+    assert c.post(f"/api/posts/{pid}/approve", json={"copyright_ack": False}).status_code == 422
+    assert c.post(f"/api/posts/{pid}/approve", json={"copyright_ack": True}).status_code == 200
+
+    r_zip = c.post(f"/api/posts/{pid}/export-pack")
+    assert r_zip.status_code == 200 and r_zip.json()["file"] == f"publish_pack_{pid}.zip"
+    r_dl = c.get(f"/api/posts/{pid}/export-pack")
+    assert r_dl.status_code == 200 and r_dl.content[:2] == b"PK"
+
+    r_pub = c.post(f"/api/posts/{pid}/publish")
+    assert r_pub.status_code == 200 and r_pub.json()["status"] == "published"
+
+    r_conn = c.put("/api/publish/connectors/tiktok", json={"access_token": "tok-live-abc", "account_name": "@tk"})
+    assert r_conn.status_code == 200 and r_conn.json()["tiktok"]["configured"] is True
+    assert "tok-live-abc" not in r_conn.text
+
+    r_st = c.get("/api/stats/summary")
+    assert r_st.status_code == 200 and r_st.json()["published"] == 1 and r_st.json()["done_jobs"] == 1
+
+    # Bảo vệ access_token cho các route /api/posts* & /api/stats/summary & /api/publish/*
+    settings.save({"access_token": "d6-secret-tok"})
+    assert c.get("/api/posts").status_code == 401
+    assert c.get("/api/stats/summary").status_code == 401
+    assert c.get("/api/publish/connectors").status_code == 401
+    assert c.get("/api/posts", headers={"Authorization": "Bearer d6-secret-tok"}).status_code == 200
+
+    # CLI publish & serve auth guard
+    import uvicorn
+
+    calls: list[str] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: calls.append(kw.get("host", "")))
+    runner = CliRunner()
+    settings.save({"_clear": ["access_token"]})
+    try:
+        res_refuse = runner.invoke(cli.app, ["serve", "--host", "0.0.0.0"])
+        assert res_refuse.exit_code == 2 and not calls
+        res_local = runner.invoke(cli.app, ["serve", "--host", "127.0.0.1"])
+        assert res_local.exit_code == 0 and calls == ["127.0.0.1"]
+    finally:
+        os.environ.pop("AUTOCLIP_BIND", None)
+
+    res_cli = runner.invoke(cli.app, ["publish", "stats"])
+    assert res_cli.exit_code == 0 and '"published": 1' in res_cli.output
+    res_list = runner.invoke(cli.app, ["publish", "list"])
+    assert res_list.exit_code == 0 and "API Clip" in res_list.output
