@@ -52,17 +52,7 @@ def make(
     console.print("Thời gian: " + ", ".join(f"{k}={v}s" for k, v in t.items()) + f"  | tổng {sum(t.values()):.1f}s")
 
 
-@app.command("run")
-def run_cmd(
-    kind: str = typer.Argument(..., help="Loại concept (xem `autoclip-vn run --help` hoặc /api/concepts)"),
-    source: str = typer.Argument(..., help="Link / 'ytsearch1:...' / file media"),
-    opt: list[str] = typer.Option([], "--opt", "-o", help="Tuỳ chọn dạng khoá=giá_trị, lặp được (vd -o duration=30)"),
-    source_b: Optional[str] = typer.Option(None, "--source-b", help="Nguồn thứ hai (concept cần hai nguồn)"),
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
-    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
-) -> None:
-    """Chạy một concept bất kỳ trong sổ đăng ký, tuỳ chọn kiểm tra theo đặc tả của nó."""
-    from . import engine
+def _parse_kv_opts(kind: str, opt: list[str]) -> dict:
     from .concepts import registry
 
     try:
@@ -87,6 +77,24 @@ def run_cmd(
                 raise typer.BadParameter(f"{k}: phải là số") from e
         else:
             raw[k] = v
+    return raw
+
+
+@app.command("run")
+def run_cmd(
+    kind: str = typer.Argument(..., help="Loại concept (xem `autoclip-vn run --help` hoặc /api/concepts)"),
+    source: str = typer.Argument(..., help="Link / 'ytsearch1:...' / file media"),
+    opt: list[str] = typer.Option([], "--opt", "-o", help="Tuỳ chọn dạng khoá=giá_trị, lặp được (vd -o duration=30)"),
+    source_b: Optional[str] = typer.Option(None, "--source-b", help="Nguồn thứ hai (concept cần hai nguồn)"),
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+) -> None:
+    """Chạy một concept bất kỳ trong sổ đăng ký, tuỳ chọn kiểm tra theo đặc tả của nó."""
+    from . import engine
+    from .concepts import registry
+
+    c = registry.get(kind)
+    raw = _parse_kv_opts(kind, opt)
     if source_b:
         raw["source_b"] = source_b
     from .studio.validate import check_source, clean_options
@@ -529,6 +537,139 @@ def bench_d3(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     console.print(f"Đã ghi {out}")
+
+
+discover_app = typer.Typer(help="Tìm nguồn video YouTube (chỉ metadata, luôn chờ duyệt).")
+app.add_typer(discover_app, name="discover")
+
+
+def _discover_searcher():
+    from .discover.search import YtDlpSearcher
+
+    return YtDlpSearcher()
+
+
+def _parse_id_csv(raw: str) -> list[int]:
+    try:
+        ids = [int(x.strip()) for x in raw.split(",") if x.strip()]
+    except ValueError as e:
+        raise typer.BadParameter("Danh sách ID phải là số nguyên cách nhau bằng dấu phẩy") from e
+    if not ids:
+        raise typer.BadParameter("Cần ít nhất một ID ứng viên")
+    return ids
+
+
+@discover_app.command("search")
+def discover_search(
+    topic: Optional[str] = typer.Argument(None, help="Chủ đề / tên nghệ sĩ / thể loại"),
+    url: Optional[str] = typer.Option(None, "--url", help="Link playlist / kênh / video YouTube để mở rộng"),
+    min_dur: float = typer.Option(60.0, "--min-dur", help="Thời lượng tối thiểu (giây)"),
+    max_dur: float = typer.Option(900.0, "--max-dur", help="Thời lượng tối đa (giây)"),
+    need_subs: bool = typer.Option(False, "--need-subs", help="Chỉ giữ video có phụ đề"),
+    lang: str = typer.Option("", "--lang", help="Lọc ngôn ngữ (vd vi, en)"),
+    min_views: int = typer.Option(0, "--min-views", help="Lượt xem tối thiểu"),
+    per_query: int = typer.Option(15, "--per-query", help="Số kết quả tối đa mỗi từ khoá"),
+    limit: int = typer.Option(50, "--limit", help="Số mục tối đa khi mở rộng --url"),
+    json_out: bool = typer.Option(False, "--json", help="In JSON ra stdout"),
+) -> None:
+    """Tìm nguồn theo chủ đề hoặc link playlist/kênh; lưu ứng viên chờ duyệt (không tự chạy job)."""
+    import json
+
+    from .discover import rank, service
+
+    if bool(topic and topic.strip()) == bool(url and url.strip()):
+        typer.echo("Lỗi: cần đúng một trong chủ đề hoặc --url", err=True)
+        raise typer.Exit(2)
+    flt = rank.Filters(min_dur=min_dur, max_dur=max_dur, need_subs=need_subs, min_views=min_views, lang=lang)
+    res = service.discover(topic=topic, url=url, searcher=_discover_searcher(), filters=flt, per_query=per_query, max_items=limit)
+    if json_out:
+        typer.echo(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    from rich.table import Table
+
+    console.print(f"Discovery #[bold]{res['id']}[/] ({res['status']}), từ khoá ({res['keyword_source']}): {', '.join(res['keywords'])}")
+    for w in res.get("warnings", []):
+        console.print(f"[yellow]•[/] {w}")
+    tb = Table("ID", "Điểm", "Thời lượng", "Lượt xem", "Phụ đề", "Trạng thái", "Tiêu đề")
+    for c in res.get("candidates", []):
+        dur = f"{int(c['duration'])}s" if c.get("duration") else "?"
+        views = f"{int(c['views']):,}" if c.get("views") is not None else "?"
+        st = "đã dùng" if c.get("already_used") else c.get("status", "")
+        tb.add_row(str(c["id"]), str(c["score"]), dur, views, "✓" if c.get("has_subs") else "-", st, str(c["title"])[:60])
+    console.print(tb)
+
+
+@discover_app.command("list")
+def discover_list(limit: int = typer.Option(20, "--limit")) -> None:
+    """Liệt kê các lần tìm nguồn gần đây."""
+    from rich.table import Table
+
+    from .discover import store
+
+    rows = store.list_discoveries(limit)
+    tb = Table("ID", "Chủ đề / URL", "Trạng thái", "Ứng viên")
+    for r in rows:
+        label = r["topic"] or r["source_url"]
+        cnt = ", ".join(f"{k}:{v}" for k, v in (r.get("counts") or {}).items()) or "0"
+        tb.add_row(str(r["id"]), label[:60], r["status"], cnt)
+    console.print(tb)
+
+
+@discover_app.command("show")
+def discover_show(did: int = typer.Argument(..., help="ID lần tìm nguồn")) -> None:
+    """Xem chi tiết ứng viên của một lần tìm nguồn."""
+    import json
+
+    from .discover import store
+
+    row = store.get_discovery(did)
+    if row is None:
+        typer.echo(f"Lỗi: không tìm thấy discovery #{did}", err=True)
+        raise typer.Exit(2)
+    typer.echo(json.dumps(row, ensure_ascii=False, indent=2))
+
+
+@discover_app.command("approve")
+def discover_approve(
+    did: int = typer.Argument(..., help="ID lần tìm nguồn"),
+    kind: str = typer.Option("chorus", "--kind", help="Loại concept dựng video"),
+    ids: str = typer.Option(..., "--ids", help="Danh sách ID ứng viên (vd 1,2,3)"),
+    opt: list[str] = typer.Option([], "--opt", "-o", help="Tuỳ chọn concept dạng khoá=giá_trị"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Xác nhận bạn có quyền sử dụng nguồn để duyệt hàng loạt"),
+) -> None:
+    """Duyệt ứng viên đã chọn để xếp vào hàng đợi tạo video."""
+    import sys
+
+    from .discover import service
+
+    cand_ids = _parse_id_csv(ids)
+    opts = _parse_kv_opts(kind, opt)
+    if not yes:
+        if not sys.stdin.isatty():
+            typer.echo("Lỗi: môi trường không tương tác cần thêm --yes để xác nhận bản quyền trước khi duyệt.", err=True)
+            raise typer.Exit(2)
+        typer.confirm("Xác nhận bạn có quyền sử dụng nội dung các nguồn đã chọn?", abort=True)
+    try:
+        res = service.approve(did, cand_ids, kind, opts)
+    except ValueError as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    console.print(f"Đã tạo {len(res['job_ids'])} job: {res['job_ids']} (batch={res['batch'] or '-'})")
+    for s in res.get("skipped", []):
+        console.print(f"[yellow]Bỏ qua[/] #{s['id']}: {s['reason']}")
+
+
+@discover_app.command("reject")
+def discover_reject(
+    did: int = typer.Argument(..., help="ID lần tìm nguồn"),
+    ids: str = typer.Option(..., "--ids", help="Danh sách ID ứng viên (vd 4,5)"),
+) -> None:
+    """Từ chối các ứng viên đã chọn."""
+    from .discover import service
+
+    cand_ids = _parse_id_csv(ids)
+    n = service.reject(did, cand_ids)
+    console.print(f"Đã từ chối {n} ứng viên.")
 
 
 if __name__ == "__main__":

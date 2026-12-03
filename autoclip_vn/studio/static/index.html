@@ -91,6 +91,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
   <div class="logo">AUTOCLIP <b>STUDIO</b></div>
   <nav id="nav">
     <button data-tab="create" class="on">Tạo mới</button>
+    <button data-tab="discover">Tìm nguồn</button>
     <button data-tab="queue">Hàng đợi<span class="badge hide" id="qbadge">0</span></button>
     <button data-tab="library">Thư viện</button>
     <button data-tab="settings">Cài đặt</button>
@@ -108,6 +109,40 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     </div>
     <div class="row" id="optform" style="flex-wrap:wrap"></div>
     <div style="margin-top:16px"><button class="btn" id="go">Thêm vào hàng đợi</button> <span class="hint" id="gohint"></span></div>
+  </div>
+</section>
+
+<section id="tab-discover" class="hide">
+  <h2>Tìm nguồn YouTube</h2>
+  <div class="card">
+    <div class="row">
+      <div style="flex:2"><label>Chủ đề / nghệ sĩ / thể loại</label><input id="disc_topic" placeholder="nhạc acoustic việt, chill night..."></div>
+      <div style="flex:2"><label>Hoặc URL YouTube (playlist / kênh / video)</label><input id="disc_url" placeholder="https://www.youtube.com/playlist?list=..."></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div><label>Dài tối thiểu (s)</label><input id="disc_mindur" type="number" value="60" min="0"></div>
+      <div><label>Dài tối đa (s)</label><input id="disc_maxdur" type="number" value="900" min="10"></div>
+      <div><label>Lượt xem tối thiểu</label><input id="disc_minviews" type="number" value="0" min="0"></div>
+      <div><label>Ngôn ngữ</label><input id="disc_lang" placeholder="vi / en"></div>
+      <div><label>Cần phụ đề</label><div><input id="disc_subs" type="checkbox"></div></div>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn" id="disc_go">Tìm ứng viên</button>
+      <select id="disc_hist" style="width:auto;min-width:220px"><option value="">-- Lần tìm trước --</option></select>
+      <button class="btn danger sm" id="disc_del">Xoá lần tìm</button>
+      <span class="hint" id="disc_hint"></span>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px" id="disc_box">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <label style="margin:0">Concept duyệt:</label>
+      <select id="disc_kind" style="width:auto"><option value="chorus">chorus</option><option value="single">single</option><option value="notcao">notcao</option><option value="toppeaks">toppeaks</option><option value="lyricvideo">lyricvideo</option></select>
+      <button class="btn sm" id="disc_approve">Duyệt mục đã chọn</button>
+      <button class="btn sec sm" id="disc_reject">Từ chối mục đã chọn</button>
+      <span class="hint" id="disc_meta"></span>
+    </div>
+    <table><thead><tr><th><input type="checkbox" id="disc_all"></th><th>Tiêu đề</th><th>Kênh / Giấy phép</th><th>Thời lượng</th><th>Lượt xem</th><th>Điểm</th><th>Trạng thái</th></tr></thead><tbody id="disc_body"></tbody></table>
+    <div class="hint" id="disc_empty">Chưa có dữ liệu tìm nguồn.</div>
   </div>
 </section>
 
@@ -609,7 +644,7 @@ async function login(){
 }
 function toast(m,ms=3500){const t=$('#toast');t.textContent=m;t.classList.remove('hide');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.add('hide'),ms)}
 function show(t){tab=t;$$('main>section').forEach(s=>s.classList.toggle('hide',s.id!=='tab-'+t));$$('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue'){loadJobs();loadRes()}}
+  if(t==='library')loadLib();if(t==='settings')loadSettings();if(t==='queue'){loadJobs();loadRes()}if(t==='discover')loadDiscover()}
 $('#nav').onclick=e=>{if(e.target.dataset.tab)show(e.target.dataset.tab)};
 
 // ----- Tạo mới -----
@@ -1379,7 +1414,81 @@ $('#checkmusic').onclick=async()=>{$('#musicres').textContent='Đang quét…';
 $('#testtts').onclick=async()=>{$('#ttsres').textContent='Đang thử…';
   try{await $('#savesettings').onclick();const r=await api('/api/tts/test',{method:'POST'});$('#ttsres').textContent=r.ok?`OK (${r.provider}, ${r.seconds}s)`:`Lỗi: ${r.error}`}catch(e){$('#ttsres').textContent='Lỗi: '+e.message}};
 
-api('/api/settings').then(s=>{settings=s}).catch(()=>{}).then(loadConcepts).then(()=>{CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name});
+// ----- Tìm nguồn (D5) -----
+let curDisc=null;
+function syncDiscoverConcepts(){
+  const sel=$('#disc_kind');if(!sel||!CONCEPTS.length)return;
+  const cur=sel.value;
+  const singles=CONCEPTS.filter(c=>!c.needs_second_source&&!c.no_video);
+  if(singles.length){sel.innerHTML=singles.map(c=>`<option value="${esc(c.kind)}">${esc(c.title)} (${esc(c.kind)})</option>`).join('');
+    if(singles.some(c=>c.kind===cur))sel.value=cur}
+}
+async function loadDiscover(pickId){
+  syncDiscoverConcepts();
+  try{
+    const list=await api('/api/discover?limit=30');
+    $('#disc_hist').innerHTML='<option value="">-- Lần tìm trước --</option>'+list.map(d=>`<option value="${d.id}">#${d.id} · ${esc(d.topic||d.source_url)} (${esc(d.status)})</option>`).join('');
+    const target=pickId||(curDisc&&curDisc.id)||(list[0]&&list[0].id);
+    if(target){$('#disc_hist').value=String(target);curDisc=await api(`/api/discover/${target}`)}else{curDisc=null}
+  }catch(e){$('#disc_hint').textContent='Lỗi: '+e.message}
+  renderDiscover();
+}
+function renderDiscover(){
+  const tb=$('#disc_body'),em=$('#disc_empty'),meta=$('#disc_meta');
+  if(!curDisc){tb.innerHTML='';meta.textContent='';em.textContent='Chưa có dữ liệu tìm nguồn.';return}
+  meta.textContent=`Từ khoá (${curDisc.keyword_source}): ${(curDisc.keywords||[]).join(', ')}${curDisc.warnings?.length?' · '+curDisc.warnings.join('; '):''}`;
+  const cs=curDisc.candidates||[];
+  em.textContent=cs.length?'':'Không có ứng viên nào.';
+  tb.innerHTML=cs.map(c=>{
+    const tip=Object.entries(c.score_parts||{}).map(([k,v])=>`${k}: ${v}`).join(' · ');
+    const st=c.already_used?'<span class="tag failed">đã dùng</span>':`<span class="tag ${esc(c.status)}">${esc(c.status)}</span>`;
+    const dur=c.duration?Math.round(c.duration)+'s':'?';
+    const views=c.views!=null?Number(c.views).toLocaleString():'?';
+    const dis=(c.status!=='pending'||c.already_used)?'disabled':'';
+    return `<tr><td><input type="checkbox" class="dc-chk" value="${c.id}" ${dis}></td>
+      <td><a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:var(--acc2)">${esc(c.title)}</a>${c.has_subs?' <span class="pill">CC</span>':''}</td>
+      <td>${esc(c.channel||c.uploader||'')}<div class="hint">${esc(c.license||'')}</div></td>
+      <td>${esc(dur)}</td><td>${esc(views)}</td>
+      <td title="${esc(tip)}"><b>${esc(c.score)}</b></td><td>${st}</td></tr>`;
+  }).join('');
+}
+$('#disc_hist').onchange=async e=>{if(!e.target.value)return;curDisc=await api(`/api/discover/${e.target.value}`);renderDiscover()};
+$('#disc_all').onchange=e=>{$$('.dc-chk:not(:disabled)').forEach(x=>x.checked=e.target.checked)};
+$('#disc_go').onclick=async()=>{
+  const topic=$('#disc_topic').value.trim(),url=$('#disc_url').value.trim();
+  if(!!topic===!!url)return toast('Nhập đúng một trong Chủ đề hoặc URL YouTube');
+  $('#disc_hint').textContent='Đang tìm metadata…';
+  try{
+    const res=await api('/api/discover',{method:'POST',body:{topic:topic||null,url:url||null,filters:{
+      min_dur:+$('#disc_mindur').value||60,max_dur:+$('#disc_maxdur').value||900,
+      min_views:+$('#disc_minviews').value||0,lang:$('#disc_lang').value.trim(),need_subs:$('#disc_subs').checked
+    }}});
+    curDisc=res;$('#disc_hint').textContent=`Tìm xong #${res.id}: ${(res.candidates||[]).length} ứng viên.`;
+    await loadDiscover(res.id);
+  }catch(e){$('#disc_hint').textContent='Lỗi: '+e.message}
+};
+$('#disc_del').onclick=async()=>{if(!curDisc||!confirm(`Xoá lần tìm #${curDisc.id}?`))return;await api(`/api/discover/${curDisc.id}`,{method:'DELETE'});curDisc=null;loadDiscover()};
+$('#disc_reject').onclick=async()=>{
+  if(!curDisc)return;const ids=$$('.dc-chk:checked').map(x=>+x.value);if(!ids.length)return toast('Chưa chọn ứng viên');
+  const r=await api(`/api/discover/${curDisc.id}/reject`,{method:'POST',body:{candidate_ids:ids}});
+  toast(`Đã từ chối ${r.rejected} ứng viên`);loadDiscover(curDisc.id);
+};
+$('#disc_approve').onclick=()=>{
+  if(!curDisc)return;const ids=$$('.dc-chk:checked').map(x=>+x.value);if(!ids.length)return toast('Chưa chọn ứng viên');
+  const kind=$('#disc_kind').value;
+  $('#editor').innerHTML=`<h3>Xác nhận bản quyền & tạo job</h3><p>Bạn sắp tạo <b>${ids.length}</b> job (<code>${esc(kind)}</code>) từ các video đã chọn.</p><label><input type="checkbox" id="disc_cp_ack"> Tôi xác nhận có quyền sử dụng / giấy phép hợp lệ đối với các nguồn này.</label><div style="margin-top:14px;display:flex;gap:8px"><button class="btn" id="disc_cp_ok">Xác nhận & xếp hàng đợi</button><button class="btn sec" id="disc_cp_no">Huỷ</button></div>`;
+  $('#modal').classList.remove('ed');$('#modal').classList.add('on');
+  $('#disc_cp_no').onclick=()=>$('#modal').classList.remove('on');
+  $('#disc_cp_ok').onclick=async()=>{
+    if(!$('#disc_cp_ack').checked)return toast('Vui lòng tick xác nhận bản quyền');
+    try{
+      const r=await api(`/api/discover/${curDisc.id}/approve`,{method:'POST',body:{candidate_ids:ids,kind,copyright_confirmed:true}});
+      $('#modal').classList.remove('on');toast(`Đã xếp ${r.job_ids.length} job vào hàng đợi`);loadDiscover(curDisc.id);loadJobs();
+    }catch(e){toast(e.message)}
+  };
+};
+
+api('/api/settings').then(s=>{settings=s}).catch(()=>{}).then(loadConcepts).then(()=>{CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});syncDiscoverConcepts();const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name});
 // ----- Tài nguyên -----
 const pct=(a,b)=>b>0?Math.min(100,Math.round(100*a/b)):0;
 async function loadRes(){

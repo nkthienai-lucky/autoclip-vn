@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -36,6 +37,9 @@ from ..concepts import registry
 from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_notcao_edits,
                        clean_notcao_state, clean_options, clean_ratios, clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
+from ..discover import service as discover_service, store as discover_store
+from ..discover.rank import Filters, MAX_DUR, MIN_DUR, PER_QUERY
+from ..discover.search import Searcher, YtDlpSearcher
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
@@ -885,3 +889,153 @@ async def upload(file: UploadFile = File(...)):
         dest.unlink(missing_ok=True)
         raise
     return {"path": str(dest)}
+
+
+# ---------- Tìm nguồn (D5) ----------
+_ALLOWED_YT_HOSTS = frozenset({
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+})
+
+
+def _searcher() -> Searcher:
+    return YtDlpSearcher()
+
+
+def _check_discover_url(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        raise HTTPException(422, "URL không được trống")
+    if any(c.isspace() or ord(c) < 32 for c in s):
+        raise HTTPException(422, "URL chứa ký tự không hợp lệ")
+    p = urlparse(s)
+    if p.scheme.lower() != "https" or not p.hostname:
+        raise HTTPException(422, "Chỉ hỗ trợ liên kết https:// trên YouTube")
+    host = p.hostname.lower()
+    if host in ("localhost", "localhost.localdomain"):
+        raise HTTPException(422, "Không cho phép địa chỉ nội bộ")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise HTTPException(422, "Không cho phép địa chỉ IP nội bộ")
+    except ValueError:
+        pass
+    if host not in _ALLOWED_YT_HOSTS:
+        raise HTTPException(422, "Chỉ hỗ trợ liên kết YouTube (youtube.com, youtu.be)")
+    return s
+
+
+def _clean_discover_filters(raw: dict | None) -> Filters:
+    d = dict(raw or {})
+    try:
+        min_dur = float(d.get("min_dur", MIN_DUR))
+        max_dur = float(d.get("max_dur", MAX_DUR))
+        min_views = int(d.get("min_views", 0))
+        min_like = float(d.get("min_like_ratio", 0.0))
+    except (TypeError, ValueError) as e:
+        raise HTTPException(422, f"Bộ lọc không hợp lệ: {e}") from e
+    if not (0 <= min_dur <= max_dur <= 14400):
+        raise HTTPException(422, "Thời lượng lọc phải trong khoảng 0..14400s và min_dur <= max_dur")
+    if min_views < 0 or not (0.0 <= min_like <= 1.0):
+        raise HTTPException(422, "min_views >= 0 và min_like_ratio trong 0..1")
+    lang = str(d.get("lang") or "").strip()[:16]
+    if lang and not re.fullmatch(r"[A-Za-z0-9_-]{2,16}", lang):
+        raise HTTPException(422, "Mã ngôn ngữ không hợp lệ")
+    return Filters(
+        min_dur=min_dur,
+        max_dur=max_dur,
+        need_subs=bool(d.get("need_subs", False)),
+        min_views=min_views,
+        min_like_ratio=min_like,
+        lang=lang,
+    )
+
+
+class DiscoverIn(BaseModel):
+    topic: str | None = None
+    url: str | None = None
+    filters: dict | None = None
+    per_query: int = PER_QUERY
+    max_items: int = 50
+
+
+class DiscoverApproveIn(BaseModel):
+    candidate_ids: list[int]
+    kind: str = "chorus"
+    options: dict = {}
+    copyright_confirmed: bool | None = None
+
+
+class DiscoverRejectIn(BaseModel):
+    candidate_ids: list[int]
+
+
+@app.post("/api/discover")
+def api_discover(body: DiscoverIn):
+    has_topic = bool(body.topic and body.topic.strip())
+    has_url = bool(body.url and body.url.strip())
+    if has_topic == has_url:
+        raise HTTPException(422, "Cần đúng một trong topic hoặc url")
+    url = _check_discover_url(body.url) if has_url else None
+    topic = body.topic.strip()[:200] if has_topic and body.topic else None
+    flt = _clean_discover_filters(body.filters)
+    if not (1 <= body.per_query <= 30) or not (1 <= body.max_items <= 200):
+        raise HTTPException(422, "per_query trong 1..30 và max_items trong 1..200")
+    try:
+        return discover_service.discover(
+            topic=topic,
+            url=url,
+            searcher=_searcher(),
+            filters=flt,
+            per_query=body.per_query,
+            max_items=body.max_items,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/discover")
+def api_discover_list(limit: int = 30):
+    return discover_store.list_discoveries(max(1, min(100, int(limit))))
+
+
+@app.get("/api/discover/{did}")
+def api_discover_get(did: int):
+    row = discover_store.get_discovery(did)
+    if row is None:
+        raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
+    return row
+
+
+@app.delete("/api/discover/{did}")
+def api_discover_delete(did: int):
+    if not discover_store.delete_discovery(did):
+        raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
+    return {"ok": True}
+
+
+@app.post("/api/discover/{did}/approve")
+def api_discover_approve(did: int, body: DiscoverApproveIn):
+    if body.copyright_confirmed is False:
+        raise HTTPException(422, "Cần xác nhận bản quyền trước khi duyệt")
+    if discover_store.get_discovery(did) is None:
+        raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
+    try:
+        return discover_service.approve(did, body.candidate_ids, body.kind, body.options)
+    except KeyError as e:
+        raise HTTPException(422, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/discover/{did}/reject")
+def api_discover_reject(did: int, body: DiscoverRejectIn):
+    if not body.candidate_ids:
+        raise HTTPException(422, "Chưa chọn ứng viên để từ chối")
+    if discover_store.get_discovery(did) is None:
+        raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
+    return {"rejected": discover_service.reject(did, body.candidate_ids)}
+
