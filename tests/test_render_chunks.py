@@ -275,7 +275,14 @@ def test_short_chunk_output_is_not_cached(fake, monkeypatch):
         return res
 
     monkeypatch.setattr(media, "run", short)
-    with pytest.raises(media.FFmpegError):
+    with pytest.raises(RC.ChunkVerifyError):
+        fake.render(_plan())
+    assert not list((fake.gdir.parent / "store").rglob("manifest.json"))
+
+
+def test_unverifiable_chunk_fails_closed(fake, monkeypatch):
+    monkeypatch.setattr(RC, "_packets", lambda p: None)  # ffprobe lỗi: không xác minh được số khung
+    with pytest.raises(RC.ChunkVerifyError):
         fake.render(_plan())
     assert not list((fake.gdir.parent / "store").rglob("manifest.json"))
 
@@ -297,9 +304,52 @@ def test_nvenc_failure_reencodes_all_chunks_with_x264(fake, monkeypatch):
     monkeypatch.setattr(RC, "x264_args", lambda: list(X264))
     rep = fake.render(_plan())
     assert rep.encoder == RC.encoder_id(X264)
-    committed = list((fake.gdir.parent / "store").rglob("vchunk/*/manifest.json"))
-    assert len(committed) == 4  # chỉ còn các khối x264: không trộn encoder
-    assert all("libx264" in json.loads(m.read_text())["inputs"]["encoder"] for m in committed)
+    manifests = {m.parent.name: json.loads(m.read_text())
+                 for m in (fake.gdir.parent / "store").rglob("vchunk/*/manifest.json")}
+    used = [manifests[c["key"]] for c in rep.chunks]
+    assert len(used) == 4 and all("libx264" in m["inputs"]["encoder"] for m in used)  # không trộn encoder
+    # Khối NVENC đã commit trước khi lỗi vẫn còn nguyên (không xoá ngoài khoá Store); khoá khác nên không lẫn.
+    assert sum("h264_nvenc" in m["inputs"]["encoder"] for m in manifests.values()) == 2
+
+
+def test_nvenc_non_encoder_error_does_not_fall_back(fake, monkeypatch):
+    monkeypatch.setattr(RC, "video_encoder_args", lambda: ["-c:v", "h264_nvenc"])
+    monkeypatch.setattr(RC, "_packets", lambda p: None)
+    calls = []
+    monkeypatch.setattr(RC, "x264_args", lambda: calls.append(1) or list(X264))
+    with pytest.raises(RC.ChunkVerifyError):
+        fake.render(_plan())
+    assert calls == []
+
+
+def test_chunk_key_covers_environment(monkeypatch, tmp_path):
+    from autoclip_vn import config
+
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    (fonts / "A.ttf").write_bytes(b"x")
+    monkeypatch.setattr(config, "FONTS_DIR", fonts)
+    code = [tmp_path / n for n in ("render.py", "subtitles.py", "render_chunks.py", "aspects.py")]
+    for f in code:
+        f.write_text("# v1")
+    monkeypatch.setattr(RC, "CODE_FILES", tuple(code))
+    monkeypatch.setattr(RC, "_ffmpeg_version", lambda: "ffmpeg version 8.0.1")
+    base = _keys(_plan())[0]
+    (fonts / "A.ttf").write_bytes(b"xy")  # font đổi kích thước
+    k_font = _keys(_plan())[0]
+    assert k_font != base
+    (fonts / "B.ttf").write_bytes(b"z")  # thêm font
+    k_font2 = _keys(_plan())[0]
+    assert k_font2 != k_font
+    monkeypatch.setattr(RC, "_ffmpeg_version", lambda: "ffmpeg version 8.1")
+    k_ff = _keys(_plan())[0]
+    assert k_ff != k_font2
+    prev = k_ff
+    for f in code:
+        f.write_text(f.read_text() + "\n# sửa")
+        k = _keys(_plan())[0]
+        assert k != prev, f.name
+        prev = k
 
 
 def test_store_for_missing_source_is_clear_error(tmp_path):

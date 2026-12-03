@@ -10,11 +10,13 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -31,6 +33,10 @@ RENDER_VERSION: int = 1
 CHUNK_MAX_S: float = 10.0
 
 GFX_FILES = ("frame.png", "hook_card.png", "mask.png")
+
+
+class ChunkVerifyError(RuntimeError):
+    """Khối encode xong nhưng không kiểm được đúng số khung: không cache, không đổi encoder."""
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,51 @@ def encoder_id(venc: list[str]) -> str:
     return " ".join(out)
 
 
+# ---------- môi trường dựng (font, ffmpeg, mã nguồn render) ----------
+CODE_FILES = tuple(Path(__file__).with_name(n) for n in ("render.py", "subtitles.py", "render_chunks.py",
+                                                          "aspects.py"))
+
+
+def _fonts_sig() -> str:
+    """Tên + kích thước + mtime của mọi file font: thay/cập nhật font thì khối cũ không còn khớp."""
+    from . import config
+
+    root = Path(config.FONTS_DIR)
+    items = []
+    if root.is_dir():
+        for f in sorted(root.rglob("*")):
+            if f.is_file():
+                st = f.stat()
+                items.append(f"{f.relative_to(root)}:{st.st_size}:{st.st_mtime_ns}")
+    return _sha("\n".join(items))
+
+
+@functools.lru_cache(maxsize=1)
+def _ffmpeg_version() -> str:
+    """Dòng đầu `ffmpeg -version` (một lần mỗi tiến trình); lỗi -> chuỗi rỗng ổn định, không sập."""
+    try:
+        out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10).stdout
+        return out.splitlines()[0].strip() if out else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _code_sig() -> str:
+    h = hashlib.sha1()
+    for f in CODE_FILES:
+        h.update(f.name.encode() + b"\0")
+        try:
+            h.update(Path(f).read_bytes())
+        except OSError:
+            h.update(b"<missing>")
+    return h.hexdigest()[:16]
+
+
+def env_fingerprint() -> str:
+    """Môi trường ảnh hưởng điểm ảnh nhưng không nằm trong plan: font, phiên bản ffmpeg, mã dựng."""
+    return _sha("|".join((_fonts_sig(), _ffmpeg_version(), _code_sig())))
+
+
 def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text: str, gfx_hash: dict[str, str],
                  source_fp: str, encoder: str) -> dict:
     """Mọi đầu vào ảnh hưởng điểm ảnh của khối, theo thời gian tương đối (không có index/t0/caption/hashtag)."""
@@ -167,13 +218,9 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
     k0 = frame_at(chunk.t0, fps)
     k1 = k0 + chunk.frames
     layout = aspects.resolve_layout(aspect, plan.layout)
-    rel = clips_in_span(plan, chunk.t0, chunk.t1)
-    cuts = span_cuts(plan, k0, k1)
-    clips = [{"rel": {"src_in": _f(r.src_in), "src_out": _f(r.src_out), "start": _f(r.start),
-                      "crop": _crop_doc(r.crop)},
-              # cách dựng thật: giải mã từ src_in gốc, bỏ `skip` khung (crop theo thời gian trong clip gốc)
-              "src_in": _f(c.src_in), "skip": skip, "frames": n, "crop": _crop_doc(c.crop)}
-             for r, (c, skip, n) in zip(rel, cuts)]
+    # Đúng cách dựng thật (span_cuts): giải mã từ src_in gốc, bỏ `skip` khung, crop theo thời gian trong clip gốc.
+    clips = [{"src_in": _f(c.src_in), "skip": skip, "frames": n, "crop": _crop_doc(c.crop)}
+             for c, skip, n in span_cuts(plan, k0, k1)]
     gfx = {}
     if gfx_hash.get("frame.png"):
         gfx["frame"] = gfx_hash["frame.png"]
@@ -197,6 +244,7 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
         "encoder": encoder,
         "source_fp": source_fp,
         "render_version": RENDER_VERSION,
+        "env": env_fingerprint(),
     }
 
 
@@ -312,7 +360,7 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
         enc = encoder_id(venc)
         return [chunk_inputs(plan, c, a, s, gfx_hash, source_fp, enc) for c, s in zip(chunks, asses)]
 
-    def encode_all(venc: list[str], built: list[str]) -> list[tuple[Path, dict]]:
+    def encode_all(venc: list[str]) -> list[tuple[Path, dict]]:
         res = []
         for c, s, inputs in zip(chunks, asses, specs(venc)):
             key = chunk_key(inputs)
@@ -325,9 +373,9 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
                 media.run(build_command(plan, src_w, src_h, ass_p, tmp, gfx, aspect=a, span=(c.t0, c.t1),
                                         with_audio=False, venc=venc))
                 got = _packets(tmp)
-                if got is not None and got != c.frames:  # không bao giờ cache khối thiếu/thừa khung
-                    raise media.FFmpegError(f"Khối {c.index}: {got} khung, cần {c.frames}")
-                built.append(key)
+                if got != c.frames:  # không kiểm được hoặc thiếu/thừa khung: không bao giờ cache
+                    raise ChunkVerifyError(f"Khối {c.index}: {got if got is not None else 'không đếm được'} "
+                                           f"khung, cần {c.frames}")
 
             t = time.perf_counter()
             p = store.get_or_build(source_fp, "vchunk", RENDER_VERSION, inputs, build, filename="chunk.ts")
@@ -342,21 +390,19 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
 
     def video_stage() -> list[tuple[Path, dict]]:
         nonlocal venc
-        built: list[str] = []
         try:
-            return encode_all(venc, built)
-        except Exception:
-            if venc[1] == "libx264":
+            return encode_all(venc)
+        except media.FFmpegError:
+            if "libx264" in venc:
                 raise
-            # NVENC lỗi giữa chừng: bỏ các khối NVENC vừa dựng, encode lại TẤT CẢ bằng x264 (không trộn encoder).
-            for key in built:
-                shutil.rmtree(store.root / source_fp / "vchunk" / key, ignore_errors=True)
+            # Encoder phần cứng lỗi giữa chừng: encode lại TẤT CẢ khối bằng x264 (không trộn encoder trong một
+            # video). Khối NVENC đã commit để nguyên trong Store (khoá có encoder nên không lẫn; gc dọn sau).
             venc = x264_args()
-            return encode_all(venc, [])
+            return encode_all(venc)
 
     if all_cached(venc):
         tr.cached("3_khoi_video")
-        parts = encode_all(venc, [])
+        parts = encode_all(venc)
     else:
         with tr.stage("3_khoi_video"):
             parts = video_stage()
