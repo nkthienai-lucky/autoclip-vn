@@ -88,7 +88,7 @@ def client(env, monkeypatch):
 
 
 def events_of(d: Path) -> list[dict]:
-    return [e.model_dump() for e in NE.load(d).events]
+    return [e.model_dump(include={"start", "end", "midi"}) for e in NE.load(d).events]
 
 
 def with_note(d: Path, i: int, **change) -> list[dict]:
@@ -255,6 +255,120 @@ def test_to_panel_data_follows_edited_note(project):
     p = NE.to_panel_data(new)
     i = int(np.searchsorted(p.times, 23.0))
     assert base.midi[i] == 69 and p.midi[i] == 81 and p.y_hi >= 83
+
+
+def _curve(a) -> np.ndarray:
+    return NE.to_panel_data(a).midi
+
+
+def _same(x: np.ndarray, y: np.ndarray) -> bool:
+    return np.array_equal(x, y, equal_nan=True)
+
+
+def test_redraw_without_note_edits_keeps_measured_curve(project):
+    _, d = project
+    a = NE.load(d)
+    # nốt đỉnh lệch số đo (concept giữ đỉnh từ lượt quét): không được "sửa" đường đo khi người dùng không đụng nốt
+    a.events[2] = a.events[2].model_copy(update={"midi": 71.5})
+    ts, midi = NE._series_arrays(a)
+    raw = midi[(ts >= 28.0 - 1e-9) & (ts < 60.0 - 1e-9)]
+    assert _same(_curve(a), raw)
+    for edits in ({"hook": "x"}, {"events": [e.model_dump(include={"start", "end", "midi"}) for e in a.events]},
+                  NE.notcao_to_doc(a) | {"caption": "y"}):
+        new, _ = NE.apply_notcao_edits(a, {k: v for k, v in edits.items() if k != "kind"})
+        assert _same(_curve(new), raw)
+
+
+def test_retime_only_and_added_notes_leave_curve(project):
+    _, d = project
+    a = NE.load(d)
+    ev = with_note(d, 1, start=44.0, end=49.0)  # kéo dài trùm khoảng lặng
+    ev.append({"start": 33.0, "end": 34.0, "midi": 66})  # thêm nốt trên khoảng lặng
+    new, _ = NE.apply_notcao_edits(a, {"events": ev})
+    assert _same(_curve(new), _curve(a)) and all(e.shift == 0 for e in new.events)
+
+
+def test_pitch_edit_shift_persists_and_undo_restores(project):
+    _, d = project
+    a = NE.load(d)
+    edited, _ = NE.apply_notcao_edits(a, {"events": with_note(d, 1, midi=76)})
+    c = _curve(edited)
+    at = lambda arr, t: arr[int(round((t - 28.0) / 0.02))]  # noqa: E731
+    assert at(c, 45.5) == 76 and at(c, 51.0) == 69
+    again, _ = NE.apply_notcao_edits(edited, {"hook": "x"})
+    assert _same(_curve(again), c)
+    doc = [{"start": e.start, "end": e.end, "midi": e.midi} for e in edited.events]
+    doc[1] = {**doc[1], "start": 44.0, "end": 52.0 - 2.5}  # đổi thời gian: mẫu xa cao độ cũ không bị kéo theo
+    longer, _ = NE.apply_notcao_edits(edited, {"events": doc})
+    assert at(_curve(longer), 45.5) == 76 and np.isnan(at(_curve(longer), 44.5))
+    back, _ = NE.apply_notcao_edits(edited, {"events": events_of(d)})
+    assert _same(_curve(back), _curve(a))
+    assert "shift" not in NE.notcao_to_doc(edited)["events"][1] and "shift" not in NE.public(edited)["events"][1]
+
+
+@pytest.mark.parametrize("field", ["brand", "song", "artist"])
+@pytest.mark.parametrize("bad", ["a\nb", "a\rb", "a\tb", "a\u2028b", "a\x1bb"])
+def test_notcao_single_line_fields_reject_control_chars(project, client, field, bad):
+    jid, _ = project
+    r = client.post(f"/api/projects/{jid}/render", json={field: bad})
+    assert r.status_code == 422 and "xuống dòng" in r.json()["detail"], r.text
+
+
+def test_artifact_strips_control_chars_from_names(env, monkeypatch):
+    real = notcao._copy
+    monkeypatch.setattr(notcao, "_copy", lambda *a: {**real(*a), "song": "Bài\nHát", "artist": "Ca\tSĩ"})
+    d = run_concept(env)
+    assert (NE.load(d).copy.song, NE.load(d).copy.artist) == ("Bài Hát", "Ca Sĩ")
+
+
+def test_full_document_window_change_shifts_or_clips_lines(project, client):
+    jid, d = project
+    a, _ = NE.apply_notcao_edits(NE.load(d), {"lines": [{"text": "một", "start": 1, "end": 3},
+                                                        {"text": "hai", "start": 10, "end": 12},
+                                                        {"text": "ba", "start": 28, "end": 31}]})
+    doc = NE.notcao_to_doc(a)
+    del doc["kind"]
+    new, warns = NE.apply_notcao_edits(a, {**doc, "window": {"start": 36, "end": 56}})  # lời chưa dời
+    assert [(l.text, l.start, l.end) for l in new.lines] == [("hai", 2.0, 4.0)]
+    assert any("câu lời" in w for w in warns)
+    edited = [{"text": "mới", "start": 1, "end": 3}, {"text": "tràn", "start": 18, "end": 25},
+              {"text": "ngoài", "start": 28, "end": 31}]
+    new, warns = NE.apply_notcao_edits(a, {**doc, "window": {"start": 36, "end": 56}, "lines": edited})
+    assert [(l.text, l.start, l.end) for l in new.lines] == [("mới", 1.0, 3.0), ("tràn", 18.0, 20.0)]
+    assert len([w for w in warns if "Lời #" in w or "lời #" in w]) >= 2
+    NE.save(d, a)
+    state = {**NE.notcao_to_doc(a), "window": {"start": 36, "end": 56}}
+    v = client.get(f"/api/projects/{jid}/draft").json()
+    r = client.put(f"/api/projects/{jid}/draft", json={"state": state, "expect_rev": v["rev"]})
+    assert r.status_code == 200, r.text
+    r = client.post(f"/api/projects/{jid}/draft/render", json={"expect_rev": r.json()["rev"]})
+    assert r.status_code == 200, r.text
+
+
+def test_notcao_y_range_without_notes_422(project, client):
+    jid, d = project
+    r = client.post(f"/api/projects/{jid}/render", json={"y_range": {"lo": 20, "hi": 40}})
+    assert r.status_code == 422 and "không chứa nốt nào" in r.json()["detail"], r.text
+    NE.apply_notcao_edits(NE.load(d), {"y_range": {"lo": 60, "hi": 80}})
+
+
+def test_notcao_proxy(project, client, monkeypatch):
+    from autoclip_vn import proxy
+
+    jid, d = project
+    monkeypatch.setattr(proxy, "build_proxy", lambda src, out, *a, **k: Path(out).write_bytes(b"proxy") or Path(out))
+    assert client.get(f"/api/projects/{jid}/proxy.mp4").status_code == 404
+    r = client.post(f"/api/projects/{jid}/proxy")
+    assert r.status_code == 200 and "id" in r.json(), r.text
+    assert contextvars.copy_context().run(runner.main, r.json()["id"]) == 0
+    assert client.post(f"/api/projects/{jid}/proxy").json() == {"ready": True}
+    assert client.get(f"/api/projects/{jid}/proxy.mp4").content == b"proxy"
+    Path(NE.load(d).source.path).unlink()
+    for r in (client.post(f"/api/projects/{jid}/proxy"), client.get(f"/api/projects/{jid}/proxy.mp4")):
+        assert r.status_code == 409 and "Nguồn đã bị dọn" in r.json()["detail"], r.text
+    (d / "notcao_edit.json").unlink()  # không còn plan lẫn artifact
+    r = client.post(f"/api/projects/{jid}/proxy")
+    assert r.status_code == 409 and "không có plan.json" in r.json()["detail"]
 
 
 # ---------- dựng lại ----------

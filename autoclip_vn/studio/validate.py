@@ -10,6 +10,7 @@ from .. import editing
 from .. import notcao_edit as nc
 from ..concepts import registry
 from ..ingest import ALLOWED_EXT
+from ..subtitles import _CONTROL
 
 
 
@@ -237,6 +238,9 @@ def _clean_notcao(raw, window_lo: float, window_hi: float) -> dict:
     if "lines" in raw and "cues" in raw:
         raise ValueError("lines và cues không dùng cùng lúc")
     out: dict = {k: _str(raw[k], n, k) for k, n in _NC_TEXT.items() if k in raw}
+    for k in ("song", "artist", "brand"):  # vẽ một dòng bằng Pillow: xuống dòng làm hỏng bước vẽ
+        if k in out and _CONTROL.search(out[k]):
+            raise ValueError(f"{k}: không được chứa xuống dòng hoặc ký tự điều khiển")
     if "window" in raw:
         out["window"] = _clean_window(raw["window"], window_lo, window_hi)
     if "events" in raw:

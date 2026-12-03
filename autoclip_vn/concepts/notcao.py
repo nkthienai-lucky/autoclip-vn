@@ -30,7 +30,7 @@ from ..pipeline import slug
 from ..pitch_panel import PH, PW, PanelData, render_panel
 from ..render import _q, _thread_args, crop_box, extract_cover, x_expr
 from ..res import Res
-from ..subtitles import sentence_groups, words_to_lines
+from ..subtitles import _CONTROL, sentence_groups, words_to_lines
 
 console = Console()
 VOCALS_VERSION = 1
@@ -469,6 +469,9 @@ def _edit_artifact(ctx: Ctx) -> notcao_edit.NotcaoEdit:
     def text(key: str, n: int) -> str:  # chữ từ LLM: kiểu/độ dài tuỳ ý
         return str(copy.get(key) or "").replace("\x00", "")[:n]
 
+    def one_line(s: str, n: int) -> str:  # tên bài/ca sĩ/kênh vẽ một dòng
+        return _CONTROL.sub(" ", s).strip()[:n]
+
     tags = copy.get("hashtags")
     tags = tags if isinstance(tags, list) else str(tags or "").split()
     lines, _ = editing._fit_cues(
@@ -482,11 +485,12 @@ def _edit_artifact(ctx: Ctx) -> notcao_edit.NotcaoEdit:
         window=window, origin=window, series=notcao_edit.Series(**series),
         events=notcao_edit.artifact_events(pw["events"], pw["pk"], win),
         copy=notcao_edit.Copy(
-            song=text("song", editing.MAX_TITLE_CHARS), artist=text("artist", editing.MAX_TITLE_CHARS),
+            song=one_line(text("song", editing.MAX_TITLE_CHARS), editing.MAX_TITLE_CHARS),
+            artist=one_line(text("artist", editing.MAX_TITLE_CHARS), editing.MAX_TITLE_CHARS),
             hook=text("hook", editing.MAX_HOOK_CHARS), callout=text("callout", notcao_edit.MAX_CALLOUT_CHARS),
             caption=text("caption", editing.MAX_CAPTION_CHARS),
             hashtags=[str(t)[:editing.MAX_HASHTAG_CHARS] for t in tags][:editing.MAX_HASHTAGS]),
-        brand=ctx.opts.brand[:editing.MAX_BRAND_CHARS], lines=lines)
+        brand=one_line(ctx.opts.brand, editing.MAX_BRAND_CHARS), lines=lines)
 
 
 def _write_edit_artifact(ctx: Ctx, out_dir: Path) -> None:

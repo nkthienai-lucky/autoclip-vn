@@ -11,10 +11,10 @@ import os
 import uuid
 from pathlib import Path
 
-from . import media
+from . import media, notcao_edit
 from .editing import EditError
 from .models import EditPlan
-from .store import Store
+from .store import Store, source_fingerprint
 
 PROXY_VERSION = 1
 HEIGHT = 360
@@ -77,13 +77,21 @@ def proxy_for(source: Path, store: Store, source_fp: str, *, max_minutes: float 
                               lambda tmp: build_proxy(source, tmp), filename=FILENAME)
 
 
+def notcao_source(data: notcao_edit.NotcaoEdit) -> tuple[Path, Store, str]:
+    """(nguồn, kho cạnh nguồn, vân tay) của dự án Đo nốt cao, từ notcao_edit.json."""
+    src = notcao_edit.check_source(data)
+    return src, Store(src.parent.parent / ".store"), source_fingerprint(src)
+
+
 def proxy_for_project(out_dir: Path) -> Path:
-    """Proxy cho dự án có plan.json (kho cạnh nguồn, như khi render)."""
+    """Proxy cho dự án có plan.json hoặc notcao_edit.json (kho cạnh nguồn, như khi render)."""
     from . import render_chunks
 
     p = Path(out_dir) / "plan.json"
-    if not p.is_file():
-        raise EditError(f"không có {p}: dự án này chưa hỗ trợ xem thử")
-    plan = EditPlan.model_validate_json(p.read_text(encoding="utf-8"))
-    store, fp = render_chunks.store_for(plan)
-    return proxy_for(Path(plan.source_path), store, fp)
+    if p.is_file():
+        plan = EditPlan.model_validate_json(p.read_text(encoding="utf-8"))
+        store, fp = render_chunks.store_for(plan)
+        return proxy_for(Path(plan.source_path), store, fp)
+    if notcao_edit.path_of(out_dir).is_file():
+        return proxy_for(*notcao_source(notcao_edit.load(out_dir)))
+    raise EditError(f"không có {p}: dự án này chưa hỗ trợ xem thử")

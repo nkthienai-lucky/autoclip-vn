@@ -667,6 +667,14 @@ def _project_source(d: Path):
     return plan, store, fp
 
 
+def _proxy_source(d: Path) -> tuple[Path, object, str]:
+    """(nguồn, Store, vân tay) để dựng/phục vụ proxy: dự án Đo nốt cao lấy từ artifact, còn lại từ plan.json."""
+    if _is_notcao(d):
+        return proxy.notcao_source(_load_notcao(d))
+    plan, store, fp = _project_source(d)
+    return Path(plan.source_path), store, fp
+
+
 @app.get("/api/aspects")
 def aspect_table():
     return aspects.to_public()
@@ -699,8 +707,7 @@ def export(job_id: int, body: dict):
 @app.post("/api/projects/{job_id}/proxy")
 def make_proxy(job_id: int):
     d = _project_dir(job_id)
-    plan, store, fp = _project_source(d)
-    source = Path(plan.source_path)
+    source, store, fp = _proxy_source(d)
     if proxy.find(source, store, fp) is not None:
         return {"ready": True}
     try:
@@ -729,10 +736,10 @@ def _range_ok(header: str, size: int) -> bool:
 
 @app.get("/api/projects/{job_id}/proxy.mp4")
 def proxy_file(job_id: int, request: Request):
-    """Đường dẫn suy ra từ plan.json của dự án; client không truyền được đường dẫn."""
-    plan, store, fp = _project_source(_project_dir(job_id))
+    """Đường dẫn suy ra từ plan.json/notcao_edit.json của dự án; client không truyền được đường dẫn."""
+    source, store, fp = _proxy_source(_project_dir(job_id))
     missing = HTTPException(404, "Chưa có proxy xem thử, hãy dựng trước")
-    found = proxy.find(Path(plan.source_path), store, fp)
+    found = proxy.find(source, store, fp)
     if found is None:
         raise missing
     real = found.resolve()

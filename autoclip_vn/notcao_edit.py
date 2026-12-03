@@ -46,7 +46,7 @@ MAX_CALLOUT_CHARS = 60
 
 _TOL = 1e-6
 _SERIES_SLACK = 0.1  # chuỗi cao độ ngắn hơn cửa sổ vài khung là chuyện làm tròn
-_SHIFT_ST = 0.5  # nốt sửa lệch đường đo hơn mức này thì dời đoạn đường tương ứng
+_NEAR_ST = 1.5  # dời đường đo: chỉ những mẫu gần cao độ cũ của nốt được sửa
 _NOTE_NAME = re.compile(r"(?<![A-Za-z0-9#])[A-G]#?[0-9](?![A-Za-z0-9])")
 
 
@@ -80,6 +80,10 @@ class Note(_M):
     start: float
     end: float
     midi: float
+    shift: float = 0.0  # số bán cung người dùng đã dời cao độ nốt này so với số đo: đường đo dời theo
+
+
+_NOTE_KEYS = {"start", "end", "midi"}  # phần của nốt mà client thấy/gửi
 
 
 class Copy(_M):
@@ -212,7 +216,8 @@ def artifact_events(events: list[NoteEvent], pk: NoteEvent, window: Window) -> l
 def notcao_to_doc(d: NotcaoEdit) -> dict:
     """Trạng thái chỉnh sửa đầy đủ (bản nháp/CLI), cùng định dạng `clean_notcao_state` nhận lại."""
     c = d.copy
-    return {"kind": "notcao", "window": d.window.model_dump(), "events": [e.model_dump() for e in d.events],
+    return {"kind": "notcao", "window": d.window.model_dump(),
+            "events": [e.model_dump(include=_NOTE_KEYS) for e in d.events],
             "y_range": d.y_range.model_dump() if d.y_range else None, "hook": c.hook, "callout": c.callout,
             "song": c.song, "artist": c.artist, "brand": d.brand, "lines": [l.model_dump() for l in d.lines],
             "caption": c.caption, "hashtags": list(c.hashtags)}
@@ -227,9 +232,10 @@ def public(d: NotcaoEdit) -> dict:
         preview.append(round(float(np.median(got)), 2) if got else None)
     pk = peak(d)
     out = d.model_dump(exclude={"series", "origin"})
+    out["events"] = [e.model_dump(include=_NOTE_KEYS) for e in d.events]
     out["source"] = {k: v for k, v in out["source"].items() if k not in ("path", "fp")}
     out["series_preview"] = {"t0": d.series.t0, "dt": round(d.series.dt * step, 4), "midi": preview}
-    out["peak"] = {**pk.model_dump(), "name": note_name(pk.midi)}
+    out["peak"] = {**pk.model_dump(include=_NOTE_KEYS), "name": note_name(pk.midi)}
     return out
 
 
@@ -240,22 +246,19 @@ def _series_arrays(d: NotcaoEdit) -> tuple[np.ndarray, np.ndarray]:
 
 
 def to_panel_data(d: NotcaoEdit) -> PanelData:
-    """Dữ liệu vẽ panel (thời gian tương đối cửa sổ). Nốt người dùng sửa cao độ kéo đoạn đường đo theo, để đường,
-    số đang chạy và dấu đỉnh không mâu thuẫn nhau."""
+    """Dữ liệu vẽ panel (thời gian tương đối cửa sổ). Đường cao độ là số đo; chỉ nốt người dùng đã SỬA CAO ĐỘ
+    (`shift`) mới kéo theo các mẫu gần cao độ cũ trong khoảng của nó. Đổi thời gian/thêm nốt không đụng đường đo."""
     ts, midi = _series_arrays(d)
     start, end = d.window.start, d.window.end
     a, b = np.searchsorted(ts, [start - 1e-9, end - 1e-9])
-    pt, pm = ts[a:b] - start, midi[a:b].copy()
+    pt, measured = ts[a:b] - start, midi[a:b]
+    pm = measured.copy()
     events = [NoteEvent(e.start - start, e.end - start, e.midi) for e in d.events]
-    for e in events:
-        sel = (pt >= e.start - 1e-9) & (pt <= e.end + 1e-9)
-        if not sel.any():
+    for e, note in zip(events, d.events):
+        if not note.shift:
             continue
-        voiced = pm[sel][~np.isnan(pm[sel])]
-        if not len(voiced):
-            pm[sel] = e.midi
-        elif abs(delta := e.midi - float(np.median(voiced))) > _SHIFT_ST:
-            pm[sel] = pm[sel] + delta
+        sel = (pt >= e.start - 1e-9) & (pt <= e.end + 1e-9) & (np.abs(measured - (e.midi - note.shift)) <= _NEAR_ST)
+        pm[sel] = measured[sel] + note.shift
     top = peak(d)
     pk = NoteEvent(top.start - start, top.end - start, top.midi)
     if d.y_range:
@@ -332,6 +335,26 @@ def _fit_events(events: list[Note], start: float, end: float, notes: list[str]) 
     return out
 
 
+def _carry_shift(events: list[Note], stored: list[Note]) -> list[Note]:
+    """Gắn `shift` cho nốt mới theo nốt khớp trong bản đã lưu (trùng phần lớn thời gian): đổi cao độ thì cộng dồn
+    phần đổi (hoàn tác về 0), giữ cao độ (kể cả đổi thời gian) thì giữ nguyên; nốt mới thêm không dời đường đo."""
+    def overlap(a: Note, b: Note) -> float:
+        return min(a.end, b.end) - max(a.start, b.start)
+
+    out = []
+    for e in events:
+        near = [o for o in stored if overlap(e, o) >= 0.5 * min(e.end - e.start, o.end - o.start)]
+        old = max(near, key=lambda o: (overlap(e, o), -abs(o.midi - e.midi)), default=None)
+        shift = round(old.shift + e.midi - old.midi, 2) if old else 0.0
+        out.append(e.model_copy(update={"shift": shift or 0.0}))
+    return out
+
+
+def _same_lines(a: list[dict], b: list[LyricLine]) -> bool:
+    return len(a) == len(b) and all(x["text"].strip() == y.text and abs(x["start"] - y.start) <= 1e-3
+                                    and abs(x["end"] - y.end) <= 1e-3 for x, y in zip(a, b))
+
+
 def _new_window(d: NotcaoEdit, w: dict, src_dur: float | None) -> Span:
     start, end = round(float(w["start"]), 3), round(float(w["end"]), 3)
     same = lambda o: o is not None and abs(start - o.start) <= 1e-3 and abs(end - o.end) <= 1e-3  # noqa: E731
@@ -350,7 +373,8 @@ def _new_window(d: NotcaoEdit, w: dict, src_dur: float | None) -> Span:
 def apply_notcao_edits(d: NotcaoEdit, edits: dict, *, src_dur: float | None = None) -> tuple[NotcaoEdit, list[str]]:
     """Áp `edits` (đã qua `clean_notcao_edits`/`clean_notcao_state`) lên bản sao; trả (bản mới, cảnh báo).
 
-    `lines` gửi kèm là thời gian tương đối cửa sổ MỚI; không gửi mà đổi cửa sổ thì lời cũ được dời theo.
+    `lines` gửi kèm là thời gian tương đối cửa sổ MỚI (đổi cửa sổ: phần ngoài bị cắt/bỏ kèm cảnh báo). Đổi cửa sổ mà
+    không gửi lời, hoặc gửi y nguyên lời cũ (tài liệu đầy đủ chỉ sửa cửa sổ), thì lời cũ được dời theo.
     """
     notes: list[str] = []
     new = d.model_copy(deep=True)
@@ -366,19 +390,25 @@ def apply_notcao_edits(d: NotcaoEdit, edits: dict, *, src_dur: float | None = No
     moved = new.window != d.window
 
     source = [Note(**e) for e in edits["events"]] if "events" in edits else list(new.events)
-    new.events = _fit_events(source, start, end, notes)
+    new.events = _carry_shift(_fit_events(source, start, end, notes), d.events)
     if not new.events:
         raise EditError("Không còn nốt nào trong cửa sổ; hãy thêm nốt hoặc chọn cửa sổ khác")
     if len(new.events) > MAX_EVENTS:
         raise EditError(f"Tối đa {MAX_EVENTS} nốt")
 
-    if "lines" in edits:
-        new.lines, line_notes = editing.normalize_cues(edits["lines"], end - start)
+    stale = moved and "lines" in edits and _same_lines(edits["lines"], d.lines)
+    if "lines" in edits and not stale:
+        if moved:
+            new.lines, line_notes = editing._fit_cues(edits["lines"], end - start, strict=False)
+        else:
+            new.lines, line_notes = editing.normalize_cues(edits["lines"], end - start)
         notes += line_notes
     elif moved:
         shift = d.window.start - start
         kept = [{"text": l.text, "start": max(0.0, l.start + shift), "end": l.end + shift} for l in d.lines
                 if l.end + shift > 0 and l.start + shift < end - start]
+        if dropped := len(d.lines) - len(kept):
+            notes.append(f"Bỏ {dropped} câu lời nằm ngoài cửa sổ mới")
         new.lines, line_notes = editing._fit_cues(kept, end - start, strict=False)
         notes += line_notes
     if moved and (start < d.window.start - 1e-3 or end > d.window.end + 1e-3):
@@ -386,6 +416,8 @@ def apply_notcao_edits(d: NotcaoEdit, edits: dict, *, src_dur: float | None = No
 
     if "y_range" in edits:
         new.y_range = YRange(**edits["y_range"]) if edits["y_range"] else None
+    if (y := new.y_range) and not any(y.lo <= e.midi <= y.hi for e in new.events):
+        raise EditError(f"y_range {y.lo:g}..{y.hi:g} không chứa nốt nào; hãy nới khoảng hoặc để null (tự tính)")
 
     old_name, name = note_name(peak(d).midi), note_name(peak(new).midi)
     if old_name != name:
