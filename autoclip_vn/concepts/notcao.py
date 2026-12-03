@@ -35,7 +35,7 @@ from . import _audio_opts
 
 console = Console()
 VOCALS_VERSION = 1
-PITCH_VERSION = 4
+PITCH_VERSION = 5
 _REAL_COMPUTE_PITCH = compute_pitch
 
 
@@ -174,7 +174,7 @@ def _choose(ctx: Ctx) -> dict:
     late = voice_stats([e for e in events if e.start >= lead])
     pk = late.peak or stats.peak
     groups = sentence_groups(words_from_json3(Path(src.subtitle_path), 0, src.duration)) if src.subtitle_path else []
-    win = pick_window(pk, src.duration, opts.duration, opts.pre_roll, [g[0].start for g in groups])
+    win = pick_window(pk, src.duration, opts.duration, opts.pre_roll, [g[0].start for g in groups], events=events)
     return {"pk": pk, "win": win, "stats": stats}
 
 

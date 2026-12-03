@@ -52,13 +52,21 @@ def _input_args(clips, video, panel, ov, win_start: float, D: float) -> list[str
 
 
 def pick_window(peak: NoteEvent, total: float, duration: float, pre_roll: float,
-                line_starts: list[float]) -> Window:
+                line_starts: list[float], events: list[NoteEvent] | None = None) -> Window:
     """Đoạn dẫn tới nốt cao nhất: bắt đầu ~pre_roll giây trước (căn đầu câu hát), kết thúc >= 4s sau khi nhả nốt."""
     start = max(0.0, peak.start - pre_roll)
     cands = [s for s in line_starts if start - 4 <= s <= start + 3 and s < peak.start - 6]
     if cands:
         start = max(0.0, min(cands, key=lambda s: abs(s - start)) - 0.25)
     end = min(total, max(peak.end + 4.0, start + duration))
+    if events:
+        last_voc = max((e.end for e in events if e.start <= peak.end + 10.0), default=peak.end)
+        if last_voc < start + duration - 4.0:
+            end = min(total, max(peak.end + 4.0, last_voc + 1.5))
+            start = max(0.0, end - duration)
+            if peak.start < start + 6.0:
+                start = max(0.0, peak.start - 6.0)
+                end = min(total, max(peak.end + 4.0, start + duration))
     return Window(start=round(start, 3), end=round(end, 3), score=1.0, features={"peak": peak.midi})
 
 
@@ -121,17 +129,19 @@ def top_overlay(brand: str, out: Path, aspect: aspects.Aspect | None = None) -> 
     shade = Image.new("RGBA", (v.w, v.h), (11, 11, 22, 255))
     shade.putalpha(a.resize((v.w, v.h)))
     img.alpha_composite(shade, (v.x, v.y))
-    d = ImageDraw.Draw(img)
-    f = _font(SANS_XBOLD, z(26))
-    name = nfc(brand.upper())
-    while name and f.getlength(name) > v.w - z(146):
-        name = name[:-1]
-    w = f.getlength(name)
-    x0, y0 = v.x + z(40), v.y + z(48)
-    d.rounded_rectangle([(x0, y0), (x0 + w + z(66), y0 + z(50))], radius=z(25), fill=(11, 11, 22, 200),
-                        outline=PINK + (255,), width=2)
-    d.ellipse([(x0 + z(18), y0 + z(16)), (x0 + z(36), y0 + z(34))], fill=PINK + (255,))
-    d.text((x0 + z(48), y0 + z(6)), name, font=f, fill=(245, 245, 250, 255))
+    bname = (brand or "").strip()
+    if bname and bname.upper() != "TÊN KÊNH":
+        d = ImageDraw.Draw(img)
+        f = _font(SANS_XBOLD, z(26))
+        name = nfc(bname.upper())
+        while name and f.getlength(name) > v.w - z(146):
+            name = name[:-1]
+        w = f.getlength(name)
+        x0, y0 = v.x + z(40), v.y + z(48)
+        d.rounded_rectangle([(x0, y0), (x0 + w + z(66), y0 + z(50))], radius=z(25), fill=(11, 11, 22, 200),
+                            outline=PINK + (255,), width=2)
+        d.ellipse([(x0 + z(18), y0 + z(16)), (x0 + z(36), y0 + z(34))], fill=PINK + (255,))
+        d.text((x0 + z(48), y0 + z(6)), name, font=f, fill=(245, 245, 250, 255))
     img.save(out)
     return out
 

@@ -14,8 +14,8 @@ from PIL import Image, ImageDraw
 from .analysis.lyrics import nfc
 from .analysis.notes import midi_to_hz, note_name, vocal_register
 from .pitch_panel import (BAND_BLACK, BAND_WHITE, BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S,
-                          PanelData, _encode, _worker_init, draw_neon_curves, heat, mix, panel_workers,
-                          smooth_midi_curve)
+                          _BLACK_PC, PanelData, _encode, _worker_init, draw_neon_curves, draw_piano_keyboard, heat, mix,
+                          panel_workers, segment_melody_blobs, smooth_midi_curve)
 
 W, H = 1080, 1920
 BH = 440  # chiều cao thanh battle kẹp giữa video A (trên) và B (dưới) trong bố cục split-screen
@@ -46,7 +46,7 @@ def _collect_dual_runs(panel_obj, d: PanelData, smooth: np.ndarray, col: tuple[i
     pm: float | None = None
     for k in range(0, len(ts), 2):
         m = float(ms[k])
-        if np.isnan(m) or (pm is not None and abs(m - pm) > 3.0):
+        if np.isnan(m) or (pm is not None and abs(m - pm) > 1.8):
             if len(cur) >= 2:
                 runs.append(cur)
             cur = []
@@ -54,7 +54,7 @@ def _collect_dual_runs(panel_obj, d: PanelData, smooth: np.ndarray, col: tuple[i
                 pm = None
                 continue
         px = int(round(panel_obj.x_of(float(ts[k]), now)))
-        py = int(round(max(gy0 - 8, min(gy1 + 8, panel_obj.y_of(m)))))
+        py = int(round(max(gy0 + 2, min(gy1 - 2, panel_obj.y_of(m)))))
         if not cur or (px, py) != (cur[-1][0], cur[-1][1]):
             cur.append((px, py, col))
         pm = m
@@ -211,8 +211,9 @@ class ComparePanel:
 class CompareBattleBar:
     """Thanh đối đầu 4 hồi 1080x440 cho split-screen (Lượt A -> VS -> Lượt B vs Mốc A -> Bảng điểm)."""
 
-    BX0, BX1 = 84, 1044
-    BY0, BY1 = 86, 316
+    KX0, KX1 = 28, 82
+    BX0, BX1 = 84, 1048
+    BY0, BY1 = 82, 318
 
     def __init__(self, a: PanelData, b: PanelData, labels: tuple[str, str],
                  *, round_d: float | None = None, trans_s: float = 0.6,
@@ -220,6 +221,10 @@ class CompareBattleBar:
                  total_d: float | None = None, turn_s: float | None = None):
         self.d = (a, b)
         self.smooth = (smooth_midi_curve(a.midi), smooth_midi_curve(b.midi))
+        self.blobs = (
+            segment_melody_blobs(a.times, self.smooth[0]),
+            segment_melody_blobs(b.times, self.smooth[1]),
+        )
         self.labels = labels
         self.same_song = same_song
         self.trans_s = max(0.2, float(trans_s))
@@ -250,6 +255,8 @@ class CompareBattleBar:
         self.f_big = F_XB(46)
         self.f_row = F_XB(28)
         self.f_sub = F_B(18)
+        self.f_key = F_XB(12)
+        self.f_blob = F_XB(13)
         self.bg = self._static()
 
     def y_of(self, m: float) -> float:
@@ -260,26 +267,32 @@ class CompareBattleBar:
         t0 = now - WINDOW_S * PLAYHEAD
         return self.BX0 + (t - t0) / WINDOW_S * (self.BX1 - self.BX0)
 
+    def _row_bounds(self, m: int) -> tuple[int, int]:
+        step = (self.BY1 - self.BY0) / max(1e-6, self.y_hi - self.y_lo)
+        yc = self.y_of(m)
+        y0 = max(self.BY0, int(round(yc - step * 0.48)))
+        y1 = min(self.BY1, int(round(yc + step * 0.48)))
+        return y0, max(y0 + 2, y1)
+
     def _static(self) -> Image.Image:
         img = Image.new("RGB", (W, BH), BG)
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle([(28, self.BY0 - 10), (W - 28, self.BY1 + 10)], radius=16, fill=PANEL,
-                            outline=mix(LINE, TEXT, 0.10), width=1)
-        fl = F_XB(17)
-        notes_m = [m for m in range(int(np.ceil(self.y_lo)), int(np.floor(self.y_hi)) + 1)
-                   if m % 12 in (0, 2, 4, 5, 7, 9, 11)]
-        ys = [self.y_of(m) for m in notes_m]
-        for idx in range(len(notes_m) - 1):
-            d.rectangle([(self.BX0, max(self.BY0, int(ys[idx + 1]))),
-                         (self.BX1, min(self.BY1, int(ys[idx])))],
-                        fill=BAND_WHITE if idx % 2 == 0 else BAND_BLACK)
-        for m in notes_m:
-            y = self.y_of(m)
-            is_c = m % 12 == 0
-            d.line([(self.BX0, y), (self.BX1, y)], fill=mix(LINE, TEXT, 0.25) if is_c else LINE, width=2 if is_c else 1)
-            if m % 12 in (0, 7):
-                d.text((34, y - 10), note_name(m), font=fl, fill=TEXT if is_c else MUTED)
-        d.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
+        d.rounded_rectangle([(24, self.BY0 - 6), (W - 24, self.BY1 + 6)], radius=14, fill=PANEL,
+                            outline=mix(LINE, TEXT, 0.12), width=1)
+        m_lo = int(np.ceil(self.y_lo))
+        m_hi = int(np.floor(self.y_hi))
+        for m in range(m_lo, m_hi + 1):
+            y0, y1 = self._row_bounds(m)
+            is_black = (m % 12) in _BLACK_PC
+            d.rectangle([(self.BX0, y0), (self.BX1, y1)], fill=BAND_BLACK if is_black else BAND_WHITE)
+            if m % 12 == 0:
+                yc = int(round(self.y_of(m)))
+                d.line([(self.BX0, yc), (self.BX1, yc)], fill=mix(LINE, TEXT, 0.25), width=1)
+            elif not is_black:
+                d.line([(self.BX0, y0), (self.BX1, y0)], fill=mix(LINE, PANEL, 0.40), width=1)
+        draw_piano_keyboard(d, self.KX0, self.KX1, self.y_lo, self.y_hi, self.y_of,
+                            gy0=self.BY0, gy1=self.BY1, font=self.f_key)
+        d.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(24, 28, 50))
         return img
 
     def _current(self, i: int, t_local: float) -> float | None:
@@ -366,12 +379,45 @@ class CompareBattleBar:
 
     def _frame_round(self, now: float, active_idx: int, t_local: float) -> Image.Image:
         img = self.bg.copy()
-        arr = np.asarray(img).copy()
+        dr = ImageDraw.Draw(img, "RGBA")
         col = COLORS[active_idx]
+        cur = self._current(active_idx, t_local)
+
+        # Phát sáng phím Piano đang hát + lane nốt.
+        if cur is not None:
+            m_key = int(round(cur))
+            if self.y_lo <= m_key <= self.y_hi:
+                ky0, ky1 = self._row_bounds(m_key)
+                dr.rectangle([(self.BX0, ky0), (self.BX1, ky1)], fill=(*col, 28))
+                draw_piano_keyboard(dr, self.KX0, self.KX1, self.y_lo, self.y_hi, self.y_of,
+                                    gy0=self.BY0, gy1=self.BY1, active_midi=cur, active_col=col, font=self.f_key)
+
+        # Thanh khối Melodyne note-blobs cho các nốt của ca sĩ đang hát.
+        t0_win = t_local - WINDOW_S * PLAYHEAD
+        row_h = (self.BY1 - self.BY0) / max(1e-6, self.y_hi - self.y_lo)
+        bh = max(5, min(9, int(round(row_h * 0.36))))
+        pk = self.pk[active_idx]
+        for e in self.blobs[active_idx]:
+            if e.end < t0_win or e.start > t_local:
+                continue
+            bx0 = max(self.BX0, self.x_of(e.start, t_local))
+            bx1 = min(self.BX1, self.x_of(min(t_local, e.end), t_local))
+            if bx1 <= bx0 + 2:
+                continue
+            is_pk = pk is not None and (e.end >= pk.start and e.start <= pk.end and abs(e.midi - pk.midi) <= 0.8)
+            bcol = HOT if is_pk else col
+            by = self.y_of(e.midi)
+            dr.rounded_rectangle([(bx0, by - bh), (bx1, by + bh)], radius=min(6, bh),
+                                 fill=(*bcol, 135 if is_pk else 75),
+                                 outline=(*bcol, 235 if is_pk else 190), width=2 if is_pk else 1)
+            if bx1 - bx0 >= 48:
+                dr.text((bx0 + 6, by - 8), e.name, font=self.f_blob, fill=(255, 255, 255, 235))
+
+        arr = np.asarray(img.convert("RGB")).copy()
         runs = _collect_dual_runs(self, self.d[active_idx], self.smooth[active_idx], col,
                                   self.BX0, self.BY0, self.BY1, t_local)
         draw_neon_curves(arr, runs, self.BX0, self.BY0, self.BX1, self.BY1,
-                         fill_alpha=0.18, bloom_strength=0.72, width=6)
+                         fill_alpha=0.0, bloom_strength=0.22, width=3)
         img = Image.fromarray(arr, "RGB")
         dr = ImageDraw.Draw(img, "RGBA")
 
@@ -392,7 +438,6 @@ class CompareBattleBar:
                                      radius=7, fill=(14, 18, 34, 225), outline=(*COLORS[0], 190), width=1)
                 dr.text((self.BX1 - mtw + 2, mty + 1), mtag, font=self.f_tag, fill=COLORS[0])
 
-        cur = self._current(active_idx, t_local)
         cur_txt = note_name(cur) if cur is not None else "–"
         if active_idx == 0:
             self._draw_top_bar(dr, "▲ LƯỢT 1/2 · A HÁT", COLORS[0], active_idx=0, na_txt=cur_txt)

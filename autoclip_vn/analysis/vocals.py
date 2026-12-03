@@ -220,6 +220,36 @@ def _drop_short_islands(f0: np.ndarray, min_frames: int = 8) -> np.ndarray:
     return out
 
 
+def _resolve_harmonic_consensus(f0_primary: np.ndarray, f0_ref: np.ndarray | None,
+                                high_unconfirmed_hz: float = 830.0) -> np.ndarray:
+    """Đối chiếu chéo giữa tracker chính (torchfcpe) và tham chiếu (swift-f0) để triệt tiêu nhảy hài âm quãng 5 / quãng 8.
+
+    - Nếu primary vọt cao hơn reference >= 4.5 nửa cung (bắt nhầm hài bậc 2/3 khi belt mạnh như E5->B5, G5->C6),
+      hạ về fundamental của reference.
+    - Nếu primary > high_unconfirmed_hz (~G#5, 830Hz) mà reference không xác nhận (<= 0), coi là hài âm ảo -> 0.
+    """
+    if f0_ref is None or len(f0_ref) == 0:
+        return f0_primary.copy()
+    n = min(len(f0_primary), len(f0_ref))
+    out = np.asarray(f0_primary[:n], dtype=np.float64).copy()
+    ref = np.asarray(f0_ref[:n], dtype=np.float64)
+
+    both = (out > 0) & (ref > 0)
+    if np.any(both):
+        m_p = 69.0 + 12.0 * np.log2(out[both] / 440.0)
+        m_r = 69.0 + 12.0 * np.log2(ref[both] / 440.0)
+        fixed = np.where((m_p - m_r) >= 4.5, ref[both], out[both])
+        out[both] = fixed
+
+    unconfirmed_high = (out > high_unconfirmed_hz) & (ref <= 0)
+    out[unconfirmed_high] = 0.0
+    if len(f0_primary) > n:
+        tail = np.asarray(f0_primary[n:], dtype=np.float64).copy()
+        tail[tail > high_unconfirmed_hz] = 0.0
+        out = np.concatenate([out, tail])
+    return out
+
+
 def _gate_singing(f0: np.ndarray, conf: np.ndarray, y_voc: np.ndarray, y_mix: np.ndarray | None,
                   sr: int, hop: int) -> np.ndarray:
     """Chỉ giữ các khung thật sự là giọng hát: đủ to so với đỉnh bài, ít phẳng phổ (không phải tạp âm),
@@ -273,10 +303,15 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
         y_mix, _ = librosa.load(str(mix), sr=16000, mono=True, offset=start, duration=duration)
 
     f0 = conf = None
+    f0_sw_ref = None
     for backend in ("torchfcpe", "swift_f0", "torchcrepe"):
         try:
             if backend == "torchfcpe":
                 f0, conf = _predict_fcpe(y, sr, n_target)
+                try:
+                    f0_sw_ref, _ = _predict_swift_f0(y, sr, n_target)
+                except ImportError:
+                    f0_sw_ref = None
                 break
             if backend == "swift_f0":
                 f0, conf = _predict_swift_f0(y, sr, n_target)
@@ -307,6 +342,8 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
         f0 = np.nan_to_num(f0_raw)
 
     conf = np.asarray(conf, dtype=np.float64)[:len(f0)]
+    if f0_sw_ref is not None:
+        f0 = _resolve_harmonic_consensus(f0, f0_sw_ref)
     f0 = _gate_singing(f0, conf, y, y_mix, sr, hop)
     t = start + np.arange(len(f0)) * HOP_S
     return t, f0, conf

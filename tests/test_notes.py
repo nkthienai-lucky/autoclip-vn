@@ -100,3 +100,43 @@ def test_singing_gate_suppresses_instrumental_bleed_and_spikes():
     gated = _gate_singing(f0_raw, conf, y_voc, y_mix, sr, hop)
     assert (gated[20:180] > 0).mean() > 0.95  # nửa đầu có giọng hát thật -> giữ lại
     assert (gated[220:380] > 0).mean() == 0.0  # nửa sau chỉ là nhạc lọt (v/m ~ 0.03) -> loại sạch
+
+
+def test_resolve_harmonic_consensus_fixes_overtone_locks_both_ways():
+    from autoclip_vn.analysis.vocals import _resolve_harmonic_consensus
+
+    # Khung 0..4: primary nhầm lên hài bậc 2/3 (988Hz ~ B5, 1046Hz ~ C6) trong khi ref đọc đúng (494Hz B4, 784Hz G5)
+    # Khung 5: ref nhảy lên C6 (1046Hz) trong khi primary đúng C5 (523Hz) -> giữ primary
+    # Khung 6: primary vượt 830Hz nhưng ref = 0 (hài âm ảo) -> về 0
+    # Khung 7: cả 2 đồng thuận trên 830Hz (G#5 ~ 831Hz) -> giữ nguyên
+    p = np.array([988.0, 988.0, 1046.5, 988.0, 523.25, 523.25, 1046.5, 835.0])
+    r = np.array([493.88, 659.25, 783.99, 493.88, 523.25, 1046.5, 0.0, 832.0])
+    out = _resolve_harmonic_consensus(p, r)
+    assert out[0] == pytest.approx(493.88)
+    assert out[1] == pytest.approx(659.25)
+    assert out[2] == pytest.approx(783.99)
+    assert out[5] == pytest.approx(523.25)
+    assert out[6] == 0.0
+    assert out[7] == pytest.approx(835.0)
+
+
+def test_segment_melody_blobs_extracts_clean_notes():
+    from autoclip_vn.pitch_panel import segment_melody_blobs
+
+    t, m = _track([(0.4, 64.0), (0.1, np.nan), (0.6, 69.0), (0.04, np.nan), (0.5, 69.1)])
+    blobs = segment_melody_blobs(t, m)
+    assert len(blobs) == 2
+    assert blobs[0].name == "E4"
+    assert blobs[1].name == "A4" and blobs[1].hold >= 1.0
+
+
+def test_pick_window_avoids_dead_empty_tail_when_events_stop():
+    from autoclip_vn.analysis.notes import NoteEvent
+    from autoclip_vn.highnote import pick_window
+
+    pk = NoteEvent(start=100.0, end=102.0, midi=74)
+    evs = [NoteEvent(80.0, 99.5, 67), pk]  # Ca sĩ ngừng hát lúc 102s
+    # Nếu peak nằm trễ trong bản nhạc mà phần sau 102s câm tiếng (ví dụ tổng 140s, chọn pre_roll=12s -> đuôi tới 112s)
+    w = pick_window(pk, total=140.0, duration=32.0, pre_roll=12.0, line_starts=[], events=evs)
+    # Phải kéo ngược đoạn lại để không có 10s đồ thị trống ở cuối!
+    assert w.end <= 106.5 and w.start <= 74.5 and w.duration >= 31.9
