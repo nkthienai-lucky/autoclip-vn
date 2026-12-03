@@ -164,7 +164,9 @@ def run_audio_final(ctx: Any, video: Path, *, target: float = -14.0, seed: str =
 def apply_audio_result(res: dict, ctx: Any, *, subtitle_tracks: list[dict] | None = None,
                        extra_warnings: list[str] | None = None) -> dict:
     af = ctx.results["audio_final"]
-    res["loudness"] = af["loudness"]
+    ap = resolve(ctx.opts)
+    if ap.music or ap.voiceover != "off" or ap.translate_to or ap.burn_lang:
+        res["loudness"] = af["loudness"]
     if af.get("music") is not None:
         res["music"] = af["music"]
     if af.get("voiceover") is not None:

@@ -376,7 +376,10 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
         from . import subtrans
 
         lang_warn: list[str] = []
-        write_ass(plan, out_dir / "subs.ass", lang=plan.burn_lang or None, warnings=lang_warn)
+        if plan.burn_lang:
+            write_ass(plan, out_dir / "subs.ass", lang=plan.burn_lang, warnings=lang_warn)
+        else:
+            write_ass(plan, out_dir / "subs.ass")
         applied.warnings.extend(lang_warn)
         if plan.tracks:
             subtrans.write_sidecars(plan, out_dir)
