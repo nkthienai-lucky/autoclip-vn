@@ -220,7 +220,17 @@ def pick_window_stage(ctx: Ctx) -> dict:
             "highest": {"a": sts[0].peak.name if sts[0].peak else "–", "b": sts[1].peak.name if sts[1].peak else "–"}}
 
 
+def _artist_tag(src) -> str:
+    artist, _ = parse_title(src.title, src.uploader)
+    if artist and src.uploader and artist.casefold() == src.uploader.casefold():
+        return src.uploader
+    return artist.title() if artist and artist.isupper() else artist
+
+
 def _label(sa, sb) -> tuple[str, str]:
+    aa, ab = _artist_tag(sa), _artist_tag(sb)
+    if aa and ab and aa.casefold() != ab.casefold():
+        return aa, ab
     if sa.uploader and sb.uploader and sa.uploader != sb.uploader:
         return sa.uploader, sb.uploader
     return sa.title or "Bản A", sb.title or "Bản B"

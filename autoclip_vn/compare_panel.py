@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import multiprocessing as mp
 import subprocess
 import tempfile
@@ -294,6 +295,14 @@ class CompareBattleBar:
             dr.line([(x, y), (min(float(self.BX1), x + 14.0), y)], fill=col, width=2)
             x += 24.0
 
+    def _draw_star(self, dr: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: tuple[int, ...]) -> None:
+        pts = []
+        for k in range(10):
+            ang = -math.pi / 2 + k * math.pi / 5
+            rad = r if k % 2 == 0 else r * 0.44
+            pts.append((cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
+        dr.polygon(pts, fill=fill)
+
     def _draw_progress(self, dr: ImageDraw.ImageDraw, now: float, col: tuple[int, int, int]) -> None:
         dr.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
         k = min(1.0, max(0.0, now / self.duration)) if self.duration else 0.0
@@ -408,13 +417,16 @@ class CompareBattleBar:
             if self.BX0 - 20 <= x <= self.BX1 - 40:
                 beat_a = active_idx == 1 and pk_a is not None and pk.midi >= pk_a.midi - 0.25
                 tag_col = HOT if beat_a else col
-                tag = f"{'★ ' if beat_a else ''}{'AB'[active_idx]} ĐỈNH {pk.name}"
-                tw = self.f_tag.getlength(tag) + 18
+                tag = f"{'AB'[active_idx]} ĐỈNH {pk.name}"
+                pad_star = 20 if beat_a else 0
+                tw = self.f_tag.getlength(tag) + 18 + pad_star
                 tx = min(max(self.BX0, x), self.BX1 - tw)
                 ty = max(self.BY0 + 2, y - 34)
                 dr.rounded_rectangle([(tx, ty), (tx + tw, ty + 26)], radius=8,
                                      fill=(14, 16, 30, 235), outline=(*tag_col, 240), width=2)
-                dr.text((tx + 9, ty + 2), tag, font=self.f_tag, fill=tag_col)
+                if beat_a:
+                    self._draw_star(dr, tx + 16, ty + 13, 7, HOT)
+                dr.text((tx + 9 + pad_star, ty + 2), tag, font=self.f_tag, fill=tag_col)
 
         if active_idx == 0:
             self._draw_card(dr, 0, t_local=t_local, active=True)
@@ -513,9 +525,12 @@ class CompareBattleBar:
             dr.rounded_rectangle([(32, y), (W - 32, y + 82)], radius=14, fill=PANEL,
                                  outline=mix(LINE, TEXT, 0.10), width=1)
             # Giá trị A (trái).
-            txt_a = f"★ {val_a}" if win == 0 else val_a
-            fnt = self.f_row if self.f_row.getlength(txt_a) <= 310 else self.f_name
-            dr.text((54, y + 22), txt_a, font=fnt, fill=HOT if win == 0 else col_va)
+            fnt = self.f_row if self.f_row.getlength(val_a) <= 290 else self.f_name
+            x_a = 54
+            if win == 0:
+                self._draw_star(dr, x_a + 9, y + 40, 10, HOT)
+                x_a += 26
+            dr.text((x_a, y + 22), val_a, font=fnt, fill=HOT if win == 0 else col_va)
 
             # Tiêu chí ở giữa.
             lw = self.f_tag.getlength(label)
@@ -524,10 +539,13 @@ class CompareBattleBar:
             dr.text((W // 2 - sw / 2, y + 46), sub, font=self.f_lbl, fill=MUTED)
 
             # Giá trị B (phải, căn lề phải).
-            txt_b = f"{val_b} ★" if win == 1 else val_b
-            fnt_b = self.f_row if self.f_row.getlength(txt_b) <= 310 else self.f_name
-            bw = fnt_b.getlength(txt_b)
-            dr.text((W - 54 - bw, y + 22), txt_b, font=fnt_b, fill=HOT if win == 1 else col_vb)
+            fnt_b = self.f_row if self.f_row.getlength(val_b) <= 290 else self.f_name
+            bw = fnt_b.getlength(val_b)
+            x_b = W - 54 - bw
+            if win == 1:
+                self._draw_star(dr, W - 54 - 9, y + 40, 10, HOT)
+                x_b -= 26
+            dr.text((x_b, y + 22), val_b, font=fnt_b, fill=HOT if win == 1 else col_vb)
             y += 92
 
         # Thanh CTA kêu gọi bình chọn.
