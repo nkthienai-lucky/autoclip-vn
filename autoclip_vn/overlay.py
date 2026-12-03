@@ -126,7 +126,41 @@ def _compact_frame(brand: Brand, out: Path, a: aspects.Aspect) -> Path:
     return out
 
 
-def frame_overlay(brand: Brand, out: Path, aspect: aspects.Aspect | None = None) -> Path:
+def _modern_frame(brand: Brand, out: Path, a: aspects.Aspect) -> Path:
+    """Khung hiện đại tối giản: vignette nhẹ trên/dưới cho chữ nổi bật, bỏ hoàn toàn khung viền cổ điển."""
+    w, h = a.w, a.h
+    top_h, bot_h = round(h * 0.14), round(h * 0.24)
+    shade = Image.new("L", (1, h), 0)
+    for y in range(h):
+        if y < top_h:
+            val = int(125 * (1 - y / max(1, top_h)) ** 1.5)
+        elif y >= h - bot_h:
+            val = int(165 * ((y - (h - bot_h)) / max(1, bot_h)) ** 1.5)
+        else:
+            val = 0
+        shade.putpixel((0, y), val)
+    img = Image.new("RGBA", (w, h), (8, 9, 18, 255))
+    img.putalpha(shade.resize((w, h), Image.NEAREST))
+
+    bname = nfc(brand.name.strip().upper())
+    if bname and bname != "TÊN KÊNH":
+        d = ImageDraw.Draw(img, "RGBA")
+        f = _font(SANS_XBOLD, 22 if w >= 900 else 18)
+        while len(bname) > 4 and f.getlength(bname) > w * 0.45:
+            bname = bname[:-1]
+        tw = f.getlength(bname)
+        x0, y0 = max(28, int(a.margin_x * 0.6)), 34
+        d.rounded_rectangle([(x0, y0), (x0 + tw + 48, y0 + 42)], radius=21,
+                            fill=(12, 14, 28, 185), outline=(255, 255, 255, 65), width=2)
+        d.ellipse([(x0 + 14, y0 + 14), (x0 + 28, y0 + 28)], fill=(255, 61, 127, 255))
+        d.text((x0 + 36, y0 + 7), bname, font=f, fill=(245, 247, 252, 245))
+    img.save(out)
+    return out
+
+
+def frame_overlay(brand: Brand, out: Path, aspect: aspects.Aspect | None = None, *, style: str = "classic") -> Path:
+    if style == "modern":
+        return _modern_frame(brand, out, aspect or aspects.ASPECTS["9:16"])
     if aspect is not None and aspect.frame_style == "compact":
         return _compact_frame(brand, out, aspect)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -282,13 +316,56 @@ def _card_text(card: HookCard, width: int, pad_x: int, max_h: int):
     return font, track, line_h, lines
 
 
+def _modern_hook_card(card: HookCard, out: Path, a: aspects.Aspect) -> tuple[Path, int]:
+    """Thẻ hook kính mờ tối hiện đại đặt gọn vùng trên (tối đa 2-3 dòng), không che mặt ca sĩ."""
+    w = min(a.w - 84, 940)
+    pad_x, pad_y = 32, 22
+    words = [(t, 0) for t in nfc(card.dark.upper()).split()] + [(t, 1) for t in nfc(card.highlight.upper()).split()]
+    chosen = None
+    for fs in range(34, 19, -1):
+        font = _font(SANS_XBOLD, fs)
+        line_h = round(fs * 1.28)
+        toks = [(p, c) for wd, c in words for p in _split_long(wd, font, w - 2 * pad_x, 0.0)]
+        lines = _wrap_tracked(toks, font, w - 2 * pad_x, 0.0)
+        if len(lines) <= 3:
+            chosen = (font, line_h, lines)
+            break
+    if chosen is None:
+        font = _font(SANS_XBOLD, 20)
+        line_h = 26
+        toks = [(p, c) for wd, c in words for p in _split_long(wd, font, w - 2 * pad_x, 0.0)]
+        lines = _wrap_tracked(toks, font, w - 2 * pad_x, 0.0)[:3]
+    else:
+        font, line_h, lines = chosen
+
+    h = pad_y * 2 + line_h * len(lines)
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img, "RGBA")
+    d.rounded_rectangle([(2, 2), (w - 3, h - 3)], radius=24,
+                        fill=(12, 14, 28, 220), outline=(255, 178, 61, 195), width=2)
+    cols = ((245, 247, 252, 255), (255, 194, 76, 255))
+    y = pad_y
+    sp = font.getlength(" ")
+    for line in lines:
+        tw = sum(font.getlength(txt) for txt, _ in line) + sp * max(0, len(line) - 1)
+        x = (w - tw) / 2
+        for txt, ci in line:
+            d.text((x, y), txt, font=font, fill=cols[ci])
+            x += font.getlength(txt) + sp
+        y += line_h
+    img.save(out)
+    return out, h
+
+
 def hook_card(card: HookCard, brand: Brand, out: Path, width: int = 744, *,
-              aspect: aspects.Aspect | None = None) -> tuple[Path, int]:
+              aspect: aspects.Aspect | None = None, style: str = "classic") -> tuple[Path, int]:
     """Trả (đường dẫn PNG, chiều cao). Chiều cao tự co giãn theo số dòng chữ, không vượt khung của tỉ lệ.
 
     Có `aspect` thì bề rộng lấy theo `aspect.card_w`; vị trí đặt thẻ do `render.build_command` quyết định.
     """
     a = aspect or aspects.ASPECTS["9:16"]
+    if style == "modern":
+        return _modern_hook_card(card, out, a)
     if aspect is not None:
         width = aspect.card_w
     header = 150 if a.frame_style == "compact" else 0  # chừa logo kênh

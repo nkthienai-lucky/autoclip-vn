@@ -127,7 +127,7 @@ def lyrics_stage(ctx: Ctx) -> dict:
         console.print(f"[green]Lời:[/] {len(lines)} câu (nguồn: {lyrics_source})")
     if all(hits):
         engine.mark_cached(ctx, "lyrics")
-    return {"lines": lines, "seg_lyrics": seg_lyrics, "lyrics_source": lyrics_source}
+    return {"lines": lines, "words": words, "seg_lyrics": seg_lyrics, "lyrics_source": lyrics_source}
 
 
 def lyrics_res(ctx: Ctx) -> Res:
@@ -189,10 +189,19 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
         card = HookCard(dark=copy.card_dark, highlight=copy.card_highlight, end=min(opts.hook_seconds, t * 0.4))
         burn_lang = tr_sub.get("burn_lang") or ""
         tracks = tr_sub.get("tracks") or {}
+        idx = ctx.results["audio_analysis"]
+        dbs: list[float] = []
+        off = 0.0
+        for w in windows:
+            dbs += [round(d - w.start + off, 3) for d in idx.audio.downbeats if w.start <= d <= w.end]
+            off += w.duration
         plan = EditPlan(
-            source_path=src.video_path, content_box=src.content_box, layout=sf["layout"], segments=segments,
-            hook_card=card, brand=brand, lines=ly["lines"], lyrics_source=ly["lyrics_source"],
-            tracks=tracks, burn_lang=burn_lang, caption=copy.caption, hashtags=copy.hashtags,
+            source_path=src.video_path, content_box=src.content_box, layout=sf["layout"],
+            style="classic" if opts.style == "classic" else "modern",
+            segments=segments, hook_card=card, brand=brand, lines=ly["lines"],
+            words=ly.get("words") or [], downbeats=dbs,
+            lyrics_source=ly["lyrics_source"], tracks=tracks, burn_lang=burn_lang,
+            caption=copy.caption, hashtags=copy.hashtags,
         )
         out_dir = Path(opts.out_dir) / f"{slug(src.title)}_{int(windows[0].start)}"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -206,14 +215,18 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
                 item["mode"] = modes[item["lang"]]
         gdir = out_dir / "gfx"
         gdir.mkdir(exist_ok=True)
-        card_png, card_h = hook_card(card, brand, gdir / "hook_card.png")
-        gfx = Graphics(frame_png=frame_overlay(brand, gdir / "frame.png"), card_png=card_png, card_h=card_h,
-                       mask_png=stack_mask(gdir / "mask.png"))
+        card_kw = {"style": plan.style} if hook_card is _REAL_HOOK_CARD else {}
+        frame_kw = {"style": plan.style} if frame_overlay is _REAL_FRAME_OVERLAY else {}
+        card_png, card_h = hook_card(card, brand, gdir / "hook_card.png", **card_kw)
+        gfx = Graphics(frame_png=frame_overlay(brand, gdir / "frame.png", **frame_kw),
+                       card_png=card_png, card_h=card_h, mask_png=stack_mask(gdir / "mask.png"))
     return {"plan": plan, "ass": ass, "gfx": gfx, "out_dir": out_dir, "card": card,
             "subtitle_tracks": sub_tracks, "warnings": warns}
 
 
 _REAL_RENDER = render
+_REAL_FRAME_OVERLAY = frame_overlay
+_REAL_HOOK_CARD = hook_card
 
 
 def _render_video(ctx: Ctx, plan: EditPlan, src_w: int, src_h: int, ass: Path, out: Path, gfx: Graphics,

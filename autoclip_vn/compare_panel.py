@@ -1,4 +1,4 @@
-"""Panel "SO SÁNH GIỌNG" 1080x1920: hai đường cao độ neon mượt chồng trên cùng trục nốt."""
+"""Panel "SO SÁNH GIỌNG": bản đầy đủ 1080x1920 (fallback) và thanh đối đầu 1080x440 cho split-screen."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from PIL import Image, ImageDraw
 
 from .analysis.lyrics import nfc
 from .analysis.notes import midi_to_hz, note_name
-from .pitch_panel import (BAND_ALT, BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S,
+from .pitch_panel import (BAND_BLACK, BAND_WHITE, BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S,
                           PanelData, _encode, _worker_init, draw_neon_curves, heat, mix, panel_workers,
                           smooth_midi_curve)
 
 W, H = 1080, 1920
+BH = 440  # chiều cao thanh battle kẹp giữa video A (trên) và B (dưới) trong bố cục split-screen
 GX0, GX1, GY0, GY1 = 112, 1032, 360, 1380
 COLORS = ((61, 214, 255), (255, 61, 127))  # A xanh lơ, B hồng
 PRE_ROLL_MARK = 0.05
@@ -29,6 +30,36 @@ def _fit(font, text: str, width: float) -> str:
     while font.getlength(text + "…") > width and len(text) > 4:
         text = text[:-1]
     return text.rstrip(" ·-(") + "…"
+
+
+def _collect_dual_runs(panel_obj, d: PanelData, smooth: np.ndarray, col: tuple[int, int, int],
+                       gx0: int, gy0: int, gy1: int, now: float) -> list[list[tuple[int, int, tuple[int, int, int]]]]:
+    t0 = now - WINDOW_S * PLAYHEAD
+    a, b = np.searchsorted(d.times, [t0, now])
+    if b - a < 2:
+        return []
+    ts = d.times[a:b]
+    ms = smooth[a:b]
+    runs: list[list[tuple[int, int, tuple[int, int, int]]]] = []
+    cur: list[tuple[int, int, tuple[int, int, int]]] = []
+    pm: float | None = None
+    for k in range(0, len(ts), 2):
+        m = float(ms[k])
+        if np.isnan(m) or (pm is not None and abs(m - pm) > 3.0):
+            if len(cur) >= 2:
+                runs.append(cur)
+            cur = []
+            if np.isnan(m):
+                pm = None
+                continue
+        px = int(round(panel_obj.x_of(float(ts[k]), now)))
+        py = int(round(max(gy0 - 8, min(gy1 + 8, panel_obj.y_of(m)))))
+        if not cur or (px, py) != (cur[-1][0], cur[-1][1]):
+            cur.append((px, py, col))
+        pm = m
+    if len(cur) >= 2:
+        runs.append(cur)
+    return runs
 
 
 class ComparePanel:
@@ -66,7 +97,7 @@ class ComparePanel:
         d.text((71, 38), label, font=f, fill=TEXT)
         song = _fit(F_B(25), self.d[0].song, 560)
         d.text((52, 102), song, font=F_B(25), fill=MUTED)
-        for i, lbl in enumerate(self.labels):  # chú giải: A / B
+        for i, lbl in enumerate(self.labels):
             y = 160 + i * 62
             d.rounded_rectangle([(50, y), (96, y + 46)], radius=14, fill=COLORS[i])
             d.text((62, y + 3), "AB"[i], font=F_XB(30), fill=BG)
@@ -79,9 +110,8 @@ class ComparePanel:
                    if m % 12 in (0, 2, 4, 5, 7, 9, 11)]
         ys_grid = [self.y_of(m) for m in notes_m]
         for idx in range(len(notes_m) - 1):
-            if idx % 2 == 0:
-                d.rectangle([(GX0, max(GY0, int(ys_grid[idx + 1]))),
-                             (GX1, min(GY1, int(ys_grid[idx])))], fill=BAND_ALT)
+            d.rectangle([(GX0, max(GY0, int(ys_grid[idx + 1]))),
+                         (GX1, min(GY1, int(ys_grid[idx])))], fill=BAND_WHITE if idx % 2 == 0 else BAND_BLACK)
 
         for m in notes_m:
             y = self.y_of(m)
@@ -113,42 +143,12 @@ class ComparePanel:
         w = w[~np.isnan(w)]
         return float(np.median(w)) if len(w) else None
 
-    def _collect_runs(self, i: int, now: float) -> list[list[tuple[int, int, tuple[int, int, int]]]]:
-        d = self.d[i]
-        col = COLORS[i]
-        t0 = now - WINDOW_S * PLAYHEAD
-        a, b = np.searchsorted(d.times, [t0, now])
-        if b - a < 2:
-            return []
-        ts = d.times[a:b]
-        ms = self.smooth[i][a:b]
-        runs: list[list[tuple[int, int, tuple[int, int, int]]]] = []
-        cur: list[tuple[int, int, tuple[int, int, int]]] = []
-        pm: float | None = None
-        for k in range(0, len(ts), 2):
-            m = float(ms[k])
-            if np.isnan(m) or (pm is not None and abs(m - pm) > 3.0):
-                if len(cur) >= 2:
-                    runs.append(cur)
-                cur = []
-                if np.isnan(m):
-                    pm = None
-                    continue
-            px = int(round(self.x_of(float(ts[k]), now)))
-            py = int(round(max(GY0 - 10, min(GY1 + 10, self.y_of(m)))))
-            if not cur or (px, py) != (cur[-1][0], cur[-1][1]):
-                cur.append((px, py, col))
-            pm = m
-        if len(cur) >= 2:
-            runs.append(cur)
-        return runs
-
     def frame(self, now: float) -> Image.Image:
         img = self.bg.copy()
         arr = np.asarray(img).copy()
         for i in (0, 1):
-            draw_neon_curves(arr, self._collect_runs(i, now), GX0, GY0, GX1, GY1,
-                             fill_alpha=0.14, bloom_strength=0.60, width=6)
+            runs = _collect_dual_runs(self, self.d[i], self.smooth[i], COLORS[i], GX0, GY0, GY1, now)
+            draw_neon_curves(arr, runs, GX0, GY0, GX1, GY1, fill_alpha=0.14, bloom_strength=0.60, width=6)
         img = Image.fromarray(arr, "RGB")
         dr = ImageDraw.Draw(img, "RGBA")
 
@@ -207,8 +207,154 @@ class ComparePanel:
         return img.convert("RGB")
 
 
-def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:
-    return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps),
+class CompareBattleBar:
+    """Thanh đối đầu 1080x440 đặt giữa màn hình chia đôi (Ca sĩ A ở trên / Ca sĩ B ở dưới)."""
+
+    BX0, BX1 = 84, 1044
+    BY0, BY1 = 86, 316
+
+    def __init__(self, a: PanelData, b: PanelData, labels: tuple[str, str], turn_s: float = 6.0):
+        self.d = (a, b)
+        self.smooth = (smooth_midi_curve(a.midi), smooth_midi_curve(b.midi))
+        self.labels = labels
+        self.turn_s = max(1.0, turn_s)
+        self.y_lo = min(a.y_lo, b.y_lo)
+        self.y_hi = max(a.y_hi, b.y_hi)
+        self.duration = a.duration
+        self.f_name = F_XB(22)
+        self.f_live = F_XB(36)
+        self.f_vs = F_XB(20)
+        self.f_stat = F_XB(34)
+        self.f_lbl = F_B(18)
+        self.f_tag = F_XB(18)
+        self.bg = self._static()
+
+    def y_of(self, m: float) -> float:
+        span = max(1e-6, self.y_hi - self.y_lo)
+        return self.BY1 - ((m - self.y_lo) / span) * (self.BY1 - self.BY0)
+
+    def x_of(self, t: float, now: float) -> float:
+        t0 = now - WINDOW_S * PLAYHEAD
+        return self.BX0 + (t - t0) / WINDOW_S * (self.BX1 - self.BX0)
+
+    def _static(self) -> Image.Image:
+        img = Image.new("RGB", (W, BH), BG)
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle([(28, self.BY0 - 10), (W - 28, self.BY1 + 10)], radius=16, fill=PANEL,
+                            outline=mix(LINE, TEXT, 0.10), width=1)
+        fl = F_XB(17)
+        notes_m = [m for m in range(int(np.ceil(self.y_lo)), int(np.floor(self.y_hi)) + 1)
+                   if m % 12 in (0, 2, 4, 5, 7, 9, 11)]
+        ys = [self.y_of(m) for m in notes_m]
+        for idx in range(len(notes_m) - 1):
+            d.rectangle([(self.BX0, max(self.BY0, int(ys[idx + 1]))),
+                         (self.BX1, min(self.BY1, int(ys[idx])))],
+                        fill=BAND_WHITE if idx % 2 == 0 else BAND_BLACK)
+        for m in notes_m:
+            y = self.y_of(m)
+            is_c = m % 12 == 0
+            d.line([(self.BX0, y), (self.BX1, y)], fill=mix(LINE, TEXT, 0.25) if is_c else LINE, width=2 if is_c else 1)
+            if m % 12 in (0, 5, 7):
+                d.text((34, y - 10), note_name(m), font=fl, fill=TEXT if is_c else MUTED)
+        d.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
+        return img
+
+    def _current(self, i: int, now: float) -> float | None:
+        d = self.d[i]
+        a, b = np.searchsorted(d.times, [now - 0.10, now + 0.02])
+        w = self.smooth[i][a:b]
+        w = w[~np.isnan(w)]
+        return float(np.median(w)) if len(w) else None
+
+    def frame(self, now: float) -> Image.Image:
+        img = self.bg.copy()
+        arr = np.asarray(img).copy()
+        for i in (0, 1):
+            runs = _collect_dual_runs(self, self.d[i], self.smooth[i], COLORS[i],
+                                      self.BX0, self.BY0, self.BY1, now)
+            draw_neon_curves(arr, runs, self.BX0, self.BY0, self.BX1, self.BY1,
+                             fill_alpha=0.14, bloom_strength=0.58, width=5)
+        img = Image.fromarray(arr, "RGB")
+        dr = ImageDraw.Draw(img, "RGBA")
+
+        turn_a = (now % (2.0 * self.turn_s)) < self.turn_s
+        act_col = COLORS[0] if turn_a else COLORS[1]
+        # Viền sáng cạnh trên khi lượt A (video trên), cạnh dưới khi lượt B (video dưới).
+        dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 245 if turn_a else 55))
+        dr.rectangle([(0, BH - 5), (W, BH)], fill=(*COLORS[1], 245 if not turn_a else 55))
+
+        # Thanh VS trung tâm.
+        vs_txt = "▲ A ĐANG HÁT" if turn_a else "▼ B ĐANG HÁT"
+        vw = self.f_vs.getlength(vs_txt) + 34
+        dr.rounded_rectangle([(W // 2 - vw / 2, 16), (W // 2 + vw / 2, 58)], radius=18, fill=(*act_col, 240))
+        dr.text((W // 2 - self.f_vs.getlength(vs_txt) / 2, 23), vs_txt, font=self.f_vs, fill=BG)
+
+        # Nhãn tên + nốt hiện tại cho A (trái) và B (phải).
+        cur_a, cur_b = self._current(0, now), self._current(1, now)
+        name_a = _fit(self.f_name, f"A · {self.labels[0]}", 260)
+        dr.text((32, 22), name_a, font=self.f_name, fill=COLORS[0] if turn_a else MUTED)
+        na_txt = note_name(cur_a) if cur_a is not None else "–"
+        dr.text((W // 2 - vw / 2 - 18 - self.f_live.getlength(na_txt), 14), na_txt, font=self.f_live, fill=COLORS[0])
+
+        name_b = _fit(self.f_name, f"B · {self.labels[1]}", 260)
+        dr.text((W - 32 - self.f_name.getlength(name_b), 22), name_b, font=self.f_name,
+                fill=COLORS[1] if not turn_a else MUTED)
+        nb_txt = note_name(cur_b) if cur_b is not None else "–"
+        dr.text((W // 2 + vw / 2 + 18, 14), nb_txt, font=self.f_live, fill=COLORS[1])
+
+        # Playhead + chấm nốt.
+        xh = self.BX0 + PLAYHEAD * (self.BX1 - self.BX0)
+        dr.line([(xh, self.BY0 - 6), (xh, self.BY1 + 6)], fill=(255, 255, 255, 76), width=2)
+        for i, cur in enumerate((cur_a, cur_b)):
+            if cur is not None:
+                y = self.y_of(cur)
+                col = COLORS[i]
+                for r, a in ((18, 55), (11, 140), (6, 255)):
+                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=(255, 255, 255, 255) if r == 6 else (*col, a))
+
+        last_y = None
+        for i in (0, 1):
+            pk = self.d[i].peak
+            if pk is None or now < pk.start:
+                continue
+            x, y = self.x_of(pk.start, now), self.y_of(pk.midi)
+            if not self.BX0 - 20 <= x <= self.BX1 - 40:
+                continue
+            tag = f"{'AB'[i]} ĐỈNH {pk.name}"
+            tw = self.f_tag.getlength(tag) + 18
+            tx = min(max(self.BX0, x), self.BX1 - tw)
+            ty = max(self.BY0 + 2, y - 34)
+            if last_y is not None and abs(ty - last_y) < 30:
+                ty = ty + 32 if ty + 62 < self.BY1 else ty - 32
+            last_y = ty
+            dr.rounded_rectangle([(tx, ty), (tx + tw, ty + 26)], radius=8,
+                                 fill=(14, 16, 30, 230), outline=(*COLORS[i], 235), width=2)
+            dr.text((tx + 9, ty + 2), tag, font=self.f_tag, fill=COLORS[i])
+
+        # Bảng tỉ số 2 bên (A trái | B phải).
+        for i in (0, 1):
+            d = self.d[i]
+            done = [e for e in d.events if e.end <= now]
+            high = max(done, key=lambda e: e.midi, default=None)
+            hold = max((e.hold for e in done), default=0.0)
+            active_box = (i == 0 and turn_a) or (i == 1 and not turn_a)
+            x0 = 32 if i == 0 else 556
+            dr.rounded_rectangle([(x0, 328), (x0 + 492, 418)], radius=16, fill=PANEL,
+                                 outline=(*COLORS[i], 220 if active_box else 75), width=2 if active_box else 1)
+            dr.text((x0 + 18, 336), f"ĐỈNH {'AB'[i]}", font=self.f_lbl, fill=MUTED)
+            dr.text((x0 + 18, 362), high.name if high else "–", font=self.f_stat,
+                    fill=HOT if (d.peak is not None and now >= d.peak.start) else COLORS[i])
+            dr.text((x0 + 240, 336), "GIỮ HƠI", font=self.f_lbl, fill=MUTED)
+            dr.text((x0 + 240, 362), f"{hold:.1f}s" if hold else "–", font=self.f_stat, fill=TEXT)
+
+        k = min(1.0, now / self.duration) if self.duration else 0.0
+        if k > 0:
+            dr.rounded_rectangle([(32, 428), (32 + (W - 64) * k, 434)], radius=3, fill=act_col)
+        return img.convert("RGB")
+
+
+def _encoder_cmd(fps: int, out: Path | str, nthreads: int, *, w: int = W, h: int = H) -> list[str]:
+    return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
             "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
             *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)]
 
@@ -226,7 +372,7 @@ def _encode_segment(args: tuple) -> str:
 
 
 def render_compare(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str], fps: int = 30) -> Path:
-    """Video 1080x1920 không tiếng, dài a.duration giây; hai giọng cùng trục nốt (hợp hai khoảng y)."""
+    """Video 1080x1920 không tiếng (fallback khi thiếu nguồn video); hai giọng cùng trục nốt."""
     from .threads import effective
 
     out = Path(out)
@@ -249,4 +395,44 @@ def render_compare(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str
                             "-c", "copy", str(out)])
         if r.returncode != 0:
             raise RuntimeError("ffmpeg lỗi khi nối các đoạn panel so sánh")
+    return out
+
+
+def _bar_frames(a: PanelData, b: PanelData, labels, turn_s: float, lo: int, hi: int, fps: int):
+    bar = CompareBattleBar(a, b, labels, turn_s=turn_s)
+    for i in range(lo, hi):
+        yield bar.frame(i / fps).tobytes()
+
+
+def _encode_bar_segment(args: tuple) -> str:
+    a, b, labels, turn_s, lo, hi, fps, seg, nthreads = args
+    _encode(_bar_frames(a, b, labels, turn_s, lo, hi, fps), _encoder_cmd(fps, seg, nthreads, w=W, h=BH))
+    return seg
+
+
+def render_battle_bar(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str],
+                      turn_s: float = 6.0, fps: int = 30) -> Path:
+    """Thanh battle 1080x440 không tiếng đặt giữa split-screen ca sĩ A (trên) và B (dưới)."""
+    from .threads import effective
+
+    out = Path(out)
+    n = int(round(a.duration * fps))
+    workers = panel_workers(n)
+    cap = effective()
+    if workers <= 1:
+        _encode(_bar_frames(a, b, labels, turn_s, 0, n, fps), _encoder_cmd(fps, out, cap, w=W, h=BH))
+        return out
+    per = max(1, cap // workers) if cap > 0 else 2
+    bounds = [n * i // workers for i in range(workers + 1)]
+    with tempfile.TemporaryDirectory(prefix="cmpbar_", dir=out.parent) as tmp:
+        jobs = [(a, b, labels, turn_s, bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per)
+                for i in range(workers)]
+        with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:
+            segs = pool.map(_encode_bar_segment, jobs, chunksize=1)
+        lst = Path(tmp) / "list.txt"
+        lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+                            "-c", "copy", str(out)])
+        if r.returncode != 0:
+            raise RuntimeError("ffmpeg lỗi khi nối thanh battle compare")
     return out

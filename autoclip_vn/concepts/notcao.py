@@ -35,7 +35,7 @@ from . import _audio_opts
 
 console = Console()
 VOCALS_VERSION = 1
-PITCH_VERSION = 1
+PITCH_VERSION = 2
 
 
 def make_opts(raw: dict) -> HNOptions:

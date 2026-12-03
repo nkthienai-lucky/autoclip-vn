@@ -209,7 +209,8 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
             parts.append("[bc][fc]overlay=0:0,format=yuv420p[vc]")
     else:
         ins = "".join(f"[v{i}]" for i in range(n))
-        parts.append(f"{ins}concat=n={n}:v=1:a=0[vc]")
+        eq = ",eq=contrast=1.05:saturation=1.12" if plan.style == "modern" else ""
+        parts.append(f"{ins}concat=n={n}:v=1:a=0{eq}[vc]")
 
     cur = "vc"
     if i_frame is not None:
@@ -217,8 +218,8 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
         cur = "vf"
     if i_card is not None:
         fd = 0.35
-        x = str(a.margin_x) if a.card_x == "left" else "(W-w)/2"
-        y = max(0, min(a.card_y - gfx.card_h // 2, plan.height - gfx.card_h))
+        x = str(a.margin_x) if (plan.style == "classic" and a.card_x == "left") else "(W-w)/2"
+        y = max(36, int(a.h * 0.07)) if plan.style == "modern" else max(0, min(a.card_y - gfx.card_h // 2, plan.height - gfx.card_h))
         parts.append(
             f"[{i_card}:v]format=rgba,fade=t=in:st=0:d={fd}:alpha=1,"
             f"fade=t=out:st={max(0.0, card_end - fd):.3f}:d={fd}:alpha=1[cd]"
@@ -331,7 +332,8 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
         ins = "".join(f"[v{i}]" for i in range(n))
         parts.append(f"{ins}concat=n={n}:v=1:a=0[vc0]")
     # Nguồn hụt vài khung ở cuối (EOF) thì lặp khung cuối; -frames:v chốt đúng số khung.
-    parts.append("[vc0]tpad=stop_mode=clone:stop_duration=1[vc]")
+    eq = ",eq=contrast=1.05:saturation=1.12" if plan.style == "modern" else ""
+    parts.append(f"[vc0]tpad=stop_mode=clone:stop_duration=1{eq}[vc]")
 
     cur = "vc"
     if i_frame is not None:
@@ -339,8 +341,8 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
         cur = "vf"
     if i_card is not None:
         fd = 0.35
-        x = str(a.margin_x) if a.card_x == "left" else "(W-w)/2"
-        y = max(0, min(a.card_y - gfx.card_h // 2, H - gfx.card_h))
+        x = str(a.margin_x) if (plan.style == "classic" and a.card_x == "left") else "(W-w)/2"
+        y = max(36, int(a.h * 0.07)) if plan.style == "modern" else max(0, min(a.card_y - gfx.card_h // 2, H - gfx.card_h))
         parts.append(
             f"[{i_card}:v]format=rgba,fade=t=in:st=0:d={fd}:alpha=1,"
             f"fade=t=out:st={max(0.0, card_end - fd):.3f}:d={fd}:alpha=1,"

@@ -130,10 +130,13 @@ class EditPlan(BaseModel):
     height: int = 1920
     fps: int = 30
     layout: Literal["fill", "stack"] = "fill"
+    style: Literal["classic", "modern"] = "classic"
     segments: list[Segment]
     hook_card: HookCard | None = None
     brand: Brand = Brand()
     lines: list[LyricLine] = Field(default=[], description="Lời theo câu, thời gian theo timeline đầu ra")
+    words: list[Word] = Field(default=[], description="Từ hát có timestamp theo timeline đầu ra")
+    downbeats: list[float] = Field(default=[], description="Mốc phách mạnh theo timeline đầu ra")
     lyrics_source: Literal["youtube", "whisper", "none"] = "none"
     tracks: dict[str, list[LyricLine]] = {}
     burn_lang: str = ""

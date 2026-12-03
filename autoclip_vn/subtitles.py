@@ -332,9 +332,137 @@ def build_ass(plan: EditPlan, aspect: aspects.Aspect | str | None = None,
     return subs
 
 
+def _karaoke_wrapped(words: list[Word], base: float, font: ImageFont.FreeTypeFont, max_w: int) -> str:
+    """Tạo chuỗi ASS \\kf theo từng từ và tự ngắt dòng khi dài quá max_w."""
+    lines_idx: list[list[int]] = []
+    cur_idx: list[int] = []
+    cur_txt = ""
+    for i, w in enumerate(words):
+        trial = f"{cur_txt} {w.w}".strip()
+        if cur_idx and _length(font, trial) > max_w:
+            lines_idx.append(cur_idx)
+            cur_idx, cur_txt = [i], w.w
+        else:
+            cur_idx.append(i)
+            cur_txt = trial
+    if cur_idx:
+        lines_idx.append(cur_idx)
+    if len(lines_idx) > 2:
+        lines_idx = [lines_idx[0], [i for row in lines_idx[1:] for i in row]]
+    cur = 0
+    out_lines: list[str] = []
+    for row in lines_idx:
+        parts: list[str] = []
+        for j, wi in enumerate(row):
+            w = words[wi]
+            s = max(cur, round((w.start - base) * 100))
+            e = max(s + 1, round((w.end - base) * 100))
+            if s > cur:
+                parts.append(rf"{{\k{s - cur}}}")
+            parts.append(rf"{{\kf{e - s}}}{_esc(w.w)}" + (" " if j + 1 < len(row) else ""))
+            cur = e
+        out_lines.append("".join(parts))
+    return r"\N".join(out_lines)
+
+
+def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricLine], fc: FontChoice,
+                      use_lang: str) -> pysubs2.SSAFile:
+    """ASS phong cách hiện đại: tiêu đề tự ẩn sau 3.6s + lời sans-serif nổi từng từ (karaoke sweep) + chớp phách."""
+    sans_xbold = FONTS_DIR / "BeVietnamPro-ExtraBold.ttf"
+    font_name = fc.name if (use_lang and fc.name != "DejaVu Serif") else "Be Vietnam Pro ExtraBold"
+    subs = pysubs2.SSAFile()
+    subs.info.update({"PlayResX": str(plan.width), "PlayResY": str(plan.height),
+                      "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
+    dark = pysubs2.Color(10, 11, 20, 70)
+    k_scale = min(plan.width / 1080, plan.height / 1920)
+    t_fs = max(28, round(46 * max(0.72, k_scale)))
+    l_fs = max(32, round(a.lyric_fs * 1.15))
+
+    subs.styles["Title"] = pysubs2.SSAStyle(
+        fontname=font_name, fontsize=t_fs, bold=True, primarycolor=WHITE, outlinecolor=dark, backcolor=dark,
+        outline=3.5, shadow=2, alignment=pysubs2.Alignment.BOTTOM_CENTER, marginl=64, marginr=64,
+    )
+    subs.styles["Lyric"] = pysubs2.SSAStyle(
+        fontname=font_name, fontsize=l_fs, bold=True, primarycolor=GOLD, secondarycolor=WHITE,
+        outlinecolor=dark, backcolor=dark, outline=4.2, shadow=2, alignment=pysubs2.Alignment.BOTTOM_CENTER,
+        marginl=68, marginr=68,
+    )
+    subs.styles["Flash"] = pysubs2.SSAStyle(
+        fontname=font_name, fontsize=20, primarycolor=WHITE, outline=0, shadow=0,
+        alignment=pysubs2.Alignment.TOP_LEFT,
+    )
+
+    hook_end = plan.hook_card.end if plan.hook_card else 0.0
+    title_y = round(plan.height * 0.90)
+    lyric_y = round(plan.height * (0.83 if plan.height > plan.width else 0.91))
+    lyric_w = plan.width - 136
+    title_w = plan.width - 140
+    native = a.ratio == "9:16"
+    ly_font = _font(sans_xbold, l_fs)
+
+    # Tiêu đề bài hát hiện tinh tế 3.6 giây đầu mỗi đoạn rồi tự ẩn nhường khung hình cho ca sĩ.
+    for seg in plan.segments:
+        start = max(seg.start, hook_end * 0.25 if len(plan.segments) == 1 and seg.start == 0 else seg.start)
+        end = min(seg.end, start + 3.6)
+        if end - start < 0.8:
+            continue
+        fs, title, _ = _place(_esc(seg.title.upper()), sans_xbold, title_w, t_fs, 2, native=native)
+        sz = "" if fs == t_fs else rf"\fs{fs}"
+        txt = rf"{{\an2\pos({plan.width // 2},{title_y})\fad(220,450){sz}}}{title}"
+        if seg.subtitle:
+            sub_fs = max(20, round(t_fs * 0.62))
+            _, sub, _ = _place(_esc(seg.subtitle), sans_xbold, title_w, sub_fs, 1, native=native)
+            txt += rf"\N{{\c&H4CA8E8&\fs{sub_fs}}}{sub}"
+        subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(end * 1000), style="Title", text=txt))
+
+    # Lời bài hát pop từng từ (nếu khớp từ có timestamp và không phải bản dịch khác ngôn ngữ).
+    for ln in lyric_list:
+        s = ln.start
+        if ln.end - s < 0.3:
+            continue
+        w_slice = [w for w in plan.words if s - 0.12 <= w.start <= ln.end + 0.12] if (not use_lang and plan.words) else []
+        anim = r"\fad(80,80)\fscx93\fscy93\t(0,120,\fscx103\fscy103)\t(120,230,\fscx100\fscy100)"
+        if len(w_slice) >= 2:
+            body = _karaoke_wrapped(w_slice, s, ly_font, lyric_w)
+            subs.append(pysubs2.SSAEvent(
+                start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
+                text=rf"{{\an2\pos({plan.width // 2},{lyric_y}){anim}}}{body}",
+            ))
+        else:
+            fs, line, _ = _place(_esc(ln.text), sans_xbold, lyric_w, l_fs, 2, native=native)
+            sz = "" if fs == l_fs else rf"\fs{fs}"
+            subs.append(pysubs2.SSAEvent(
+                start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
+                text=rf"{{\an2\pos({plan.width // 2},{lyric_y}){anim}{sz}\c&HFFFFFF&}}{line}",
+            ))
+
+    # Nháy ánh sáng siêu nhẹ theo downbeat (chỉ từ giây thứ 2 trở đi, cách nhau >= 2.2s).
+    last_db = -9.0
+    for db_t in plan.downbeats:
+        if db_t < max(2.0, hook_end) or db_t > plan.duration - 0.8 or db_t - last_db < 2.2:
+            continue
+        last_db = db_t
+        pulse = (rf"{{\an7\pos(0,0)\p1\bord0\shad0\1c&HFFFFFF&\alpha&HE0&\t(0,220,\alpha&HFF&)}}"
+                 f"m 0 0 l {plan.width} 0 {plan.width} {plan.height} 0 {plan.height}")
+        subs.append(pysubs2.SSAEvent(start=int(db_t * 1000), end=int((db_t + 0.24) * 1000), style="Flash", text=pulse))
+    return subs
+
+
 def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: str | None = None,
                warnings: list[str] | None = None) -> pysubs2.SSAFile:
     a = aspect or aspects.for_size(plan.width, plan.height)
+    use_lang = (lang or "").strip().lower()
+    fc = font_for(use_lang or None)
+    if use_lang and not fc.available and warnings is not None:
+        warnings.append(f"Thiếu font hệ thống cho '{use_lang}', dùng tạm {fc.name}")
+    if use_lang and use_lang in plan.tracks:
+        lyric_list = plan.tracks[use_lang]
+    else:
+        if use_lang and warnings is not None:
+            warnings.append(f"Không có track phụ đề '{use_lang}', dùng ngôn ngữ gốc")
+        lyric_list = plan.lines
+    if plan.style == "modern":
+        return _build_modern_ass(plan, a, lyric_list, fc, use_lang)
     layout = aspects.resolve_layout(a, plan.layout)
     title_y, lyric_y = a.title_y[layout], a.lyric_y[layout]
     lyric_margin = a.margin_x + 10
@@ -353,17 +481,6 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: st
     native = a.ratio == "9:16"
     title_w = plan.width - 2 * a.margin_x
     lyric_w = plan.width - 2 * lyric_margin
-
-    use_lang = (lang or "").strip().lower()
-    fc = font_for(use_lang or None)
-    if use_lang and not fc.available and warnings is not None:
-        warnings.append(f"Thiếu font hệ thống cho '{use_lang}', dùng tạm {fc.name}")
-    if use_lang and use_lang in plan.tracks:
-        lyric_list = plan.tracks[use_lang]
-    else:
-        if use_lang and warnings is not None:
-            warnings.append(f"Không có track phụ đề '{use_lang}', dùng ngôn ngữ gốc")
-        lyric_list = plan.lines
 
     subs = pysubs2.SSAFile()
     subs.info["PlayResX"] = str(plan.width)

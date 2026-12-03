@@ -316,7 +316,8 @@ def test_pick_window_res_cheap_when_full_refine_cached_and_cpu_variant_reuses_it
         assert notcao._refine_model(ctx, win, False) == "tiny"  # CPU, không có full: tiny
     start, dur, prefix, tag = notcao._refine_args(win, False)
     inputs = {"model": "full", "start": engine.f3(start), "duration": engine.f3(dur), "src": tag}
-    ctx.store.get_or_build("fp_x", "pitch", 1, inputs, lambda t: np.savez_compressed(t, t=[0.0], f0=[0.0], conf=[0.0]),
+    ctx.store.get_or_build("fp_x", "pitch", notcao.PITCH_VERSION, inputs,
+                           lambda t: np.savez_compressed(t, t=[0.0], f0=[0.0], conf=[0.0]),
                            filename="pitch.npz")
     r = notcao.pick_window_res(ctx)
     assert r.gpu_mb == 0  # đã có full: không cần GPU

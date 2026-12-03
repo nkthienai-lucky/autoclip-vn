@@ -233,7 +233,7 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
     if card and gfx_hash.get("hook_card.png") and k0 < frame_at(card.end, fps):
         # Pha của thẻ (khung đầu khối tính từ đầu thẻ) và độ dài thẻ quyết định độ mờ dần ở từng khung.
         gfx["card"] = {"png": gfx_hash["hook_card.png"], "phase": k0, "end": _f(card.end)}
-    return {
+    out = {
         "clips": json.dumps(clips, sort_keys=True, separators=(",", ":")),
         "frames": chunk.frames,
         "ass": _sha(ass_text),
@@ -249,6 +249,9 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
         "render_version": RENDER_VERSION,
         "env": env_fingerprint(),
     }
+    if plan.style != "classic":
+        out["style"] = plan.style
+    return out
 
 
 def chunk_key(inputs: dict) -> str:
@@ -280,12 +283,12 @@ def _ensure_gfx(plan: EditPlan, a: aspects.Aspect, layout: str, gdir: Path):
     gdir.mkdir(parents=True, exist_ok=True)
     frame = gdir / "frame.png"
     if not frame.is_file():
-        atomic_replace(frame, lambda tmp: frame_overlay(plan.brand, tmp, aspect=a))
+        atomic_replace(frame, lambda tmp: frame_overlay(plan.brand, tmp, aspect=a, style=plan.style))
     card_png, card_h = None, 0
     if plan.hook_card:
         card_png = gdir / "hook_card.png"
         if not card_png.is_file():
-            atomic_replace(card_png, lambda tmp: hook_card(plan.hook_card, plan.brand, tmp, aspect=a))
+            atomic_replace(card_png, lambda tmp: hook_card(plan.hook_card, plan.brand, tmp, aspect=a, style=plan.style))
         with Image.open(card_png) as im:
             card_h = im.height
     mask = None

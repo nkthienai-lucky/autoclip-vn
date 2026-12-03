@@ -29,6 +29,19 @@ def note_name(m: float) -> str:
     return f"{NAMES[k % 12]}{k // 12 - 1}"
 
 
+def vocal_register(m: float) -> tuple[str, tuple[int, int, int]]:
+    """Phân loại âm khu giọng hát chuẩn pop/contemporary kèm màu nhấn."""
+    if m < 55.0:
+        return "TRẦM · CHEST", (61, 214, 255)
+    if m < 66.0:
+        return "CHEST / MIX", (120, 178, 255)
+    if m < 73.0:
+        return "HIGH MIX", (255, 86, 148)
+    if m < 81.0:
+        return "HEAD / FALSETTO", (255, 178, 61)
+    return "WHISTLE", (255, 232, 140)
+
+
 @dataclass
 class NoteEvent:
     start: float
@@ -73,8 +86,8 @@ def median_smooth(x: np.ndarray, k: int = 5) -> np.ndarray:
 
 
 def sustained_notes(times: np.ndarray, midi: np.ndarray, min_hold: float = 0.35,
-                    tol: float = 0.6, max_gap: float = 0.08) -> list[NoteEvent]:
-    """Các đoạn giọng giữ ổn định quanh một cao độ (lệch <= tol bán cung) trong >= min_hold giây."""
+                    tol: float = 0.78, max_gap: float = 0.08) -> list[NoteEvent]:
+    """Các đoạn giọng giữ ổn định quanh một cao độ (chịu được ngân rung vibrato tự nhiên) trong >= min_hold giây."""
     events: list[NoteEvent] = []
     seg: list[int] = []
 
@@ -92,7 +105,7 @@ def sustained_notes(times: np.ndarray, midi: np.ndarray, min_hold: float = 0.35,
                 seg = []
             continue
         if seg:
-            ref = float(np.median(midi[seg[-8:]]))
+            ref = float(np.median(midi[seg[-15:]]))
             if abs(m - ref) > tol:
                 flush()
                 seg = []

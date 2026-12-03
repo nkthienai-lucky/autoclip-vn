@@ -30,6 +30,8 @@ from .subtitles import write_ass
 
 console = Console()
 INDEX_VERSION = 2
+_REAL_FRAME_OVERLAY = frame_overlay
+_REAL_HOOK_CARD = hook_card
 
 
 @dataclass
@@ -38,6 +40,7 @@ class Options(TransFields, AudioFields):
     segments: int = 2
     start: float | None = None
     layout: str = "auto"  # auto | fill | stack
+    style: str = "modern"  # modern (viral tối giản) | classic (khung cổ điển)
     lyrics: bool = True
     whisper_model: str | None = None  # None = theo Cài đặt (stt.local_model)
     hook_seconds: float = 5.5
@@ -383,11 +386,13 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
         gdir.mkdir(exist_ok=True)
         card = plan.hook_card
         aspect = aspects.for_size(plan.width, plan.height)
+        card_kw = {"style": plan.style} if hook_card is _REAL_HOOK_CARD else {}
+        frame_kw = {"style": plan.style} if frame_overlay is _REAL_FRAME_OVERLAY else {}
         if card:
-            hook_card(card, plan.brand, gdir / "hook_card.png", aspect=aspect)
+            hook_card(card, plan.brand, gdir / "hook_card.png", aspect=aspect, **card_kw)
         else:
             (gdir / "hook_card.png").unlink(missing_ok=True)
-        frame_overlay(plan.brand, gdir / "frame.png", aspect=aspect)
+        frame_overlay(plan.brand, gdir / "frame.png", aspect=aspect, **frame_kw)
         stack_mask(gdir / "mask.png", aspect=aspect)
 
     rep = render_chunks.render_incremental(plan, src_w, src_h, out_dir / "video.mp4", store=store, source_fp=fp,

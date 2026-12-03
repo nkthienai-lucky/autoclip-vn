@@ -114,13 +114,16 @@ def build_karaoke_ass(words: list[Word], title: str, subtitle: str, duration: fl
         if i > 0:
             prev_txt = " ".join(_esc(w.w) for w in groups[i - 1])
             subs.append(pysubs2.SSAEvent(start=s, end=end, style="PrevLine",
-                                         text=r"{\pos(540,1110)\fad(100,100)}" + prev_txt))
-        subs.append(pysubs2.SSAEvent(start=s, end=end, style="Karaoke",
-                                     text=r"{\pos(540,1245)\fad(120,120)}" + karaoke_text(g, s / 1000)))
+                                         text=r"{\pos(540,1105)\blur2.0\fad(90,90)}" + prev_txt))
+        subs.append(pysubs2.SSAEvent(
+            start=s, end=end, style="Karaoke",
+            text=r"{\pos(540,1245)\fad(100,100)\fscx94\fscy94\t(0,150,\fscx103\fscy103)\t(150,280,\fscx100\fscy100)}"
+                 + karaoke_text(g, s / 1000)
+        ))
         if i + 1 < len(groups):
             next_txt = " ".join(_esc(w.w) for w in groups[i + 1])
             subs.append(pysubs2.SSAEvent(start=s, end=end, style="NextLine",
-                                         text=r"{\pos(540,1380)\fad(100,100)}" + next_txt))
+                                         text=r"{\pos(540,1385)\blur2.0\fad(90,90)}" + next_txt))
     subs.save(str(out), encoding="utf-8")
     return out
 
@@ -216,6 +219,27 @@ def _require_audio(path: Path) -> None:
         raise RuntimeError("Nguồn không có luồng âm thanh — không thể dựng lyric video")
 
 
+def _card_masks(out_dir: Path, x: int = 80, y: int = 380, w: int = 920, h: int = 518, r: int = 34) -> tuple[Path, Path]:
+    """Tạo mặt nạ bo góc mềm + bóng đổ kính mờ cho khung MV kiểu Apple Music."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    mask_p = out_dir / "mv_mask.png"
+    shadow_p = out_dir / "mv_shadow.png"
+    m = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(m).rounded_rectangle([(0, 0), (w - 1, h - 1)], radius=r, fill=255)
+    m.save(mask_p)
+
+    sh = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(sh)
+    d.rounded_rectangle([(x - 6, y + 10), (x + w + 6, y + h + 22)], radius=r + 6, fill=(0, 0, 0, 165))
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=18))
+    # Viền kính mảnh quanh khung MV bo góc.
+    ImageDraw.Draw(sh).rounded_rectangle([(x - 2, y - 2), (x + w + 2, y + h + 2)], radius=r + 2,
+                                         outline=(255, 255, 255, 78), width=2)
+    sh.save(shadow_p)
+    return mask_p, shadow_p
+
+
 def _has_video(path: Path) -> bool:
     from ..media import video_info
 
@@ -242,17 +266,23 @@ def render_stage(ctx: Ctx) -> dict:
             "asplit=2[wa][oa];"
             "[wa]showwaves=s=920x96:mode=cline:rate=30:colors=0x3dd6ff|0xe8a84c:scale=sqrt,format=rgba[wv];"
         )
+        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(), "-i", str(bg["path"]),
+               "-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", "-i", str(src_path)]
         if has_vid:
+            mask_p, shadow_p = _card_masks(g["out_dir"])
+            cmd += ["-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", "-i", str(mask_p),
+                    "-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", "-i", str(shadow_p)]
             video_fc = (
                 f"[0:v]setpts=PTS-STARTPTS,scale={OUT_W}:{OUT_H}:flags=bicubic,format=rgba[beat];"
                 "[1:v]setpts=PTS-STARTPTS,fps=30,split=2[mvraw][bgraw];"
                 f"[bgraw]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-                f"gblur=sigma=18,eq=brightness=-0.26:saturation=1.25,scale={OUT_W}:{OUT_H},format=rgba[mvbg];"
-                "[mvbg][beat]blend=all_mode=screen:all_opacity=0.38,"
-                "drawbox=x=76:y=376:w=928:h=526:color=white@0.20:t=fill,"
-                "drawbox=x=78:y=378:w=924:h=522:color=0x0b0b16@0.95:t=fill[amb];"
-                "[mvraw]scale=920:518:force_original_aspect_ratio=increase,crop=920:518,setsar=1,format=rgba[mv];"
-                "[amb][mv]overlay=80:380:shortest=1[b2];"
+                f"gblur=sigma=20,eq=brightness=-0.28:saturation=1.30,scale={OUT_W}:{OUT_H},format=rgba[mvbg];"
+                "[mvbg][beat]blend=all_mode=screen:all_opacity=0.34[amb];"
+                "[amb][3:v]overlay=0:0:shortest=1[ambs];"
+                "[mvraw]scale=920:518:force_original_aspect_ratio=increase,crop=920:518,setsar=1,format=rgba[mvs];"
+                "[2:v]format=gray[mvm];"
+                "[mvs][mvm]alphamerge[mv];"
+                "[ambs][mv]overlay=80:380:shortest=1[b2];"
                 "[b2][wv]overlay=80:920:shortest=1,"
             )
         else:
@@ -267,9 +297,7 @@ def render_stage(ctx: Ctx) -> dict:
             f"afade=t=in:d=0.15,afade=t=out:st={max(0.0, D - 0.8):.3f}:d=0.8,"
             f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]"
         )
-        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(), "-i", str(bg["path"]),
-               "-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", "-i", str(src_path),
-               "-filter_complex", fc, "-map", "[vout]", "-map", "[aout]"]
+        cmd += ["-filter_complex", fc, "-map", "[vout]", "-map", "[aout]"]
 
         def full_cmd(enc, tmp_out):
             return cmd + enc + ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k", "-t", f"{D:.3f}",

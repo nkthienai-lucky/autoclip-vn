@@ -12,19 +12,23 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import pysubs2
 from rich.console import Console
 
 from .. import audiomix, countdown, engine, qa, trace, tts
-from ..analysis.notes import NoteEvent, sustained_notes
+from ..analysis.lyrics import nfc, words_from_json3
+from ..analysis.notes import NoteEvent, sustained_notes, vocal_register
+from ..config import FONTS_DIR
 from ..graph import Ctx, Graph, Stage
 from ..models import Window
 from ..pipeline import slug
-from ..render import _in_threads, _thread_args, crop_box, extract_cover, x_expr
+from ..render import _in_threads, _q, _thread_args, crop_box, extract_cover, x_expr
 from ..res import Res
+from ..subtitles import _esc, words_to_lines
 from . import _audio_opts, notcao
 
 console = Console()
-CARD_S = 1.2  # thời lượng thẻ đếm ngược trước mỗi đoạn
+CARD_S = 0.75  # thẻ đếm ngược nhanh gọn, vào cao trào ngay
 TAIL_S = 2.0  # giữ sau khi nhả nốt
 MIN_HOLD = 0.45  # chỉ xét nốt giữ đủ lâu (như voice_stats)
 OUT_W, OUT_H = 1080, 1920
@@ -131,40 +135,100 @@ def _clip_stage(i: int):
     return run
 
 
-def _seg_cmd(ctx: Ctx, i: int, rank_total: int, clips, win: Window, card_png: Path, badge_png: Path) -> list[str]:
+def _seg_ass(src, i: int, peak: NoteEvent, win: Window, out: Path) -> Path:
+    """Chớp sáng + bật tên nốt lúc chạm đỉnh + lời bài hát đồng bộ trong đoạn."""
+    subs = pysubs2.SSAFile()
+    subs.info.update({"PlayResX": str(OUT_W), "PlayResY": str(OUT_H), "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
+    dark = pysubs2.Color(11, 11, 22, 60)
+    subs.styles["Peak"] = pysubs2.SSAStyle(
+        fontname="Be Vietnam Pro ExtraBold", fontsize=92, primarycolor=pysubs2.Color(76, 194, 242),
+        outlinecolor=dark, backcolor=dark, outline=5, shadow=0, alignment=pysubs2.Alignment.MIDDLE_CENTER)
+    subs.styles["Reg"] = pysubs2.SSAStyle(
+        fontname="Be Vietnam Pro Bold", fontsize=34, primarycolor=pysubs2.Color(255, 255, 255),
+        outlinecolor=dark, backcolor=dark, outline=3, shadow=0, alignment=pysubs2.Alignment.MIDDLE_CENTER)
+    subs.styles["Lyric"] = pysubs2.SSAStyle(
+        fontname="Be Vietnam Pro Bold", fontsize=46, primarycolor=pysubs2.Color(255, 255, 255),
+        outlinecolor=dark, backcolor=dark, outline=3, shadow=0, alignment=pysubs2.Alignment.BOTTOM_CENTER,
+        marginl=72, marginr=72, marginv=150)
+
+    pk_rel = max(0.20, min(win.duration - 0.8, peak.start - win.start))
+    # Chớp sáng cực nhẹ khi chạm đỉnh + bật huy hiệu hạng/nốt/âm khu.
+    flash = (rf"{{\an7\pos(0,0)\p1\bord0\shad0\1c&HFFFFFF&\alpha&H90&\t(0,220,\alpha&HFF&)}}"
+             f"m 0 0 l {OUT_W} 0 {OUT_W} {OUT_H} 0 {OUT_H}")
+    subs.append(pysubs2.SSAEvent(start=int(pk_rel * 1000), end=int((pk_rel + 0.25) * 1000), style="Peak", text=flash))
+    reg_lbl, _ = vocal_register(peak.midi)
+    e_pop = min(win.duration, pk_rel + 1.9)
+    subs.append(pysubs2.SSAEvent(
+        start=int(pk_rel * 1000), end=int(e_pop * 1000), style="Peak",
+        text=rf"{{\pos(540,1260)\fad(80,240)\fscx68\fscy68\t(0,150,\fscx108\fscy108)\t(150,280,\fscx100\fscy100)}}"
+             + f"#{i} · {_esc(peak.name)}"
+    ))
+    subs.append(pysubs2.SSAEvent(
+        start=int(pk_rel * 1000), end=int(e_pop * 1000), style="Reg",
+        text=r"{\pos(540,1348)\fad(100,240)}" + _esc(f"{reg_lbl} · {peak.hold:.1f}s")
+    ))
+    if src.subtitle_path:
+        words = words_from_json3(Path(src.subtitle_path), win.start, win.end)
+        for ln in words_to_lines(words):
+            if ln.end - ln.start >= 0.45:
+                subs.append(pysubs2.SSAEvent(start=int(ln.start * 1000), end=int(ln.end * 1000), style="Lyric",
+                                             text=r"{\fad(80,80)}" + _esc(nfc(ln.text))))
+    subs.save(str(out), encoding="utf-8")
+    return out
+
+
+def _seg_cmd(ctx: Ctx, i: int, rank_total: int, clips, win: Window, card_png: Path, badge_png: Path,
+             ass_path: Path) -> list[str]:
     src = ctx.results["audio_analysis"].source
     video = str(src.video_path)
     D = win.duration
     t = _in_threads()
+    bx, by, bw, bh = src.content_box or (0, 0, src.width, src.height)
+    pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (src.width, src.height) else ""
+    sfx = (f"aevalsrc=0.30*sin(2*PI*(115*exp(-4.5*t)+46)*t)*exp(-2.8*t)"
+           f"+0.12*sin(2*PI*(320+460*t)*t)*min(1\\,t/0.2)*exp(-1.5*t):s=48000:d={CARD_S:.3f}")
     cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(),
            "-loop", "1", "-framerate", "30", "-t", f"{CARD_S:.3f}", *t, "-i", str(card_png),
            "-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", *t, "-i", str(badge_png)]
-    for c in clips:
-        cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", *t, "-i", video]
-    cmd += ["-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", video,
-            "-f", "lavfi", "-t", f"{CARD_S:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-    n = len(clips)
-    bx, by, bw, bh = src.content_box or (0, 0, src.width, src.height)
-    parts = []
-    for k, c in enumerate(clips):
-        cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
-        cw, ch, x, y = crop_box(bw, bh, cx, OUT_W, OUT_H)
-        xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, OUT_W, OUT_H, x)
-        pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (src.width, src.height) else ""
-        parts.append(f"[{k + 2}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
-                     f"crop={cw}:{ch}:{xe}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,format=yuv420p[v{k}]")
-    parts.append("".join(f"[v{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=0[body]")
-    parts.append("[1:v]format=rgba,setpts=PTS-STARTPTS[bd];[body][bd]overlay=0:0:shortest=1,format=yuv420p[clipv]")
+    parts: list[str] = []
+
+    if notcao._is_contiguous(clips, win.start, D):
+        cmd += ["-ss", f"{clips[0].src_in:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", video,
+                "-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", video,
+                "-f", "lavfi", "-t", f"{CARD_S:.3f}", "-i", sfx]
+        keys = notcao._smooth_track(clips)
+        cw, ch, x, y = crop_box(bw, bh, keys[0][1], OUT_W, OUT_H)
+        xe = x_expr(keys, bw, bh, OUT_W, OUT_H, x, ease=0.80)
+        parts.append(f"[2:v]setpts=PTS-STARTPTS,fps=30,trim=duration={D:.3f},setpts=PTS-STARTPTS{pre},"
+                     f"crop={cw}:{ch}:{xe}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,format=yuv420p[body]")
+        a_in, card_a_in = 3, 4
+    else:
+        for c in clips:
+            cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.duration + 0.2:.3f}", *t, "-i", video]
+        cmd += ["-ss", f"{win.start:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", video,
+                "-f", "lavfi", "-t", f"{CARD_S:.3f}", "-i", sfx]
+        n = len(clips)
+        for k, c in enumerate(clips):
+            cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
+            cw, ch, x, y = crop_box(bw, bh, cx, OUT_W, OUT_H)
+            xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, OUT_W, OUT_H, x)
+            parts.append(f"[{k + 2}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
+                         f"crop={cw}:{ch}:{xe}:{y},scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1,format=yuv420p[v{k}]")
+        parts.append("".join(f"[v{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=0[body]")
+        a_in, card_a_in = n + 2, n + 3
+
+    parts.append(f"[1:v]format=rgba,setpts=PTS-STARTPTS[bd];"
+                 f"[body][bd]overlay=0:0:shortest=1,ass={_q(ass_path)}:fontsdir={_q(FONTS_DIR)},format=yuv420p[clipv]")
     parts.append(f"[0:v]setpts=PTS-STARTPTS,scale={OUT_W}:{OUT_H},setsar=1,format=yuv420p[cardv]")
     fmt = "aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS"
-    parts.append(f"[{n + 2}:a]{fmt},atrim=duration={D:.3f},afade=t=in:d=0.1,afade=t=out:st={max(0.0, D - 0.4):.3f}:d=0.4[clipa]")
-    parts.append(f"[{n + 3}:a]{fmt}[carda]")
+    parts.append(f"[{a_in}:a]{fmt},atrim=duration={D:.3f},afade=t=in:d=0.1,afade=t=out:st={max(0.0, D - 0.4):.3f}:d=0.4[clipa]")
+    parts.append(f"[{card_a_in}:a]{fmt},afade=t=in:d=0.03,afade=t=out:st={max(0.0, CARD_S - 0.10):.3f}:d=0.10[carda]")
     parts.append("[cardv][carda][clipv][clipa]concat=n=2:v=1:a=1[vout][aout]")
     return cmd + ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
 
 
 def _seg_stage(i: int):
-    """Dựng đoạn hạng i: thẻ đếm ngược + đoạn có huy hiệu, ra file riêng cùng codec (để ghép bằng copy)."""
+    """Dựng đoạn hạng i: thẻ đếm ngược + SFX + đoạn có huy hiệu & popup nốt đỉnh."""
     def run(ctx: Ctx) -> dict | None:
         from ..config import run_with_encoder_fallback
 
@@ -174,12 +238,14 @@ def _seg_stage(i: int):
         peak, win = rk["peaks"][i - 1], rk["wins"][i - 1]
         total = len(rk["peaks"])
         clips = ctx.results[f"clip_{i}"]["clips"]
+        src = ctx.results["audio_analysis"].source
         out_dir = _out_dir(ctx)
         with trace.current().stage("9_dung_doan"):
             card_png, badge_png = out_dir / f"card_{i}.png", out_dir / f"badge_{i}.png"
             countdown.card(i, total, peak.name, OUT_W, OUT_H).save(card_png)
             countdown.badge(i, total, peak.name, OUT_W, OUT_H).save(badge_png)
-            cmd = _seg_cmd(ctx, i, total, clips, win, card_png, badge_png)
+            ass_path = _seg_ass(src, i, peak, win, out_dir / f"seg_{i}.ass")
+            cmd = _seg_cmd(ctx, i, total, clips, win, card_png, badge_png, ass_path)
             out = out_dir / f"seg_{i}.mp4"
             D = CARD_S + win.duration
 
