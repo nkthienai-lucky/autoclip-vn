@@ -35,7 +35,7 @@ from . import _audio_opts
 
 console = Console()
 VOCALS_VERSION = 1
-PITCH_VERSION = 3
+PITCH_VERSION = 4
 _REAL_COMPUTE_PITCH = compute_pitch
 
 

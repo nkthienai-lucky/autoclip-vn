@@ -78,8 +78,9 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
         torch.manual_seed(0)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(0)
+        overlap = 0.25 if dev == "cuda" else 0.15
         with torch.no_grad():
-            stems = apply_model(model, x.to(dev), device=dev, split=True, overlap=0.15, progress=False)[0]
+            stems = apply_model(model, x.to(dev), device=dev, split=True, overlap=overlap, progress=False)[0]
         stems = stems * ref.std() + ref.mean()
         voc = stems[model.sources.index("vocals")].cpu().numpy().T
         sf.write(str(tmp), voc, sr)
@@ -231,20 +232,20 @@ def _gate_singing(f0: np.ndarray, conf: np.ndarray, y_voc: np.ndarray, y_mix: np
     rms_v = librosa.feature.rms(y=y_voc, frame_length=1024, hop_length=hop)[0]
     rms_v = np.pad(rms_v, (0, max(0, n - len(rms_v))))[:n]
     rms_s = np.convolve(rms_v, np.ones(7, dtype=np.float64) / 7.0, mode="same")
-    rms_floor = max(1e-3, float(np.percentile(rms_s, 95)) * 0.22)
+    rms_floor = max(1e-3, float(np.percentile(rms_s, 95)) * 0.28)
 
     flat = librosa.feature.spectral_flatness(y=y_voc, n_fft=1024, hop_length=hop)[0]
     flat = np.pad(flat, (0, max(0, n - len(flat))), constant_values=1.0)[:n]
 
     conf_arr = np.asarray(conf, dtype=np.float64)[:n]
-    mask = (conf_arr > 0.5) & (rms_s >= rms_floor) & (flat < 0.22) & (f0 >= FMIN_HZ) & (f0 <= FMAX_HZ)
+    mask = (conf_arr > 0.5) & (rms_s >= rms_floor) & (flat < 0.20) & (f0 >= FMIN_HZ) & (f0 <= FMAX_HZ)
 
     if y_mix is not None and len(y_mix) > 0:
         rms_m = librosa.feature.rms(y=y_mix, frame_length=1024, hop_length=hop)[0]
         rms_m = np.pad(rms_m, (0, max(0, n - len(rms_m))))[:n]
         k15 = np.ones(15, dtype=np.float64) / 15.0
         vm = np.convolve(rms_v, k15, mode="same") / np.maximum(np.convolve(rms_m, k15, mode="same"), 1e-6)
-        mask &= (vm >= 0.35)
+        mask &= (vm >= 0.42)
 
     cleaned = np.where(mask, f0[:n], 0.0)
     cleaned = _suppress_octave_spikes(cleaned)
