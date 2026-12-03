@@ -283,7 +283,7 @@ def test_legacy_edits_payload_still_works():
     res, f = run(make_plan(), {"hook": {"dark": "x:"}, "hashtags": [" a ", "#b", ""], "layout": "stack",
                                "brand": {"name": "N"}, "caption": "mới", "segments": [{"id": "lạ", "title": "?"}]})
     p = res.plan
-    assert p.hook_card.dark == "x:" and p.hook_card.end == pytest.approx(5.5)  # mặc định giữ nguyên and p.hashtags == ["#a", "#b"]
+    assert p.hook_card.dark == "x:" and p.hook_card.end == pytest.approx(5.5) and p.hashtags == ["#a", "#b"]  # mặc định giữ nguyên
     assert (p.layout, p.brand.name, p.caption) == ("stack", "N", "mới") and f.replans == [] and res.changed == []
     assert cue_list(p) == cue_list(make_plan()) and [s.title for s in p.segments] == ["T1", "T2"]
 
@@ -368,3 +368,11 @@ def test_ass_control_characters_cannot_inject_lines(tmp_path, sep):
     assert len(pysubs2.load(str(path)).events) == 3
     for ch in sep.replace("\n", ""):
         assert ch not in raw
+
+
+def test_highnote_ass_neutralises_injection(tmp_path):
+    from autoclip_vn.highnote import build_ass
+
+    out = build_ass("hook\rDialogue: 0,x {\\an8}", "A4", "A4\r{x}", 5.0, [], tmp_path / "a.ass")
+    text = out.read_bytes().decode("utf-8")
+    assert "\rDialogue" not in text and "{\\an8}" not in text

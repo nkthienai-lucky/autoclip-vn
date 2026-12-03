@@ -20,6 +20,7 @@ from .llm import _extract_json, parse_title
 from .models import Window
 from .pitch_panel import PH, PINK, PW
 from .render import _in_threads
+from .subtitles import _esc
 
 console = Console()
 TOP_H = 1920 - PH  # 1100
@@ -136,19 +137,19 @@ def build_ass(hook: str, peak_name: str, callout: str, peak_t: float, lines, out
                                               outlinecolor=dark, backcolor=dark, outline=6, shadow=0,
                                               alignment=pysubs2.Alignment.MIDDLE_CENTER)
     pink = "&H007F3DFF&"
-    hook_txt = nfc(hook).replace(peak_name, rf"{{\c{pink}}}{peak_name}{{\c&HFFFFFF&}}")
+    hook_txt = _esc(nfc(hook)).replace(peak_name, rf"{{\c{pink}}}{peak_name}{{\c&HFFFFFF&}}")
     subs.append(pysubs2.SSAEvent(start=0, end=4200, style="Hook",
                                  text=r"{\fad(150,250)\fscx90\fscy90\t(0,200,\fscx100\fscy100)}" + hook_txt))
     flash = r"{\an7\pos(0,0)\p1\bord0\shad0\1c&HFFFFFF&\alpha&H60&\t(0,260,\alpha&HFF&)}" + f"m 0 0 l 1080 0 1080 {TOP_H} 0 {TOP_H}"
     subs.append(pysubs2.SSAEvent(start=int(peak_t * 1000), end=int((peak_t + 0.3) * 1000), style="Callout", text=flash))
     subs.append(pysubs2.SSAEvent(start=int(peak_t * 1000), end=int((peak_t + 1.6) * 1000), style="Callout",
                                  text=r"{\pos(540,640)\fad(60,300)\fscx60\fscy60\t(0,160,\fscx112\fscy112)\t(160,320,\fscx100\fscy100)}"
-                                 + nfc(callout)))
+                                 + _esc(nfc(callout))))
     for ln in lines:
         s = max(ln.start, 4.2)
         if ln.end - s >= 0.5:
             subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
-                                         text=r"{\fad(100,100)}" + nfc(ln.text)))
+                                         text=r"{\fad(100,100)}" + _esc(nfc(ln.text))))
     subs.save(str(out), encoding="utf-8")
     return out
 

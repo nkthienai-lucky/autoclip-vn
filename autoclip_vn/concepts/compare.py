@@ -29,7 +29,7 @@ from ..pipeline import slug
 from ..pitch_panel import PanelData
 from ..render import _q, _thread_args, extract_cover
 from ..res import Res
-from ..subtitles import sentence_groups, words_to_lines
+from ..subtitles import _esc, sentence_groups, words_to_lines
 from . import notcao
 
 console = Console()
@@ -245,7 +245,7 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
         for ln in lines:
             if ln.end - ln.start >= 0.5:
                 subs.append(pysubs2.SSAEvent(start=int(ln.start * 1000), end=int(ln.end * 1000), style="Lyric",
-                                             text=r"{\fad(100,100)}" + nfc(ln.text)))
+                                             text=r"{\fad(100,100)}" + _esc(nfc(ln.text))))
         subs.save(str(ass), encoding="utf-8")
     return {"ass": ass, "out_dir": out_dir, "warnings": warnings, "lines": len(lines)}
 
