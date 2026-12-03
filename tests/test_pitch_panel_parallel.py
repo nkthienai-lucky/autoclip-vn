@@ -133,3 +133,13 @@ def test_no_orphan_ffmpeg_after_late_worker_failure(monkeypatch, tmp_path):
         time.sleep(0.1)
     assert not left
     assert not list(tmp_path.glob("panel_*"))
+
+
+def test_parallel_success_exits_workers_quietly(monkeypatch, tmp_path, capfd):
+    """Render song song thành công không được để worker bị SIGTERM in traceback SystemExit vào log job."""
+    monkeypatch.delenv("AUTOCLIP_CPU_THREADS", raising=False)
+    monkeypatch.setattr(pp, "panel_workers", lambda n: 3)
+    for i in range(4):  # trước khi sửa lỗi chỉ hiện theo tỉ lệ (tranh chấp lúc terminate)
+        pp.render_panel(_data(1.0), tmp_path / f"par{i}.mp4")
+    err = capfd.readouterr().err
+    assert "SystemExit" not in err and "Exception ignored" not in err

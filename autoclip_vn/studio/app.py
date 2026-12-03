@@ -17,19 +17,24 @@ import time
 import uuid
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from .. import settings
+from .. import aspects, notcao_edit, pipeline, proxy, render_chunks
+from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
+from ..editing import EditError, plan_to_doc
 from ..models import EditPlan
-from . import db
+from . import db, drafts
 from ..concepts import registry
-from .validate import check_source, clean_edits, clean_options
+from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_notcao_edits,
+                       clean_notcao_state, clean_options, clean_ratios, clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -221,7 +226,8 @@ def _public(j: dict) -> dict:
     j = dict(j)
     j["elapsed"] = round((j["finished"] or time.time()) - j["started"], 1) if j.get("started") else 0
     if j.get("result") and j["status"] == "done":
-        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "highest", "warnings", "window")}
+        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "files", "exports", "ready",
+                                                            "highest", "warnings", "window")}
     return j
 
 
@@ -355,6 +361,7 @@ def delete_job(job_id: int, files: bool = False):
         d = Path(j["out_dir"]).resolve()
         if (ROOT / "out").resolve() in d.parents:
             shutil.rmtree(d, ignore_errors=True)
+            drafts.purge(str(d))
     db.log_path(job_id).unlink(missing_ok=True)
     db.delete(job_id)
     return {"ok": True}
@@ -381,6 +388,7 @@ def library():
         ver = int((d / "video.mp4").stat().st_mtime)
         out.append({"id": j["id"], "kind": j["kind"], "title": j["title"], "source": j["source"], "caption": cap,
                     "created": j["finished"], "version": ver, "editable": (d / "plan.json").exists(),
+                    "notcao": _is_notcao(d),
                     "exports": sorted(p.name for p in d.glob("video_*.mp4")), "qa": qa})
     return out
 
@@ -405,36 +413,349 @@ def get_plan(job_id: int):
         "layout": plan.layout, "duration": plan.duration, "caption": plan.caption, "hashtags": plan.hashtags,
         "hook": plan.hook_card.model_dump() if plan.hook_card else None, "brand": plan.brand.model_dump(),
         "segments": [{"id": s.id, "title": s.title, "subtitle": s.subtitle, "start": s.window.start,
-                      "end": s.window.end} for s in plan.segments],
+                      "end": s.window.end,
+                      # xem nhanh trên proxy: vị trí crop (bám mặt) theo thời gian nguồn
+                      "clips": [{"src_in": c.src_in, "src_out": c.src_out, "crop": c.crop.model_dump()}
+                                for c in s.clips]} for s in plan.segments],
         "lines": [{"index": i, **l.model_dump()} for i, l in enumerate(plan.lines)],
         "lyrics_source": plan.lyrics_source,
     }
 
 
+# ---------- Đo nốt cao ----------
+def _is_notcao(d: Path) -> bool:
+    return notcao_edit.path_of(d).is_file() and not (d / "plan.json").is_file()
+
+
+def _need_notcao(job_id: int, d: Path) -> None:
+    """Dự án Đo nốt cao tạo trước D3 (không có artifact): thông báo rõ thay vì lỗi thiếu plan."""
+    j = db.get(job_id)
+    if j and j["kind"] == "notcao" and not notcao_edit.path_of(d).is_file():
+        raise HTTPException(409, notcao_edit.OLD_PROJECT)
+
+
+def _load_notcao(d: Path) -> notcao_edit.NotcaoEdit:
+    """Artifact đọc được và nguồn còn đó; không thì 409."""
+    try:
+        data = notcao_edit.load(d)
+        notcao_edit.check_source(data)
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+    return data
+
+
+def _check_notcao_edits(d: Path, edits: dict) -> None:
+    """Thử áp chỉnh sửa trước khi xếp job, để lỗi cửa sổ/nốt trả về ngay (job kiểm lại lần nữa)."""
+    data = _load_notcao(d)
+    try:
+        notcao_edit.apply_notcao_edits(data, edits)
+    except EditError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/projects/{job_id}/notcao")
+def get_notcao(job_id: int):
+    d = _project_dir(job_id)
+    _need_notcao(job_id, d)
+    if not notcao_edit.path_of(d).is_file():
+        raise HTTPException(409, "Dự án này không phải Đo nốt cao")
+    try:
+        return notcao_edit.public(notcao_edit.load(d))
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @app.post("/api/projects/{job_id}/render")
 def rerender(job_id: int, edits: dict):
     d = _project_dir(job_id)
-    if not (d / "plan.json").exists():
+    notcao = _is_notcao(d)
+    if not notcao and not (d / "plan.json").exists():
+        _need_notcao(job_id, d)
         raise HTTPException(409, "Không có plan.json")
     try:
-        edits = clean_edits(edits)
+        edits = dict(edits)
+        extra = clean_ratios(edits.pop("aspects", []), "aspects", allow_empty=True)
+        options = {"edits": (clean_notcao_edits if notcao else clean_edits)(edits)}
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    jid = db.create("rerender", f"project:{job_id}", {"edits": edits}, out_dir=str(d), parent=job_id, title=d.name)
+    if notcao:
+        _check_notcao_edits(d, options["edits"])
+    if extra:
+        options["aspects"] = extra
+    jid = db.create("rerender", f"project:{job_id}", options, out_dir=str(d), parent=job_id, title=d.name)
     return {"id": jid}
 
 
-class ExportIn(BaseModel):
-    ratio: str = "1:1"
+# ---------- Bản nháp, hoàn tác/làm lại ----------
+MAX_LABEL = 120
+
+
+def _fields(body: dict, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    if missing := [k for k in required if k not in body]:
+        raise HTTPException(422, f"Thiếu trường: {missing}")
+    if extra := sorted(set(body) - set(required) - set(optional)):
+        raise HTTPException(422, f"Trường không hợp lệ: {extra}")
+    if "expect_rev" in body:
+        rev = body["expect_rev"]
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+            raise HTTPException(422, "expect_rev phải là số nguyên không âm")
+    return body
+
+
+def _checked_state(project: Path, state) -> dict:
+    try:
+        return (clean_notcao_state if _is_notcao(project) else clean_state)(state)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _view(job_id: int, project: Path) -> drafts.DraftView:
+    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json (Đo nốt cao: notcao_edit.json), file đó đổi từ ngoài
+    thì đẩy thành snapshot mới."""
+    notcao = _is_notcao(project)
+    if not notcao and not (project / "plan.json").exists():
+        _need_notcao(job_id, project)
+    p = notcao_edit.path_of(project) if notcao else project / "plan.json"
+
+    def read() -> drafts.DraftView:
+        raw = p.read_bytes() if p.exists() else None
+
+        def base() -> dict:
+            if raw is None:
+                raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (không có plan.json)")
+            if notcao:
+                try:
+                    return notcao_edit.notcao_to_doc(notcao_edit.parse(raw))
+                except EditError as e:
+                    raise HTTPException(409, str(e)) from e
+            try:
+                return plan_to_doc(EditPlan.model_validate_json(raw))
+            except ValueError as e:
+                raise HTTPException(409, "plan.json hỏng, không đọc được") from e
+
+        return drafts.get_view(str(project), base, None if raw is None else drafts.plan_fp(raw))
+
+    try:
+        if not project.is_dir():
+            return read()
+        with plan_lock(project, shared=True):
+            return read()
+    except LockBusy as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _conflict(e: drafts.Conflict) -> JSONResponse:
+    return JSONResponse({"detail": str(e), "current": asdict(e.current)}, status_code=409)
+
+
+def _apply(op):
+    """Chạy thao tác bản nháp, đổi lỗi thư viện thành mã HTTP."""
+    try:
+        return op()
+    except drafts.Conflict as e:
+        return _conflict(e)
+    except drafts.NothingToDo as e:
+        raise HTTPException(400, str(e)) from e
+    except KeyError as e:
+        raise HTTPException(404, "Không có bản nháp tên này") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/projects/{job_id}/draft")
+def get_draft(job_id: int):
+    d = _project_dir(job_id)
+    return {**asdict(_view(job_id, d)), "named": drafts.list_named(str(d))}
+
+
+@app.put("/api/projects/{job_id}/draft")
+def put_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("state", "expect_rev"), ("label",))
+    label = body.get("label", "")
+    if not isinstance(label, str) or len(label) > MAX_LABEL or (label and not label.isprintable()):
+        raise HTTPException(422, f"label phải là chuỗi một dòng, tối đa {MAX_LABEL} ký tự")
+    state = _checked_state(d, body["state"])
+    _view(job_id, d)  # snapshot 0 = plan hiện tại, để hoàn tác được về bản gốc
+    return _apply(lambda: asdict(drafts.push(str(d), state, body["expect_rev"], label)))
+
+
+def _step(job_id: int, body: dict, move):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    _view(job_id, d)
+    return _apply(lambda: asdict(move(str(d), body["expect_rev"])))
+
+
+@app.post("/api/projects/{job_id}/draft/undo")
+def undo_draft(job_id: int, body: dict):
+    return _step(job_id, body, drafts.undo)
+
+
+@app.post("/api/projects/{job_id}/draft/redo")
+def redo_draft(job_id: int, body: dict):
+    return _step(job_id, body, drafts.redo)
+
+
+@app.post("/api/projects/{job_id}/draft/render")
+def render_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    notcao = _is_notcao(d)
+    if not notcao and not (d / "plan.json").exists():
+        _need_notcao(job_id, d)
+        raise HTTPException(409, "Không có plan.json")
+    view = _view(job_id, d)
+    if view.rev != body["expect_rev"]:
+        return _conflict(drafts.Conflict(view))
+    state = _checked_state(d, view.state)
+    if notcao:
+        _check_notcao_edits(d, {k: v for k, v in state.items() if k != "kind"})
+    else:
+        try:
+            check_renderable(state)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+    jid = db.create("rerender", f"project:{job_id}", {"edits": state, "draft_rev": view.rev}, out_dir=str(d),
+                    parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+@app.get("/api/projects/{job_id}/drafts")
+def list_drafts(job_id: int):
+    return drafts.list_named(str(_project_dir(job_id)))
+
+
+@app.post("/api/projects/{job_id}/drafts")
+def save_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("name", "state"))
+    state = _checked_state(d, body["state"])
+    return _apply(lambda: (drafts.save_named(str(d), body["name"], state), {"ok": True})[1])
+
+
+@app.delete("/api/projects/{job_id}/drafts")
+def delete_draft(job_id: int, name: str):
+    d = _project_dir(job_id)
+    return _apply(lambda: (drafts.delete_named(str(d), name), {"ok": True})[1])
+
+
+@app.post("/api/projects/{job_id}/drafts/{name}/load")
+def load_draft(job_id: int, name: str, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    _view(job_id, d)
+    return _apply(lambda: asdict(drafts.load_named(str(d), name, body["expect_rev"])))
+
+
+# ---------- Xuất tỉ lệ khác, proxy xem thử ----------
+PLAN_KINDS = ("chorus", "single")  # concept luôn có plan.json: thiếu là mất artifact, không dựng bản nền mờ thay
+
+
+def _project_source(d: Path):
+    """(plan, Store, vân tay) của dự án có plan.json; thiếu/hỏng plan hoặc nguồn đã dọn -> 409."""
+    p = d / "plan.json"
+    if not p.is_file():
+        raise HTTPException(409, "Dự án này không có plan.json")
+    try:
+        plan = EditPlan.model_validate_json(p.read_bytes())
+    except ValueError as e:
+        raise HTTPException(409, "plan.json hỏng, hãy tạo lại video từ nguồn") from e
+    try:
+        store, fp = render_chunks.store_for(plan)
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+    return plan, store, fp
+
+
+def _proxy_source(d: Path) -> tuple[Path, object, str]:
+    """(nguồn, Store, vân tay) để dựng/phục vụ proxy: dự án Đo nốt cao lấy từ artifact, còn lại từ plan.json."""
+    if _is_notcao(d):
+        return proxy.notcao_source(_load_notcao(d))
+    plan, store, fp = _project_source(d)
+    return Path(plan.source_path), store, fp
+
+
+@app.get("/api/aspects")
+def aspect_table():
+    return aspects.to_public()
+
+
+@app.get("/api/projects/{job_id}/aspects")
+def project_aspects(job_id: int):
+    return pipeline.aspect_status(_project_dir(job_id))
 
 
 @app.post("/api/projects/{job_id}/export")
-def export(job_id: int, body: ExportIn):
+def export(job_id: int, body: dict):
     d = _project_dir(job_id)
-    if body.ratio not in ("1:1", "4:5", "16:9"):
-        raise HTTPException(422, "ratio phải là 1:1, 4:5 hoặc 16:9")
-    jid = db.create("export", f"project:{job_id}", {"ratio": body.ratio}, out_dir=str(d), parent=job_id, title=d.name)
+    try:
+        ratios = clean_export(body)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if (d / "plan.json").is_file():
+        _project_source(d)
+    elif _is_notcao(d):
+        _load_notcao(d)
+    elif db.get(job_id)["kind"] in PLAN_KINDS:
+        raise HTTPException(409, "Thiếu plan.json, hãy tạo lại video từ nguồn")
+    elif not (d / "video.mp4").is_file():
+        raise HTTPException(409, "Không còn video.mp4, hãy tạo lại video từ nguồn")
+    jid = db.create("export", f"project:{job_id}", {"ratios": ratios}, out_dir=str(d), parent=job_id, title=d.name)
     return {"id": jid}
+
+
+@app.post("/api/projects/{job_id}/proxy")
+def make_proxy(job_id: int):
+    d = _project_dir(job_id)
+    source, store, fp = _proxy_source(d)
+    if proxy.find(source, store, fp) is not None:
+        return {"ready": True}
+    try:
+        proxy.check_source(source)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    with db._lock:  # hai yêu cầu cùng lúc chỉ xếp một job
+        jid = db.pending_job("proxy", str(d)) or db.create("proxy", f"project:{job_id}", {}, out_dir=str(d),
+                                                           parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+_RANGE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
+
+
+def _range_ok(header: str, size: int) -> bool:
+    """Chỉ nhận đúng MỘT khoảng `bytes=a-b`, `a-` hoặc `-n` có phần giao với file."""
+    m = _RANGE.fullmatch(header.strip())
+    if not m:
+        return False
+    start, end = m.groups()
+    if start:
+        return int(start) < size and (not end or int(end) >= int(start))
+    return bool(end) and int(end) > 0 and size > 0
+
+
+@app.get("/api/projects/{job_id}/proxy.mp4")
+def proxy_file(job_id: int, request: Request):
+    """Đường dẫn suy ra từ plan.json/notcao_edit.json của dự án; client không truyền được đường dẫn."""
+    source, store, fp = _proxy_source(_project_dir(job_id))
+    missing = HTTPException(404, "Chưa có proxy xem thử, hãy dựng trước")
+    found = proxy.find(source, store, fp)
+    if found is None:
+        raise missing
+    real = found.resolve()
+    if store.root.resolve() not in real.parents:
+        raise missing
+    try:
+        st = real.stat()
+    except OSError as e:
+        raise missing from e
+    rng = request.headers.get("range")
+    if rng is not None and not _range_ok(rng, st.st_size):
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{st.st_size}"})
+    return FileResponse(real, media_type="video/mp4", stat_result=st, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/files/{job_id}/{name}")

@@ -125,6 +125,123 @@ def notcao(
 
 
 @app.command()
+def edit(
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json hoặc notcao_edit.json"),
+    edits: Optional[Path] = typer.Option(None, "--edits", help="File JSON chỉnh sửa (cùng định dạng API)"),
+    aspect: list[str] = typer.Option([], "--aspect", help="Xuất thêm tỉ lệ 4:5 | 1:1 | 16:9 sau khi render, lặp được"),
+    print_doc: bool = typer.Option(False, "--print-doc", help="In tài liệu chỉnh sửa hiện tại (để viết edits.json)"),
+) -> None:
+    """Chỉnh dự án đã dựng (timeline, lời, chữ) rồi render lại chỉ phần đổi."""
+    import json
+
+    from . import aspects, notcao_edit, pipeline
+    from .editing import plan_to_doc
+    from .models import EditPlan
+    from .studio.validate import clean_edits, clean_notcao_edits, clean_notcao_state
+
+    def fail(msg: str) -> None:
+        typer.echo(f"Lỗi: {msg}", err=True)
+        raise typer.Exit(2)
+
+    if print_doc == (edits is not None):
+        fail("cần đúng một trong --edits FILE.json hoặc --print-doc")
+    extra = list(dict.fromkeys(aspect))
+    allowed = [r for r in aspects.RATIOS if r != "9:16"]
+    if bad := [r for r in extra if r not in allowed]:
+        fail(f"--aspect phải thuộc {allowed} (9:16 luôn được render): {bad}")
+    plan_path = out_dir / "plan.json"
+    notcao = not plan_path.is_file() and notcao_edit.path_of(out_dir).is_file()
+    if not notcao and not plan_path.is_file():
+        hint = f"; {notcao_edit.OLD_PROJECT}" if out_dir.resolve().name.startswith("notcao_") else ""
+        fail(f"không có {plan_path}{hint}")
+    try:
+        if print_doc and notcao:
+            typer.echo(json.dumps(notcao_edit.notcao_to_doc(notcao_edit.load(out_dir)), ensure_ascii=False, indent=2))
+            return
+        if print_doc:
+            notes: list[str] = []
+            doc = plan_to_doc(EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8")), warnings=notes)
+            for n in notes:
+                typer.echo(f"Cảnh báo: {n}", err=True)
+            typer.echo(json.dumps(doc, ensure_ascii=False, indent=2))
+            return
+        raw = json.loads(edits.read_text(encoding="utf-8"))
+        if not notcao:
+            cleaned = clean_edits(raw)
+        elif isinstance(raw, dict) and "kind" in raw:  # tài liệu đầy đủ của --print-doc
+            cleaned = clean_notcao_state(raw)
+            del cleaned["kind"]
+        else:
+            cleaned = clean_notcao_edits(raw)
+    except (OSError, ValueError) as e:
+        fail(str(e))
+
+    def show(ev: trace.StageEvent) -> None:
+        if ev.status != "start":
+            label = {"done": "xong", "cached": "dùng cache", "error": "lỗi"}[ev.status]
+            typer.echo(f"  {ev.name}: {label} ({ev.seconds:.2f}s)")
+
+    def chunks(c: dict) -> str:
+        return f"khối: encode {c['encoded']}/{c['total']}, còn lại dùng cache"
+
+    try:
+        with trace.installed(trace.Tracer(sink=show)):
+            if notcao:
+                res = notcao_edit.rerender_notcao(out_dir, cleaned, ratios=("9:16", *extra))
+                console.print(f"Video: {res['video']}", markup=False)
+                for msg in res["warnings"]:
+                    typer.echo(f"Cảnh báo: {msg}", err=True)
+                for item in res.get("exports", []):
+                    typer.echo(f"{item['ratio']}: {item['file']}")
+                return
+            res = pipeline.rerender(out_dir, cleaned)
+            console.print(f"Video: {res['video']}", markup=False)
+            typer.echo(f"  {chunks(res['chunks'])}; tiếng: {'cache' if res['chunks']['audio_cached'] else 'dựng mới'}")
+            for ratio in extra:
+                item = pipeline.export_aspects(out_dir, [ratio])[0]
+                typer.echo(f"{ratio}: {item['file']} ({chunks(item['chunks'])})")
+    except (OSError, ValueError, RuntimeError) as e:
+        fail(str(e))
+
+
+@app.command("export")
+def export_cmd(
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả"),
+    ratio: list[str] = typer.Option([], "--ratio", help="4:5 | 1:1 | 16:9, lặp được"),
+) -> None:
+    """Xuất thêm tỉ lệ khác (có plan.json: bố cục riêng; không có: nền mờ)."""
+    from .studio.runner import run_export
+
+    if not out_dir.is_dir():
+        typer.echo(f"Lỗi: không có thư mục {out_dir}", err=True)
+        raise typer.Exit(2)
+    try:
+        res = run_export(out_dir, ratio)
+    except (OSError, ValueError, RuntimeError) as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    for w in res.get("warnings", []):
+        typer.echo(f"Cảnh báo: {w}", err=True)
+    for f in res["files"]:
+        typer.echo(f"{f['ratio']}: {out_dir / f['file']}{' (khối dùng cache)' if f['cached'] else ''}")
+        for issue in f["qa"].get("issues", []):
+            typer.echo(f"  QA: {issue}")
+
+
+@app.command("proxy")
+def proxy_cmd(out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json")) -> None:
+    """Dựng proxy 360p của nguồn để xem thử khi chỉnh."""
+    from .proxy import proxy_for_project
+
+    try:
+        path = proxy_for_project(out_dir)
+    except (OSError, ValueError, RuntimeError) as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    typer.echo(f"Proxy: {path}")
+
+
+@app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", help="0.0.0.0 để mở ra mạng/server (nên đặt access_token)"),
     port: int = typer.Option(8765),
@@ -288,6 +405,35 @@ def bench_models(
     data = {**bench.gpu_status(), "models": bench.measure_models()}
     p = bench.write_result(out, data)
     console.print(f"Đã ghi {p}")
+
+
+@bench_app.command("d3")
+def bench_d3(
+    source: str = typer.Argument(..., help="File video nguồn (hoặc link)"),
+    out: Optional[Path] = typer.Option(None, "--out", help="File JSON kết quả (mặc định bench/d3-<tên nguồn>.json)"),
+    kind: str = typer.Option("chorus", "--kind", help="chorus | single | notcao"),
+    ratio: list[str] = typer.Option([], "--ratio", help="Tỉ lệ xuất thêm (mặc định 4:5, 1:1, 16:9)"),
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+) -> None:
+    """Nghiệm thu D3: job gốc, chuỗi chỉnh + hoàn tác/làm lại, xuất lạnh/ấm, proxy, API nháp, gc (render thật)."""
+    import json
+
+    from . import bench
+
+    if kind not in ("chorus", "single", "notcao"):
+        raise typer.BadParameter("--kind phải là chorus | single | notcao")
+    ratios = tuple(ratio) or ("4:5", "1:1", "16:9")
+    log = lambda m: console.print(m, markup=False)  # noqa: E731
+    if kind == "notcao":
+        data = bench.run_d3_notcao_bench(source, work_dir, out_dir, ratios=ratios, log=log)
+    else:
+        data = bench.run_d3_bench(source, work_dir, out_dir, ratios=ratios, kind=kind, log=log)
+    if out is None:
+        out = bench.BENCH_DIR / f"d3-{kind}-{Path(source).parent.name or Path(source).stem}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    console.print(f"Đã ghi {out}")
 
 
 if __name__ == "__main__":

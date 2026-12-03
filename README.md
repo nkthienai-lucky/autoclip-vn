@@ -41,6 +41,42 @@ uv run autoclip-vn analyze "ytsearch1:tên bài hát"     # chỉ phân tích, k
 
 Kết quả nằm ở `out/<tên>_<giây>/`: `video.mp4`, `cover.jpg`, `caption.txt`, `plan.json`, `subs.ass`, `qa.json`, `debug.json`.
 
+## Chỉnh timeline & xuất nhiều tỉ lệ
+
+Trong **Thư viện → Chỉnh sửa**: timeline kéo điểm vào/ra từng đoạn, tách/xoá/thêm/đổi thứ tự đoạn, kéo/giãn/sửa
+từng câu lời (nhấp đúp để sửa chữ), thuộc tính đoạn/hook/thương hiệu/caption, và form riêng cho Đo nốt cao (hook,
+callout, cửa sổ, bảng nốt + kéo nốt trên đồ thị cao độ).
+
+- **Xem nhanh (gần đúng)**: video proxy 360p + lớp chữ/khung vẽ ngay trong trình duyệt, đổi được 4 tỉ lệ. Chỉ lớp
+  phủ là tức thì (font hệ thống, vị trí gần đúng). **Render thật** là nút riêng và mất thời gian thật (đo CPU 16
+  luồng, clip ~50 s): job gốc render 20–74 s; sau khi đã có khối trong kho, sửa caption/hashtag 2–3 s (không
+  encode), sửa thẻ hook hoặc một câu lời 5–12 s (chỉ encode khối ≤10 s chứa chỗ đổi), kéo điểm ra của một đoạn
+  19–36 s. Lần chỉnh **đầu tiên** sau job gốc encode lại toàn bộ (25–72 s) vì job gốc render một lượt, chưa chia
+  khối. Số đo: `docs/superpowers/bench/d3-results.md`.
+- **Hoàn tác/làm lại + bản nháp** lưu trên server (100 bước gần nhất, bản nháp đặt tên). Hai tab cùng sửa: tab ghi
+  sau nhận báo xung đột (409) và chọn *Tải bản mới* hoặc *Ghi đè*. Hoàn tác về trạng thái đã render thì render lại
+  không encode khối nào.
+- **Phím tắt**: Space phát/dừng, S tách đoạn tại đầu phát, Delete xoá mục chọn, Ctrl+Z hoàn tác,
+  Ctrl+Shift+Z / Ctrl+Y làm lại.
+- **Tỉ lệ**: 9:16 (`video.mp4`), 4:5, 1:1, 16:9 (`video_4x5.mp4`, …) có bố cục riêng (khung, vị trí chữ, cỡ chữ
+  tự co). Bản xuất bị đánh dấu *cũ* khi plan đổi; xuất lại cùng tỉ lệ khi không đổi gì chỉ ghép khối đã có.
+
+```bash
+uv run autoclip-vn edit out/<dự án> --print-doc > doc.json   # tài liệu chỉnh sửa hiện tại
+uv run autoclip-vn edit out/<dự án> --edits doc.json --aspect 4:5   # render lại phần đổi (+ xuất thêm 4:5)
+uv run autoclip-vn export out/<dự án> --ratio 1:1 --ratio 16:9
+uv run autoclip-vn proxy out/<dự án>                          # proxy 360p để xem nhanh
+uv run autoclip-vn bench d3 video.mp4 --out kq.json             # nghiệm thu D3 trên một nguồn
+```
+
+API (Studio): `GET /api/projects/{id}/plan` · `GET|PUT /api/projects/{id}/draft` (`{state, expect_rev}`) ·
+`POST .../draft/undo|redo|render` (`{expect_rev}`; rev cũ → 409 kèm `current`) · `GET|POST|DELETE .../drafts`
+(bản nháp đặt tên) · `GET /api/aspects`, `GET .../aspects` · `POST .../export` (`{ratios:[…]}`) ·
+`POST .../proxy`, `GET .../proxy.mp4` (hỗ trợ Range) · `GET .../notcao` (dự án Đo nốt cao).
+
+Kho khối video (`work/.store/<nguồn>/vchunk`) lớn dần theo số lần chỉnh; dọn bằng `autoclip-vn gc --max-gb N --apply`
+(không xoá gì vừa dùng trong 30 phút; khối bị dọn chỉ làm lần render sau encode lại).
+
 ## Concept "ĐO NỐT CAO" (`notcao`)
 
 Video nửa trên (crop bám ca sĩ) + nửa dưới là đồ thị cao độ giọng hát chạy trực tiếp: nốt hiện tại, nốt

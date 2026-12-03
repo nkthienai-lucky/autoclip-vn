@@ -10,5 +10,6 @@ assets/models/*
 
 # Studio
 data/
+!tests/data/
 out/
 .superpowers/

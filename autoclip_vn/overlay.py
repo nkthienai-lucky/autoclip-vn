@@ -1,4 +1,4 @@
-"""Vẽ các lớp đồ hoạ tĩnh bằng Pillow (1080x1920):
+"""Vẽ các lớp đồ hoạ tĩnh bằng Pillow (mặc định 1080x1920; tỉ lệ khác theo aspects.py):
 
 - frame_overlay: khung thương hiệu (viền vàng mảnh, logo + tên kênh, "COLLECTION #n", hoạ tiết chấm/sao),
   tối dần ở mép trên/dưới.
@@ -14,9 +14,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from . import aspects
 from .analysis.lyrics import nfc
 from .config import FONTS_DIR
 from .models import Brand, HookCard
+from .subtitles import _clusters
 
 W, H = 1080, 1920
 GOLD = (214, 172, 98)
@@ -78,7 +80,55 @@ def _condensed_text(s: str, font: ImageFont.FreeTypeFont, fill, squeeze: float =
     return img.resize((max(1, int(tw * squeeze)), th), Image.LANCZOS)
 
 
-def frame_overlay(brand: Brand, out: Path) -> Path:
+def _clip_text(s: str, width, max_w: float) -> str:
+    """Cắt đuôi (thêm "…") cho đến khi width(chuỗi) <= max_w."""
+    if width(s) <= max_w:
+        return s
+    parts = _clusters(s)
+    while parts and width("".join(parts).rstrip() + "…") > max_w:
+        parts.pop()
+    return "".join(parts).rstrip() + "…"
+
+
+def _compact_frame(brand: Brand, out: Path, a: aspects.Aspect) -> Path:
+    """Khung gọn cho khung thấp: chỉ dải tối mép trên, logo + kênh góc trái, COLLECTION góc phải."""
+    band = 180  # < 20% chiều cao nhỏ nhất: không che nội dung
+    shade = Image.new("L", (1, a.h), 0)
+    for y in range(band):
+        shade.putpixel((0, y), int(170 * (1 - y / band) ** 1.4))
+    img = Image.new("RGBA", (a.w, a.h), (0, 0, 0, 255))
+    img.putalpha(shade.resize((a.w, a.h), Image.NEAREST))
+    d = ImageDraw.Draw(img)
+
+    _icon(d, 36, 34, 52, 52, (*GOLD, 240), width=2)
+    name_w = 360
+    f_name = _font(SERIF, 34)
+    squeeze = 0.74
+    name = _clip_text(nfc(brand.name.upper()), lambda s: f_name.getlength(s) * squeeze, name_w - 6)
+    if name:
+        img.alpha_composite(_condensed_text(name, f_name, (*GOLD_TXT, 250), squeeze=squeeze), (108, 34))
+    if brand.tagline:
+        f_tag, spacing = _font(SANS_BOLD, 14), 1.1
+        tag = _clip_text(nfc(brand.tagline.upper()), lambda s: _text_w(f_tag, s, spacing), name_w)
+        _draw_spaced(d, (110, 76), tag, f_tag, (*GOLD_TXT, 225), spacing)
+
+    if brand.collection is not None:
+        right = a.w - 36
+        f_small = _font(SANS_BOLD, 13)
+        label = "COLLECTION"
+        lw = _text_w(f_small, label, 2.6)
+        _draw_spaced(d, (right - lw, 36), label, f_small, (*GOLD_TXT, 235), 2.6)
+        f_num = _font(SERIF, 30)
+        num = f"# {brand.collection}"
+        d.text((right - f_num.getlength(num), 56), num, font=f_num, fill=(*GOLD_TXT, 250))
+
+    img.save(out)
+    return out
+
+
+def frame_overlay(brand: Brand, out: Path, aspect: aspects.Aspect | None = None) -> Path:
+    if aspect is not None and aspect.frame_style == "compact":
+        return _compact_frame(brand, out, aspect)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
     # Tối dần ở mép trên và dưới để chữ vàng nổi.
@@ -197,14 +247,54 @@ def _flourish(d: ImageDraw.ImageDraw, cx: int, cy: int, color, flip: bool = Fals
         d.line([(cx + side * 30, cy), (cx + side * 56, cy)], fill=color, width=2)
 
 
-def hook_card(card: HookCard, brand: Brand, out: Path, width: int = 744) -> tuple[Path, int]:
-    """Trả (đường dẫn PNG, chiều cao). Chiều cao tự co giãn theo số dòng chữ."""
-    font = _font(SANS_XBOLD, 39)
-    track = -1.6  # chữ khít như mẫu
-    pad_x, line_h = 30, 48
-    toks = [(t, 0) for t in nfc(card.dark.upper()).split()] + [(t, 1) for t in nfc(card.highlight.upper()).split()]
-    lines = _wrap_tracked(toks, font, width - 2 * pad_x, track)
-    top_text = 140
+def _split_long(word: str, font, max_w: float, track: float) -> list[str]:
+    """Cắt cứng từ rộng hơn thẻ thành nhiều mảnh."""
+    if _text_w(font, word, track) <= max_w:
+        return [word]
+    out, cur = [], ""
+    for part in _clusters(word):
+        if cur and _text_w(font, cur + part, track) > max_w:
+            out.append(cur)
+            cur = ""
+        cur += part
+    return out + [cur]
+
+
+def _card_text(card: HookCard, width: int, pad_x: int, max_h: int):
+    """(font, track, line_h, dòng): cỡ chuẩn 39; chữ quá dài thì thu nhỏ, cuối cùng mới cắt bớt dòng."""
+    top_text, bottom, min_fs = 140, 70, 18
+    words = [(t, 0) for t in nfc(card.dark.upper()).split()] + [(t, 1) for t in nfc(card.highlight.upper()).split()]
+    for fs in range(39, min_fs - 1, -1):
+        k = fs / 39
+        font, track, line_h = _font(SANS_XBOLD, fs), -1.6 * k, round(48 * k)  # chữ khít như mẫu
+        toks = [(p, c) for w, c in words for p in _split_long(w, font, width - 2 * pad_x, track)]
+        lines = _wrap_tracked(toks, font, width - 2 * pad_x, track)
+        if top_text + line_h * len(lines) + bottom + 40 <= max_h:
+            return font, track, line_h, lines
+    keep = max(1, (max_h - 40 - top_text - bottom) // line_h)
+    lines = lines[:keep]
+    last, color = lines[-1].pop()
+    while lines[-1] and sum(_text_w(font, w, track) + font.getlength(" ") for w, _ in lines[-1]) \
+            + _text_w(font, last + "…", track) > width - 2 * pad_x:
+        last, color = lines[-1].pop()
+    last = _clip_text(last + "…", lambda s: _text_w(font, s, track), width - 2 * pad_x)
+    lines[-1].append((last, color))
+    return font, track, line_h, lines
+
+
+def hook_card(card: HookCard, brand: Brand, out: Path, width: int = 744, *,
+              aspect: aspects.Aspect | None = None) -> tuple[Path, int]:
+    """Trả (đường dẫn PNG, chiều cao). Chiều cao tự co giãn theo số dòng chữ, không vượt khung của tỉ lệ.
+
+    Có `aspect` thì bề rộng lấy theo `aspect.card_w`; vị trí đặt thẻ do `render.build_command` quyết định.
+    """
+    a = aspect or aspects.ASPECTS["9:16"]
+    if aspect is not None:
+        width = aspect.card_w
+    header = 150 if a.frame_style == "compact" else 0  # chừa logo kênh
+    max_h = 2 * min(a.card_y - header, a.h - a.card_y)
+    pad_x, top_text = 30, 140
+    font, track, line_h, lines = _card_text(card, width, pad_x, max_h)
     height = top_text + line_h * len(lines) + 70
 
     img = Image.new("RGBA", (width, height + 40), (0, 0, 0, 0))
@@ -264,8 +354,13 @@ def hook_card(card: HookCard, brand: Brand, out: Path, width: int = 744) -> tupl
     return out, img.height
 
 
-def stack_mask(out: Path, h: int = 1020, solid: int = 730) -> Path:
-    m = Image.new("L", (W, h), 0)
+def stack_mask(out: Path, h: int = 1020, solid: int = 730, *, aspect: aspects.Aspect | None = None) -> Path:
+    """Có `aspect`: kích thước lấy theo nó, vùng đặc giữ đúng tỉ lệ như bản 9:16 (bỏ qua h/solid)."""
+    w = W
+    if aspect is not None:
+        w, h = aspect.w, aspect.video_h
+        solid = round(730 * h / 1020)
+    m = Image.new("L", (w, h), 0)
     d = ImageDraw.Draw(m)
     for y in range(h):
         if y <= solid:
@@ -273,6 +368,6 @@ def stack_mask(out: Path, h: int = 1020, solid: int = 730) -> Path:
         else:
             t = (y - solid) / (h - solid)
             v = int(255 * (1 - t) ** 1.4)
-        d.line([(0, y), (W, y)], fill=v)
+        d.line([(0, y), (w, y)], fill=v)
     m.save(out)
     return out

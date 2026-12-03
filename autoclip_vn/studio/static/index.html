@@ -43,6 +43,47 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
 .chip.done{color:var(--ok)}.chip.cached{color:var(--acc2)}.chip.running{color:var(--warn);border-color:var(--warn)}.chip.error{color:var(--err)}.chip.cancelled{color:var(--mute);text-decoration:line-through}
 .res{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:13px}.res .bar{min-width:90px;width:110px;display:inline-block;vertical-align:middle;margin-left:6px}
 .hide{display:none!important}
+/* trình chỉnh timeline */
+.modal.ed{padding:0;background:var(--bg)}.modal.ed .box{max-width:none;min-height:100vh;margin:0;border:0;border-radius:0;padding:12px 16px 24px}
+.ed-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.ed-title{margin:0;flex:1 1 220px;font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ed-status{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.ed-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.revbox{display:inline-flex;gap:5px;align-items:center;padding:0 4px}.revdot{width:10px;height:10px;border-radius:50%;background:var(--mute)}
+.revdot.ok{background:var(--ok)}.revdot.warn{background:var(--warn)}.revdot.err{background:var(--err)}
+.conflict{margin-top:10px;background:#3b2a0c;border:1px solid var(--warn);border-radius:10px;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ed-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:8px}@media(max-width:900px){.ed-main{grid-template-columns:minmax(0,1fr)}}
+.ed-prev,.ed-side{min-width:0}.ed-side{display:flex;flex-direction:column;gap:10px}.ed-props,.ed-exp{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.ed-props{max-height:52vh;overflow:auto}
+.ed-ratios .btn{margin-right:4px}.ed-ratios .btn.on{background:var(--acc);border-color:var(--acc)}
+.stage-wrap{position:relative;width:100%;overflow:hidden;background:#05060a;border-radius:10px}
+.stage{position:absolute;top:0;transform-origin:0 0;overflow:hidden;background:#000}
+.stage .vregion{position:absolute;overflow:hidden;background:#0b0b16}.stage video{position:absolute;max-height:none;max-width:none;border-radius:0;background:#000}
+.stage .lower{position:absolute;left:0;right:0;background:linear-gradient(#1b1b2b,#0b0b16)}
+.stage .ov-panel{position:absolute;background:#0b0b16}
+.ov-frame{position:absolute;inset:0;pointer-events:none}.ov-frame.full{box-shadow:inset 0 0 0 2px rgba(255,211,77,.45);margin:14px;background:linear-gradient(rgba(0,0,0,.45),transparent 16%,transparent 85%,rgba(0,0,0,.4))}
+.ov-frame.compact{box-shadow:inset 0 0 0 2px rgba(255,211,77,.3);margin:10px}
+.ov-brand{position:absolute;left:60px;top:52px;color:#ffd34d;font-family:Georgia,serif;line-height:1.05}.ov-brand b{display:block;letter-spacing:1px}.ov-brand small{display:block;font:700 17px system-ui;letter-spacing:1.5px;margin-top:6px}
+.ov-title{position:absolute;color:#ffd34d;font-weight:800;line-height:1.12;text-shadow:0 3px 10px rgba(0,0,0,.8)}
+.ov-title .t1,.ov-title .t2,.ov-lyric{overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.ov-title .t2{color:#fff;font-weight:700;margin-top:6px}
+.ov-lyric{position:absolute;transform:translateY(-50%);color:#fff;text-align:center;font-weight:700;line-height:1.2;text-shadow:0 0 6px #000,0 2px 4px #000}
+.ov-card{position:absolute;transform:translateY(-50%);background:#fff8e8;border-radius:28px;padding:26px 34px;text-align:center;font-weight:800;line-height:1.15;box-shadow:0 8px 30px rgba(0,0,0,.45);overflow-wrap:anywhere;transition:none}
+.ov-card .d{color:#4a2a14}.ov-card .h{color:#f08a00}
+.cropstrip{position:relative;height:10px;background:var(--panel2);border:1px solid var(--line);border-radius:5px;margin:6px 0}.cropstrip i{position:absolute;top:-1px;bottom:-1px;border:2px solid var(--acc2);border-radius:4px}
+.ed-exports .tag{min-width:150px}
+.tl-tools{margin-top:14px}
+.tl{position:relative;overflow-x:auto;overflow-y:hidden;background:var(--panel2);border:1px solid var(--line);border-radius:10px;user-select:none;touch-action:pan-x}
+.tl-inner{position:relative;height:118px}
+.tl-tick{position:absolute;top:2px;font-size:10px;color:var(--mute);border-left:1px solid var(--line);padding-left:3px;height:14px}
+.tl-seg{position:absolute;top:22px;height:50px;background:#25305a;border:1px solid var(--acc2);border-radius:7px;overflow:hidden;cursor:grab;padding:3px 12px;font-size:12px}
+.tl-seg.sel,.tl-cue.sel{outline:2px solid var(--acc);outline-offset:1px}.tl-seg.bad,.tl-cue.bad{border-color:var(--err);background:#4a1f28}
+.tl-lab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}.tl-src{color:var(--mute);font-size:11px;white-space:nowrap}
+.tl-h{position:absolute;top:0;bottom:0;width:9px;background:rgba(61,214,255,.55);cursor:ew-resize;z-index:1}.tl-h.in{left:0}.tl-h.out{right:0}.tl-h:hover{background:var(--acc2)}
+.tl-cue{position:absolute;top:80px;height:30px;background:#3a2142;border:1px solid var(--acc);border-radius:5px;overflow:hidden;cursor:grab;font-size:11px;line-height:28px;padding:0 8px;white-space:nowrap}
+.tl-cue .tl-h{width:5px;background:rgba(255,61,127,.6)}.tl-cue span{pointer-events:none}
+.tl-ph{position:absolute;top:0;bottom:0;width:2px;background:var(--warn);pointer-events:none;z-index:2}
+.cue-edit{position:absolute;top:78px;z-index:3;padding:4px 8px;font-size:13px}
+.ed-warn{min-height:18px;margin-top:6px;color:var(--warn)}
+.pitchcv{width:100%;height:auto;background:#0b0b16;border-radius:8px;cursor:crosshair;touch-action:none}
+.notes{max-height:220px;overflow:auto;margin:8px 0}.notes td,.notes th{padding:3px 4px}.notes input{width:86px}.selrow td{background:#2a1a28}
 </style>
 </head>
 <body>
@@ -117,6 +158,426 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
 <div class="modal" id="modal"><div class="box" id="editor"></div></div>
 <div class="toast hide" id="toast"></div>
 
+<script id="timeline-core">
+/* Lõi timeline: thuần, không DOM, không mạng. Luật kiểm giống autoclip_vn/editing.py (cùng vector test). */
+(function (root) {
+  'use strict';
+  var LIMITS = {minSeg: 3, maxSeg: 120, maxSegs: 8, maxTotal: 300, minCue: 0.3, maxCue: 500, maxCueChars: 300};
+  var TEXT = {hook: 300, callout: 60, brand: 120, title: 200, caption: 2200, hashtags: 40, hashtag: 60};
+  var NOTE = {minLen: 0.2, midiLo: 36, midiHi: 96, maxNotes: 200};  // đồng bộ notcao_edit.py
+  var TOL = 1e-6, CHANGE = 1e-3, FADE = 0.35, EASE = 0.6, SRC_SLACK = 0.05;
+
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function r3(x) { return Math.round(x * 1000) / 1000; }
+  function fin(v) { return typeof v === 'number' && isFinite(v); }
+  function fx(v, n) { return Number(v).toFixed(n); }
+  function cueKey(doc) { return doc && doc.kind === 'notcao' ? 'lines' : 'cues'; }
+  function segDur(s) { return s.end - s.start; }
+
+  function total(doc) {
+    if (doc.kind === 'notcao') return doc.window.end - doc.window.start;
+    var t = 0;
+    for (var i = 0; i < doc.timeline.length; i++) t += segDur(doc.timeline[i]);
+    return t;
+  }
+
+  /* Vị trí bắt đầu (giây đầu ra) của từng đoạn. */
+  function starts(timeline) {
+    var out = [], t = 0;
+    for (var i = 0; i < timeline.length; i++) { out.push(t); t += segDur(timeline[i]); }
+    return out;
+  }
+
+  function uniqueId(timeline, base) {
+    var ids = {};
+    timeline.forEach(function (s) { ids[s.id] = 1; });
+    for (var n = 1; ; n++) {
+      var id = 'new:' + base + n;
+      if (!ids[id]) return id;
+    }
+  }
+
+  /* Như editing._fit_cues: sắp theo start, cắt đuôi cue chồng, kẹp về total; strict → lỗi, ngược lại bỏ + cảnh báo. */
+  function fitCues(cues, tot, strict) {
+    var warnings = [], items = [];
+    function reject(n, why) {
+      if (strict) throw new Error('Lời #' + n + ': ' + why);
+      warnings.push('Bỏ lời #' + n + ': ' + why);
+    }
+    cues.forEach(function (c, k) {
+      var n = k + 1, s = c && c.start, e = c && c.end, text = c && c.text;
+      if (!(fin(s) && fin(e) && s >= 0 && typeof text === 'string')) reject(n, 'thời gian không hợp lệ');
+      else if (e <= s) reject(n, 'kết thúc phải sau bắt đầu');
+      else if (!text.trim()) warnings.push('Bỏ lời #' + n + ': không có chữ');
+      else items.push([s, e, text.trim(), n, c._k]);
+    });
+    items.sort(function (a, b) { return a[0] - b[0]; });
+    for (var i = 0; i + 1 < items.length; i++) {
+      var a = items[i], b = items[i + 1];
+      if (a[1] > b[0]) {
+        if (a[1] - b[0] > CHANGE) warnings.push('Lời #' + a[3] + ' chồng lời #' + b[3] + ': cắt đuôi tại ' + fx(b[0], 2) + 's');
+        a[1] = b[0];
+      }
+    }
+    var out = [];
+    items.forEach(function (x) {
+      var s = x[0], e = x[1], n = x[3];
+      if (s >= tot) { reject(n, 'bắt đầu ngoài độ dài video (' + fx(tot, 1) + 's)'); return; }
+      if (e > tot) {
+        if (e - tot > CHANGE) warnings.push('Lời #' + n + ': cắt về cuối video (' + fx(tot, 1) + 's)');
+        e = tot;
+      }
+      if (e - s < LIMITS.minCue - TOL) { reject(n, 'ngắn hơn ' + LIMITS.minCue + ' giây'); return; }
+      out.push({start: s, end: e, text: x[2], _k: x[4]});
+    });
+    return {cues: out, warnings: warnings};
+  }
+
+  /* Như editing._check_windows: chỉ đoạn đổi cửa sổ mới bị kiểm độ dài/biên nguồn. */
+  function checkWindows(timeline, changed, srcDur) {
+    if (!(timeline.length >= 1 && timeline.length <= LIMITS.maxSegs))
+      throw new Error('Timeline cần từ 1 đến ' + LIMITS.maxSegs + ' đoạn');
+    var tot = 0;
+    timeline.forEach(function (s) {
+      if (changed[s.id]) {
+        if (!(fin(s.start) && fin(s.end))) throw new Error('Đoạn ' + s.id + ': thời gian không hợp lệ');
+        var end = s.end;
+        if (fin(srcDur)) {
+          if (s.start < 0 || s.end > srcDur + SRC_SLACK)
+            throw new Error('Đoạn ' + s.id + ': ngoài độ dài nguồn (0–' + fx(srcDur, 1) + 's)');
+          end = Math.min(s.end, srcDur);
+        } else if (s.start < 0) {
+          throw new Error('Đoạn ' + s.id + ': ngoài độ dài nguồn');
+        }
+        var d = end - s.start;
+        if (!(d >= LIMITS.minSeg - TOL && d <= LIMITS.maxSeg + TOL))
+          throw new Error('Đoạn ' + s.id + ': độ dài phải từ ' + LIMITS.minSeg + ' đến ' + LIMITS.maxSeg + ' giây');
+        s.start = r3(s.start); s.end = r3(end);
+      }
+      tot += s.end - s.start;
+    });
+    if (tot > LIMITS.maxTotal + TOL) throw new Error('Tổng độ dài vượt ' + LIMITS.maxTotal + ' giây');
+  }
+
+  /* Lời bám theo nội dung nguồn: mỗi câu thuộc đoạn chứa điểm giữa của nó, đổi sang giây nguồn rồi đặt vào
+     đoạn mới cùng gốc (đoạn tách ra kế thừa gốc), kẹp trong đoạn. Đoạn bị xoá/mới thêm không có lời. */
+  function rippleCues(oldTl, newTl, origin, cues) {
+    var o0 = starts(oldTl), n0 = starts(newTl), out = [], warnings = [];
+    cues.forEach(function (c, k) {
+      var mid = (c.start + c.end) / 2, si = -1;
+      for (var i = 0; i < oldTl.length; i++) {
+        if (mid >= o0[i] && (mid < o0[i] + segDur(oldTl[i]) || i === oldTl.length - 1)) { si = i; break; }
+      }
+      if (si < 0) { warnings.push('Bỏ lời #' + (k + 1) + ': nằm ngoài các đoạn'); return; }
+      var os = oldTl[si], a = os.start + (c.start - o0[si]), b = os.start + (c.end - o0[si]);
+      var best = null, bestLen = 0;
+      newTl.forEach(function (s, j) {
+        if (origin[s.id] !== os.id) return;
+        var lo = Math.max(a, s.start), hi = Math.min(b, s.end);
+        if (hi - lo > bestLen + TOL) { bestLen = hi - lo; best = {start: r3(n0[j] + lo - s.start), end: r3(n0[j] + hi - s.start)}; }
+      });
+      if (!best) { warnings.push('Bỏ lời #' + (k + 1) + ' (' + c.text.slice(0, 40) + '): đoạn chứa nó đã bị cắt/xoá'); return; }
+      out.push({start: best.start, end: best.end, text: c.text, _k: c._k});
+    });
+    return {cues: out, warnings: warnings};
+  }
+
+  function setPath(obj, path, value) {
+    var parts = Array.isArray(path) ? path : String(path).split('.');
+    var o = obj;
+    for (var i = 0; i < parts.length - 1; i++) {
+      var k = parts[i];
+      if (o[k] === undefined || o[k] === null || typeof o[k] !== 'object') o[k] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+      o = o[k];
+    }
+    o[parts[parts.length - 1]] = value;
+  }
+
+  function checkText(path, value) {
+    var key = (Array.isArray(path) ? path : String(path).split('.'));
+    var head = key[0], last = key[key.length - 1], lim = null;
+    if (head === 'hook') lim = TEXT.hook;
+    else if (head === 'callout') lim = TEXT.callout;
+    else if (head === 'brand') lim = TEXT.brand;
+    else if (head === 'caption') lim = TEXT.caption;
+    else if (last === 'title' || last === 'subtitle' || head === 'song' || head === 'artist') lim = TEXT.title;
+    if (head === 'hashtags') {
+      if (!Array.isArray(value) || value.length > TEXT.hashtags) throw new Error('Tối đa ' + TEXT.hashtags + ' hashtag');
+      value.forEach(function (h) { if (String(h).length > TEXT.hashtag) throw new Error('Hashtag tối đa ' + TEXT.hashtag + ' ký tự'); });
+    } else if (lim !== null && typeof value === 'string' && value.length > lim) {
+      throw new Error(key.join('.') + ': tối đa ' + lim + ' ký tự');
+    }
+  }
+
+  /* Nốt Đo nốt cao: số hữu hạn (ô trống không thành 0), end > start ≥ 0, dài ≥ 0,2 s, MIDI 36..96. */
+  function checkNotes(evs, win) {
+    if (!Array.isArray(evs) || evs.length < 1 || evs.length > NOTE.maxNotes)
+      throw new Error('Cần từ 1 đến ' + NOTE.maxNotes + ' nốt');
+    evs.forEach(function (e, i) {
+      var n = 'Nốt #' + (i + 1) + ': ';
+      if (!e || !fin(e.start) || !fin(e.end) || !fin(e.midi)) throw new Error(n + 'giá trị không hợp lệ (ô trống?)');
+      if (e.start < 0) throw new Error(n + 'bắt đầu phải ≥ 0');
+      if (e.end <= e.start) throw new Error(n + 'kết thúc phải sau bắt đầu');
+      if (e.end - e.start < NOTE.minLen - TOL) throw new Error(n + 'dài ít nhất ' + NOTE.minLen + ' giây');
+      if (e.midi < NOTE.midiLo || e.midi > NOTE.midiHi) throw new Error(n + 'MIDI phải trong ' + NOTE.midiLo + '..' + NOTE.midiHi);
+    });
+  }
+
+  /* Số từ ô nhập: chuỗi rỗng/khoảng trắng -> NaN (không âm thầm thành 0). */
+  function num(v) {
+    if (typeof v === 'number') return v;
+    var s = String(v == null ? '' : v).trim();
+    return s === '' ? NaN : Number(s);
+  }
+
+  /* Hàng đợi tuần tự: mỗi tác vụ chạy sau khi tác vụ trước xong (lỗi không chặn tác vụ sau). */
+  function makeQueue() {
+    var tail = Promise.resolve(), n = 0;
+    return {
+      run: function (fn) {
+        n++;
+        var p = tail.then(function () { return fn(); });
+        tail = p.then(function () {}, function () {}).then(function () { n--; });
+        return p;
+      },
+      size: function () { return n; },
+      idle: function () { return tail; }
+    };
+  }
+
+  /* Áp một thao tác lên bản sao của doc → {doc, warnings, error}. Lỗi: doc trả về là bản gốc (chưa đổi). */
+  function applyOp(doc, op, ctx) {
+    ctx = ctx || {};
+    var d = clone(doc), warnings = [], ck = cueKey(d);
+    (d[ck] || []).forEach(function (c, i) { c._k = i; });
+    try {
+      var t = op && op.type;
+      if (t === 'trim' || t === 'split' || t === 'remove' || t === 'add' || t === 'move') {
+        if (d.kind === 'notcao') throw new Error('Đo nốt cao không có nhiều đoạn');
+        var tl = d.timeline, oldTl = clone(tl), origin = {}, changed = {};
+        tl.forEach(function (s) { origin[s.id] = s.id; });
+        var at = -1;
+        if (op.id !== undefined) {
+          for (var i = 0; i < tl.length; i++) if (tl[i].id === op.id) at = i;
+          if (at < 0) throw new Error('Không có đoạn ' + op.id);
+        }
+        if (t === 'trim') {
+          tl[at][op.edge === 'in' ? 'start' : 'end'] = op.to;
+          changed[op.id] = 1;
+        } else if (t === 'split') {
+          var s = tl[at];
+          if (!(op.at > s.start && op.at < s.end)) throw new Error('Điểm tách phải nằm trong đoạn ' + s.id);
+          var tail = clone(s);
+          tail.id = uniqueId(tl, 'tach');
+          tail.start = op.at;
+          s.end = op.at;
+          tl.splice(at + 1, 0, tail);
+          origin[tail.id] = s.id; changed[s.id] = 1; changed[tail.id] = 1;
+        } else if (t === 'remove') {
+          tl.splice(at, 1);
+        } else if (t === 'add') {
+          var last = tl[tl.length - 1] || {title: '', subtitle: ''};
+          var nid = uniqueId(tl, 'them');
+          tl.push({id: nid, start: op.start, end: op.end, title: last.title || '', subtitle: last.subtitle || ''});
+          changed[nid] = 1;
+        } else {
+          var idx = Math.max(0, Math.min(tl.length - 1, op.index | 0));
+          tl.splice(idx, 0, tl.splice(at, 1)[0]);
+        }
+        checkWindows(tl, changed, ctx.srcDur);
+        if ((d[ck] || []).length) {
+          var rip = rippleCues(oldTl, tl, origin, d[ck]);
+          var fit = fitCues(rip.cues, total(d), false);
+          d[ck] = fit.cues;
+          warnings = warnings.concat(rip.warnings, fit.warnings);
+        }
+      } else if (t === 'window') {
+        if (d.kind !== 'notcao') throw new Error('Chỉ Đo nốt cao có cửa sổ');
+        var w = d.window, before = w.start;
+        w[op.edge === 'in' ? 'start' : 'end'] = op.to;
+        if (!(fin(w.start) && fin(w.end) && w.start >= 0)) throw new Error('window: thời gian không hợp lệ');
+        if (fin(ctx.srcDur) && w.end > ctx.srcDur + SRC_SLACK) throw new Error('window: ngoài độ dài nguồn');
+        var span = w.end - w.start, lo = ctx.minWindow || 10, hi = ctx.maxWindow || 90;
+        if (span < lo - TOL || span > hi + TOL) throw new Error('window: cửa sổ phải dài từ ' + lo + ' đến ' + hi + ' giây');
+        w.start = r3(w.start); w.end = r3(w.end);
+        var shift = before - w.start, kept = [];
+        (d.lines || []).forEach(function (l) {
+          var s0 = l.start + shift, e0 = l.end + shift;
+          if (e0 > 0 && s0 < span) kept.push({start: Math.max(0, r3(s0)), end: r3(Math.min(e0, span)), text: l.text, _k: l._k});
+          else warnings.push('Bỏ lời "' + l.text.slice(0, 40) + '": ngoài cửa sổ mới');
+        });
+        var f2 = fitCues(kept, span, false);
+        d.lines = f2.cues; warnings = warnings.concat(f2.warnings);
+      } else if (t && t.indexOf('cue') === 0) {
+        var cues = d[ck] = d[ck] || [];
+        if (t === 'cueAdd') {
+          var tot = total(d), st = Math.max(0, Math.min(op.at, tot - LIMITS.minCue)), nxt = tot;
+          cues.forEach(function (c) { if (c.start > st + TOL && c.start < nxt) nxt = c.start; });
+          cues.forEach(function (c) { if (c.start <= st && c.end > st) st = c.end; });
+          var en = Math.min(st + 2, nxt);
+          if (en - st < LIMITS.minCue - TOL) throw new Error('Không còn chỗ trống để thêm lời ở đây');
+          cues.push({start: r3(st), end: r3(en), text: op.text || 'Lời mới', _k: -1});
+        } else {
+          var c = cues[op.i];
+          if (!c) throw new Error('Không có lời #' + (op.i + 1));
+          if (t === 'cueMove') { var len = c.end - c.start; c.start = op.start; c.end = op.start + len; }
+          else if (t === 'cueResize') c[op.edge === 'in' ? 'start' : 'end'] = op.to;
+          else if (t === 'cueText') {
+            var txt = String(op.text == null ? '' : op.text);
+            if (txt.length > LIMITS.maxCueChars) throw new Error('Lời #' + (op.i + 1) + ': tối đa ' + LIMITS.maxCueChars + ' ký tự');
+            c.text = txt;
+          } else if (t === 'cueDel') cues.splice(op.i, 1);
+          else throw new Error('Thao tác lạ: ' + t);
+        }
+        if (cues.length > LIMITS.maxCue) throw new Error('Tối đa ' + LIMITS.maxCue + ' câu lời');
+        var f = fitCues(cues, total(d), true);
+        d[ck] = f.cues.map(function (x) { return {start: r3(x.start), end: r3(x.end), text: x.text, _k: x._k}; });
+        warnings = warnings.concat(f.warnings);
+      } else if (t === 'field') {
+        checkText(op.path, op.value);
+        if (op.path === 'events') checkNotes(op.value, d.window);
+        setPath(d, op.path, op.value);
+      } else {
+        throw new Error('Thao tác lạ: ' + t);
+      }
+    } catch (e) {
+      return {doc: doc, warnings: [], error: String(e && e.message || e)};
+    }
+    // cueMap: chỉ số lời cũ -> chỉ số mới (bị bỏ: không có khoá); newCue: chỉ số của lời vừa thêm
+    var cueMap = {}, newCue = null;
+    (d[ck] || []).forEach(function (c, i) {
+      if (c._k === -1) newCue = i; else if (c._k !== undefined) cueMap[c._k] = i;
+      delete c._k;
+    });
+    return {doc: d, warnings: warnings, error: null, cueMap: cueMap, newCue: newCue};
+  }
+
+  /* Toạ độ vẽ: x/w theo pixel (pxPerSec), t0/t1 theo giây đầu ra. */
+  function layout(doc, pxPerSec) {
+    var segs = [], cues = [];
+    if (doc.kind === 'notcao') {
+      var span = total(doc);
+      segs.push({id: 'window', x: 0, w: span * pxPerSec, t0: 0, t1: span, src0: doc.window.start, src1: doc.window.end});
+    } else {
+      var st = starts(doc.timeline);
+      doc.timeline.forEach(function (s, i) {
+        segs.push({id: s.id, x: st[i] * pxPerSec, w: segDur(s) * pxPerSec, t0: st[i], t1: st[i] + segDur(s), src0: s.start, src1: s.end});
+      });
+    }
+    (doc[cueKey(doc)] || []).forEach(function (c, i) {
+      cues.push({i: i, x: c.start * pxPerSec, w: (c.end - c.start) * pxPerSec, t0: c.start, t1: c.end, text: c.text});
+    });
+    return {segments: segs, cues: cues, total: total(doc)};
+  }
+
+  /* Điểm gần nhất trong `tol` giây, không có thì giữ nguyên t. */
+  function snap(t, points, tol) {
+    var best = t, bd = tol;
+    for (var i = 0; i < points.length; i++) {
+      var dd = Math.abs(points[i] - t);
+      if (dd <= bd) { bd = dd; best = points[i]; }
+    }
+    return best;
+  }
+
+  /* Tâm crop như render.x_expr: giữ yên giữa keyframe, trượt EASE giây sang vị trí mới. */
+  function cxAt(crop, tc) {
+    if (!crop) return 0.5;
+    var mode = crop.mode, cx = (mode === 'face' || mode === 'multi') ? (fin(crop.cx) ? crop.cx : 0.5) : 0.5;
+    var keys = mode === 'face' ? (crop.keys || []) : [];
+    if (keys.length < 2) return cx;
+    var v = keys[0][1];
+    for (var k = 1; k < keys.length; k++) {
+      var t0 = keys[k][0];
+      if (tc < t0) break;
+      if (tc < t0 + EASE) { v = keys[k - 1][1] + (keys[k][1] - keys[k - 1][1]) * (tc - t0) / EASE; break; }
+      v = keys[k][1];
+    }
+    return v;
+  }
+
+  /* Câu lời tại t: tìm nhị phân (cue đã sắp theo start, không chồng nhau). */
+  function cueAt(cues, t) {
+    var lo = 0, hi = cues.length - 1, ans = -1;
+    while (lo <= hi) {
+      var m = (lo + hi) >> 1;
+      if (cues[m].start <= t) { ans = m; lo = m + 1; } else hi = m - 1;
+    }
+    return ans >= 0 && t < cues[ans].end ? cues[ans] : null;
+  }
+
+  var GEO_KEYS = ['ratio', 'w', 'h', 'video_h', 'title_align', 'title_fs', 'sub_fs', 'lyric_fs', 'margin_x',
+    'card_y', 'card_w', 'card_x', 'frame_style', 'notcao'];
+
+  function geometry(aspect, layoutName) {
+    var g = {};
+    if (!aspect) return g;
+    GEO_KEYS.forEach(function (k) { if (aspect[k] !== undefined) g[k] = aspect[k]; });
+    var lay = (aspect.layouts || ['fill']).indexOf(layoutName) >= 0 ? layoutName : 'fill';
+    g.layout = lay;
+    g.title_y = aspect.title_y ? (aspect.title_y[lay] !== undefined ? aspect.title_y[lay] : aspect.title_y.fill) : 0;
+    g.lyric_y = aspect.lyric_y ? (aspect.lyric_y[lay] !== undefined ? aspect.lyric_y[lay] : aspect.lyric_y.fill) : 0;
+    g.video_h = lay === 'stack' ? aspect.video_h : aspect.h;
+    return g;
+  }
+
+  /* Ảnh chụp xem nhanh tại giây t của đầu ra (không đụng DOM; ≤16 ms/khung là việc của người vẽ). */
+  function previewAt(doc, plan, aspect, t) {
+    plan = plan || {};
+    var geo = geometry(aspect, doc.layout);
+    var tot = total(doc), segIndex = 0, srcTime, title = '', subtitle = '', cx = 0.5, hook = null;
+    if (doc.kind === 'notcao') {
+      srcTime = doc.window.start + Math.max(0, Math.min(t, tot));
+      title = doc.song || ''; subtitle = doc.artist || '';
+    } else {
+      var tl = doc.timeline, acc = 0;
+      for (var i = 0; i < tl.length; i++) {
+        var d = segDur(tl[i]);
+        segIndex = i;
+        if (t < acc + d || i === tl.length - 1) break;
+        acc += d;
+      }
+      var seg = tl[segIndex];
+      srcTime = seg.start + Math.max(0, Math.min(t - acc, segDur(seg)));
+      title = seg.title || ''; subtitle = seg.subtitle || '';
+      var psegs = plan.segments || [];
+      for (var j = 0; j < psegs.length; j++) {
+        if (psegs[j].id !== seg.id) continue;
+        var clips = psegs[j].clips || [];
+        for (var c = 0; c < clips.length; c++) {
+          var cl = clips[c];
+          if (srcTime >= cl.src_in && (srcTime < cl.src_out || c === clips.length - 1)) {
+            cx = cxAt(cl.crop, srcTime - cl.src_in);
+            break;
+          }
+        }
+        break;
+      }
+      var h = doc.hook || {}, hookEnd = 0;
+      if (plan.hook && (h.dark || h.highlight)) {
+        var end = Math.min(plan.hook.end, tot * 0.4);
+        hookEnd = end;
+        if (t >= 0 && t < end) {
+          var a = Math.max(0, Math.min(1, t / FADE, (end - t) / FADE));
+          hook = {dark: h.dark || '', highlight: h.highlight || '', alpha: a};
+        }
+      }
+      // như subtitles.build_ass: tiêu đề và lời chỉ hiện sau thẻ hook; phần còn lại quá ngắn thì bỏ hẳn
+      var segEnd = acc + segDur(seg);
+      if (t < hookEnd || segEnd - Math.max(acc, hookEnd) < 0.5) { title = ''; subtitle = ''; }
+    }
+    var cue = cueAt(doc[cueKey(doc)] || [], t);
+    if (cue && doc.kind !== 'notcao' && (t < hookEnd || cue.end - Math.max(cue.start, hookEnd) < 0.3)) cue = null;
+    return {segIndex: segIndex, srcTime: srcTime, cx: cx, hook: hook, title: title, subtitle: subtitle,
+      cue: cue, geometry: geo, total: tot};
+  }
+
+  var TL = {LIMITS: LIMITS, TEXT: TEXT, NOTE: NOTE, checkNotes: checkNotes, num: num, makeQueue: makeQueue, applyOp: applyOp, layout: layout, snap: snap, previewAt: previewAt,
+    total: total, starts: starts, cxAt: cxAt, fitCues: fitCues, geometry: geometry};
+  if (typeof module !== 'undefined' && module.exports) module.exports = TL;
+  else root.TL = TL;
+})(typeof window !== 'undefined' ? window : this);
+</script>
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -183,7 +644,7 @@ $('#go').onclick=async()=>{
 };
 
 // ----- Hàng đợi -----
-const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ'};
+const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ',proxy:'Proxy xem thử'};
 const ST={queued:'Chờ',running:'Đang chạy',done:'Xong',failed:'Lỗi',canceled:'Đã huỷ'};
 const fmt=s=>s>=60?`${Math.floor(s/60)}p${String(Math.round(s%60)).padStart(2,'0')}s`:`${Math.round(s)}s`;
 const runsCache={};
@@ -236,35 +697,647 @@ async function loadLib(){
 $('#lib').onclick=async e=>{
   const o=e.target.closest('[data-open]');if(o)return openEditor(+o.dataset.open);
   const d=e.target.closest('[data-del]');if(d&&confirm('Xoá video này và file kết quả?')){await api(`/api/jobs/${d.dataset.del}?files=true`,{method:'DELETE'});loadLib()}};
-async function openEditor(id){
-  const p=lib.find(x=>x.id===id);let plan=null;
-  if(p.editable){try{plan=await api(`/api/projects/${id}/plan`)}catch(e){}}
-  const v=p.version;
-  const seg=plan?plan.segments.map((s,i)=>`<div class="card" style="margin-top:8px;padding:12px"><div class="row"><div><label>Tiêu đề (vàng)</label><input data-seg="${i}" data-f="title" value="${esc(s.title)}"></div><div><label>Phụ đề (trắng)</label><input data-seg="${i}" data-f="subtitle" value="${esc(s.subtitle)}"></div></div>
-     <div class="row"><div><label>Bắt đầu (s)</label><input type="number" step="0.1" data-seg="${i}" data-f="start" value="${s.start}"></div><div><label>Kết thúc (s)</label><input type="number" step="0.1" data-seg="${i}" data-f="end" value="${s.end}"></div></div></div>`).join(''):'';
-  const lines=plan?plan.lines.map(l=>`<div><small>${l.start.toFixed(1)}–${l.end.toFixed(1)}s</small><input data-line="${l.index}" data-orig="${esc(l.text)}" value="${esc(l.text)}"></div>`).join(''):'';
-  $('#editor').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">${esc(p.title)}</h2><button class="btn sec sm" id="closeed">Đóng</button></div>
-  <div class="edit" style="margin-top:14px"><div><video id="ev" src="/files/${id}/video.mp4?v=${v}" controls playsinline></video>
-   <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap"><a class="btn sec sm" style="text-decoration:none" href="/files/${id}/video.mp4" download>Tải 9:16</a>
-   ${['1:1','4:5','16:9'].map(r=>{const f='video_'+r.replace(':','x')+'.mp4';return p.exports.includes(f)?`<a class="btn sec sm" style="text-decoration:none" href="/files/${id}/${f}?v=${v}" download>Tải ${r}</a>`:`<button class="btn sec sm" data-exp="${r}">Xuất ${r}</button>`}).join('')}</div>
-   <div class="hint" style="margin-top:8px">${p.qa?`${esc(p.qa.width)}×${esc(p.qa.height)} · ${esc(p.qa.duration)}s · ${esc(p.qa.integrated_lufs)} LUFS${p.qa.issues&&p.qa.issues.length?'<br>⚠ '+esc(p.qa.issues.join('; ')):''}`:''}</div></div>
-  <div>${plan?`<h3 style="margin-top:0">Thẻ hook</h3><div class="row"><div><label>Vế đầu</label><input id="e_dark" value="${esc(plan.hook?.dark)}"></div><div><label>Vế sau (vàng)</label><input id="e_hl" value="${esc(plan.hook?.highlight)}"></div></div>
-   <h3>Các đoạn <span class="hint" style="text-transform:none">(đổi thời gian sẽ cắt cảnh + nhận lời lại)</span></h3>${seg}
-   <h3>Thương hiệu & bố cục</h3><div class="row"><div><label>Tên kênh</label><input id="e_bn" value="${esc(plan.brand.name)}"></div><div><label>Dòng nhỏ</label><input id="e_bt" value="${esc(plan.brand.tagline)}"></div><div><label>Bố cục</label><select id="e_layout"><option value="fill" ${plan.layout==='fill'?'selected':''}>Fill</option><option value="stack" ${plan.layout==='stack'?'selected':''}>Stack</option></select></div></div>
-   <h3>Lời bài hát (${plan.lyrics_source})</h3><div class="lines">${lines||'<span class="hint">Không có lời.</span>'}</div>
-   <h3>Caption</h3><textarea id="e_cap" style="min-height:70px">${esc(plan.caption)}</textarea><label>Hashtag (cách nhau bằng dấu cách)</label><input id="e_tags" value="${esc(plan.hashtags.join(' '))}">
-   <div style="margin-top:16px"><button class="btn" id="rerender">Render lại</button> <span class="hint" id="edhint"></span></div>`
-   :`<div class="card"><b>Caption</b><p>${esc(p.caption)}</p><div class="hint">Concept này chưa hỗ trợ chỉnh tay từng phần — hãy tạo lại với tuỳ chọn khác.</div></div>`}</div></div>`;
-  $('#modal').classList.add('on');
-  $('#closeed').onclick=()=>{$('#ev')?.pause();$('#modal').classList.remove('on')};
-  $$('[data-exp]').forEach(b=>b.onclick=async()=>{await api(`/api/projects/${id}/export`,{method:'POST',body:{ratio:b.dataset.exp}});toast('Đã thêm việc xuất vào hàng đợi')});
-  const rb=$('#rerender');if(rb)rb.onclick=async()=>{
-    const e={hook:{dark:$('#e_dark').value,highlight:$('#e_hl').value},brand:{name:$('#e_bn').value,tagline:$('#e_bt').value},layout:$('#e_layout').value,
-      caption:$('#e_cap').value,hashtags:$('#e_tags').value.split(/\s+/).filter(Boolean),segments:plan.segments.map((s,i)=>{const g=f=>$(`[data-seg="${i}"][data-f="${f}"]`).value;return{id:s.id,title:g('title'),subtitle:g('subtitle'),start:+g('start'),end:+g('end')}}),
-      lines:$$('[data-line]').filter(x=>x.value!==x.dataset.orig).map(x=>({index:+x.dataset.line,text:x.value}))};
-    try{await api(`/api/projects/${id}/render`,{method:'POST',body:e});toast('Đã thêm việc render lại vào hàng đợi');$('#modal').classList.remove('on');show('queue')}catch(err){toast(err.message)}};
+// ----- Trình chỉnh timeline -----
+// Mọi chữ từ server/người dùng đi qua textContent/value (hàm el), không ghép vào innerHTML.
+function el(tag,attrs,...kids){
+  const n=document.createElement(tag);
+  for(const [k,v] of Object.entries(attrs||{})){
+    if(v==null||v===false)continue;
+    if(k==='class')n.className=v;else if(k==='text')n.textContent=v;else if(k==='style')n.style.cssText=v;
+    else if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else if(k in n&&k!=='list')n[k]=v;else n.setAttribute(k,v);
+  }
+  for(const c of kids.flat()){if(c==null||c===false)continue;n.append(c instanceof Node?c:String(c))}
+  return n;
 }
-$('#modal').onclick=e=>{if(e.target.id==='modal'){$('#ev')?.pause();$('#modal').classList.remove('on')}};
+// Gọi API nhưng trả cả mã lỗi + thân JSON (409 có `current`)
+async function apiRaw(path,opt={}){
+  const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opt,body:opt.body&&typeof opt.body!=='string'?JSON.stringify(opt.body):opt.body});
+  if(r.status===401){await login();return apiRaw(path,opt)}
+  let body=null;try{body=await r.json()}catch{}
+  return {status:r.status,ok:r.ok,body};
+}
+const NOTE=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteName=m=>NOTE[((Math.round(m)%12)+12)%12]+(Math.floor(Math.round(m)/12)-1);
+const ts=s=>{s=Math.max(0,s);const m=Math.floor(s/60);return `${m}:${(s-m*60).toFixed(1).padStart(4,'0')}`};
+let ASPECTS=null,ED=null;
+
+let openToken=0;
+async function openEditor(id){
+  const p=lib.find(x=>x.id===id);if(!p)return;
+  if(!(await closeEditor()))return;
+  if(!p.editable&&!p.notcao)return openPlainViewer(p);
+  const tok=++openToken;
+  let plan=null,nc=null,view=null;
+  try{
+    if(p.notcao)nc=await api(`/api/projects/${id}/notcao`);else plan=await api(`/api/projects/${id}/plan`);
+    view=await api(`/api/projects/${id}/draft`);
+    if(!ASPECTS)ASPECTS=await api('/api/aspects');
+  }catch(e){if(tok===openToken){toast(e.message);openPlainViewer(p)}return}
+  if(tok!==openToken||ED)return; // đã mở dự án khác trong lúc chờ
+  ED={id,p,plan,nc,notcao:!!p.notcao,doc:view.state,committed:view.state,rev:view.rev,canUndo:view.can_undo,canRedo:view.can_redo,named:view.named||[],
+      ratio:'9:16',T:0,playing:false,sel:null,pps:24,saveTimer:null,seq:0,savedSeq:0,saveErr:null,inflight:0,busy:null,conflict:null,
+      Q:TL.makeQueue(),srcDur:undefined,proxy:'?',status:[],warn:[],estimate:null,cache:{},segIdx:0,clock:0,raf:0};
+  buildEditor();
+  $('#modal').classList.add('on','ed');
+  refreshAspects();loadEstimate();checkProxy();
+  renderAll();
+}
+const isDirty=E=>!!E&&(E.seq!==E.savedSeq||!!E.saveTimer);
+// Đóng: chờ lưu xong; còn thay đổi chưa lưu (lỗi/xung đột) thì hỏi trước khi bỏ. Trả false nếu người dùng ở lại.
+async function closeEditor(){
+  const E=ED;if(!E){$('#modal').classList.remove('on','ed');return true}
+  if(E.closing)return false;E.closing=true;
+  try{
+    stopPlay();
+    if(isDirty(E)){await flush(E)}
+    if(ED!==E)return true;
+    if(isDirty(E)&&!confirm(E.conflict?'Bản nháp đang xung đột với tab khác; đóng sẽ bỏ thay đổi chưa lưu. Vẫn đóng?':
+        `Chưa lưu được bản nháp (${E.saveErr||'lỗi'}). Đóng sẽ bỏ thay đổi này. Vẫn đóng?`))return false;
+  }finally{E.closing=false}
+  if(ED!==E)return true;
+  E.video?.pause();ED=null;
+  $('#modal').classList.remove('on','ed');$('#editor').replaceChildren();
+  return true;
+}
+// Rời trang khi còn thay đổi chưa lưu: gửi nốt bằng keepalive và hỏi trình duyệt giữ trang.
+function unsavedBody(E){return JSON.stringify({state:E.committed,expect_rev:E.rev,label:(E.label||'Sửa').slice(0,120)})}
+window.onbeforeunload=e=>{const E=ED;if(!isDirty(E))return;
+  if(!E.inflight&&!E.conflict){clearTimeout(E.saveTimer);E.saveTimer=null;
+    try{fetch(`/api/projects/${E.id}/draft`,{method:'PUT',keepalive:true,headers:{'Content-Type':'application/json'},body:unsavedBody(E)})}catch{}}
+  e.preventDefault();e.returnValue='';return ''};
+window.addEventListener('pagehide',()=>{const E=ED;if(!isDirty(E)||E.inflight||E.conflict||!E.saveTimer)return;
+  clearTimeout(E.saveTimer);E.saveTimer=null;
+  try{fetch(`/api/projects/${E.id}/draft`,{method:'PUT',keepalive:true,headers:{'Content-Type':'application/json'},body:unsavedBody(E)})}catch{}});
+function openPlainViewer(p){
+  const box=$('#editor');box.replaceChildren(
+    el('div',{class:'ed-top'},el('h2',{style:'margin:0;flex:1',text:p.title}),el('button',{class:'btn sec sm',text:'Đóng',onclick:()=>{$('#modal').classList.remove('on')}})),
+    el('div',{class:'edit',style:'margin-top:14px'},
+      el('div',{},el('video',{src:`/files/${p.id}/video.mp4?v=${p.version}`,controls:true,playsInline:true})),
+      el('div',{class:'card'},el('b',{text:'Caption'}),el('p',{text:p.caption}),el('div',{class:'hint',text:'Concept này chưa hỗ trợ chỉnh tay từng phần — hãy tạo lại với tuỳ chọn khác.'}))));
+  $('#modal').classList.add('on');
+}
+const curAspect=()=>ASPECTS.find(a=>a.ratio===ED.ratio)||ASPECTS[0];
+const ctxOf=()=>({srcDur:ED.srcDur});
+
+function buildEditor(){
+  const E=ED,box=$('#editor');
+  const b=(text,on,attrs={})=>el('button',{class:'btn sec sm',text,onclick:on,...attrs});
+  E.ui={};
+  const u=E.ui;
+  u.undo=b('↶ Hoàn tác',()=>undo(),{title:'Ctrl+Z'});u.redo=b('↷ Làm lại',()=>redo(),{title:'Ctrl+Shift+Z'});
+  u.dot=el('span',{class:'revdot'});u.revtxt=el('span',{class:'hint'});
+  u.drafts=el('select',{style:'width:auto;padding:5px 8px;font-size:13px'});
+  u.render=el('button',{class:'btn sm',text:'Render thật',onclick:()=>renderReal()});
+  u.est=el('span',{class:'hint'});
+  u.retry=b('Thử lưu lại',()=>{E.saveErr=null;E.savedSeq=-1;flush(E)},{class:'btn danger sm hide'});
+  box.replaceChildren(
+    el('div',{class:'ed-top'},
+      el('h2',{class:'ed-title',text:E.p.title}),
+      el('div',{class:'ed-status'},u.undo,u.redo,el('span',{class:'revbox'},u.dot,u.revtxt),u.retry,
+        u.drafts,b('Mở',()=>loadNamed()),b('Xoá nháp',()=>deleteNamed()),b('Lưu nháp',()=>saveNamed()),
+        u.render,b('Đóng',()=>closeEditor())),
+    ),
+    u.conflict=el('div',{class:'conflict hide'},el('span',{text:'Bản nháp đã đổi ở tab khác — '}),
+      b('Tải bản mới',()=>resolveConflict(false)),b('Ghi đè',()=>resolveConflict(true))),
+    el('div',{class:'ed-main'},
+      el('div',{class:'ed-prev'},
+        el('div',{class:'ed-row'},el('b',{text:'Xem nhanh (gần đúng)'}),u.ratios=el('span',{class:'ed-ratios'})),
+        u.wrap=el('div',{class:'stage-wrap'}),
+        el('div',{class:'ed-row'},u.play=b('▶ Phát',()=>togglePlay(),{title:'Space'}),u.time=el('span',{class:'hint'}),u.proxyBox=el('span',{})),
+        u.crop=el('div',{class:'cropstrip',title:'Khung crop trên toàn khung nguồn (bám mặt theo crop.keys)'},el('i')),
+        el('div',{class:'hint',text:'Xem nhanh vẽ chữ/thẻ trên bản 360p trong trình duyệt; video thật chỉ có sau khi Render thật (chạy nền, không tức thì).'}),
+        u.est),
+      el('div',{class:'ed-side'},u.props=el('div',{class:'ed-props'}),
+        el('div',{class:'ed-exp'},el('h3',{style:'margin-top:0',text:'Xuất tỉ lệ khác'}),u.exports=el('div',{class:'ed-exports'})))),
+    el('div',{class:'ed-row tl-tools'},
+      E.notcao?null:b('Tách (S)',()=>splitAtPlayhead()),b('Xoá (Del)',()=>deleteSel()),
+      E.notcao?null:b('Thêm đoạn',()=>addSegment()),b('Thêm lời',()=>op({type:'cueAdd',at:E.T},'Thêm lời')),
+      b('−',()=>zoom(1/1.4),{title:'Thu nhỏ'}),b('+',()=>zoom(1.4),{title:'Phóng to'}),
+      el('span',{class:'hint',text:E.notcao?'Kéo tay nắm để đổi cửa sổ; kéo/giãn lời, nhấp đúp vào lời để sửa chữ.':'Kéo tay nắm để cắt, kéo thân đoạn để đổi thứ tự; nhấp đúp vào lời để sửa chữ. Phím: Space, S, Delete, Ctrl+Z, Ctrl+Shift+Z.'})),
+    u.tl=el('div',{class:'tl'},u.tlin=el('div',{class:'tl-inner'})),
+    u.warn=el('div',{class:'hint ed-warn'}));
+  // khung xem nhanh
+  u.stage=el('div',{class:'stage'});
+  u.region=el('div',{class:'vregion'});
+  u.video=el('video',{muted:false,playsInline:true,preload:'auto'});E.video=u.video;
+  u.region.append(u.video);
+  u.lower=el('div',{class:'lower'});
+  u.frame=el('div',{class:'ov-frame'});u.brand=el('div',{class:'ov-brand'},u.bname=el('b'),u.btag=el('small'));
+  u.panel=el('canvas',{class:'ov-panel'});
+  u.title=el('div',{class:'ov-title'},u.t1=el('div',{class:'t1'}),u.t2=el('div',{class:'t2'}));
+  u.lyric=el('div',{class:'ov-lyric'});
+  u.card=el('div',{class:'ov-card'},u.cd=el('span',{class:'d'}),' ',u.ch=el('span',{class:'h'}));
+  u.stage.append(u.lower,u.region,u.panel,u.frame,u.brand,u.title,u.lyric,u.card);
+  u.wrap.append(u.stage);
+  u.video.addEventListener('loadedmetadata',()=>{E.srcDur=u.video.duration;layoutStage();seekVideo()});
+  u.video.addEventListener('error',()=>{if(E.proxy==='ready'){E.proxy='none';drawProxyBox()}});
+  u.drafts.onchange=()=>{};
+  for(const a of ASPECTS)u.ratios.append(el('button',{class:'btn sec sm','data-r':a.ratio,text:a.ratio,onclick:()=>{E.ratio=a.ratio;drawStatus();layoutStage();drawProps();drawPreview(true)}}));
+  timelineEvents();
+  new ResizeObserver(()=>{if(ED===E)layoutStage()}).observe(u.wrap);
+}
+
+// ---- vẽ ----
+function renderAll(){if(!ED)return;drawStatus();layoutStage();drawProps();drawTimeline();drawPreview(true)}
+function drawStatus(){
+  const E=ED,u=E.ui;
+  u.undo.disabled=!E.canUndo;u.redo.disabled=!E.canRedo;
+  const st=E.conflict||E.saveErr?'err':(isDirty(E)||E.inflight||E.busy?'warn':'ok');
+  u.dot.className='revdot '+st;
+  u.revtxt.textContent=`rev ${E.rev} · `+(E.conflict?'xung đột':E.saveErr?'LỖI LƯU — chưa lưu':E.busy?`đang ${E.busy}…`:isDirty(E)||E.inflight?'đang lưu…':'đã lưu');
+  u.revtxt.title=E.saveErr||'';
+  u.retry.classList.toggle('hide',!E.saveErr||!!E.conflict);
+  u.conflict.classList.toggle('hide',!E.conflict);
+  u.render.disabled=!!E.rendering;u.render.textContent=E.rendering?'Đang gửi…':'Render thật';
+  const nk=JSON.stringify(E.named.map(d=>d.name));
+  if(u.drafts._k!==nk){u.drafts._k=nk;const cur=u.drafts.value;u.drafts.replaceChildren(el('option',{value:'',text:E.named.length?`Bản nháp (${E.named.length})`:'Chưa có bản nháp'}),
+    ...E.named.map(d=>el('option',{value:d.name,text:d.name})));
+    if(E.named.some(d=>d.name===cur))u.drafts.value=cur}
+  u.est.textContent=E.estimate;
+  [...u.ratios.children].forEach(x=>x.classList.toggle('on',x.dataset.r===E.ratio));
+  u.warn.textContent=E.warn.length?'⚠ '+E.warn.slice(0,4).join(' · '):'';
+}
+function layoutStage(){
+  const E=ED;if(!E)return;const a=curAspect(),u=E.ui;
+  const maxH=Math.max(220,Math.min(window.innerHeight*0.5,600));
+  const W=u.wrap.clientWidth||320,k=Math.min(W/a.w,maxH/a.h);
+  E.k=k;u.wrap.style.height=Math.round(a.h*k)+'px';
+  Object.assign(u.stage.style,{width:a.w+'px',height:a.h+'px',transform:`scale(${k})`,left:Math.max(0,(W-a.w*k)/2)+'px'});
+  const g=TL.geometry(a,E.doc.layout);
+  let R;
+  if(E.notcao){const n=a.notcao,v=n.video,pn=n.panel;R=v;
+    Object.assign(u.panel.style,{left:pn.x+'px',top:pn.y+'px',width:pn.w+'px',height:pn.h+'px',display:'block'});
+    u.panel.width=Math.round(pn.w/2);u.panel.height=Math.round(pn.h/2);
+    u.lower.style.display='none';
+  }else{R={x:0,y:0,w:a.w,h:g.video_h};u.panel.style.display='none';
+    u.lower.style.display=g.layout==='stack'?'block':'none';
+    Object.assign(u.lower.style,{top:g.video_h+'px',height:(a.h-g.video_h)+'px'})}
+  E.R=R;
+  Object.assign(u.region.style,{left:R.x+'px',top:R.y+'px',width:R.w+'px',height:R.h+'px'});
+  u.frame.className='ov-frame '+a.frame_style;
+  const ts_=E.notcao?a.notcao.text_scale:1;
+  Object.assign(u.brand.style,{fontSize:(a.frame_style==='full'?50:36)*ts_+'px'});
+  const tw=a.w-2*a.margin_x;
+  Object.assign(u.title.style,{top:(E.notcao?R.y+R.h*0.15:g.title_y)+'px',left:a.margin_x+'px',width:(E.notcao?R.w-2*a.margin_x:tw)+'px',textAlign:a.title_align});
+  u.t1.style.fontSize=a.title_fs*ts_+'px';u.t2.style.fontSize=a.sub_fs*ts_+'px';
+  Object.assign(u.lyric.style,{top:(E.notcao?R.y+R.h*0.86:g.lyric_y)+'px',left:a.margin_x+10+'px',width:(tw-20)+'px',fontSize:a.lyric_fs*ts_+'px'});
+  const cy=E.notcao?R.y+R.h*0.45:a.card_y;
+  Object.assign(u.card.style,{top:cy+'px',width:a.card_w+'px',left:(a.card_x==='left'?a.margin_x:(a.w-a.card_w)/2)+'px',fontSize:Math.round(a.title_fs*0.95*ts_)+'px'});
+  E.cache={};drawPreview(true);
+}
+function setText(node,key,v){if(ED.cache[key]!==v){ED.cache[key]=v;node.textContent=v}}
+function drawPreview(force){
+  const E=ED;if(!E)return;const u=E.ui,a=curAspect();
+  if(force)E.cache={};
+  const r=TL.previewAt(E.doc,E.plan||{},a,E.T);
+  E.last=r;
+  // crop theo cx trên khung nguồn (proxy giữ tỉ lệ nguồn)
+  const vw=u.video.videoWidth||16,vh=u.video.videoHeight||9,R=E.R||{w:a.w,h:a.h};
+  const target=R.w/R.h;let cw,ch;if(vw/vh>target){ch=vh;cw=vh*target}else{cw=vw;ch=vw/target}
+  const cx=E.notcao?0.5:r.cx,x=Math.max(0,Math.min(vw-cw,cx*vw-cw/2)),y=Math.max(0,(vh-ch)/2),s=R.w/cw;
+  const key=`${vw}|${vh}|${x.toFixed(1)}|${s.toFixed(4)}`;
+  if(E.cache.crop!==key){E.cache.crop=key;Object.assign(u.video.style,{width:vw*s+'px',height:vh*s+'px',left:-x*s+'px',top:-y*s+'px'});
+    Object.assign(u.crop.firstChild.style,{left:(x/vw*100)+'%',width:(cw/vw*100)+'%'})}
+  const brand=E.notcao?{name:E.doc.brand,tagline:''}:(E.doc.brand||{});
+  setText(u.bname,'bn',(brand.name||'').toUpperCase());setText(u.btag,'bt',(brand.tagline||'').toUpperCase());
+  setText(u.t1,'t1',(r.title||'').toUpperCase());setText(u.t2,'t2',r.subtitle||'');
+  setText(u.lyric,'ly',r.cue?r.cue.text:'');u.lyric.style.visibility=r.cue?'visible':'hidden';
+  if(E.notcao){
+    const hk=E.doc.hook||'';setText(u.cd,'cd',hk);setText(u.ch,'chh',E.doc.callout||'');
+    u.card.style.opacity=hk||E.doc.callout?1:0;drawPitch();
+  }else if(r.hook){setText(u.cd,'cd',r.hook.dark);setText(u.ch,'chh',r.hook.highlight);u.card.style.opacity=r.hook.alpha}
+  else u.card.style.opacity=0;
+  u.time.textContent=`${ts(E.T)} / ${ts(r.total)}`;
+  const ph=u.tlin.querySelector('.tl-ph');if(ph)ph.style.left=(E.T*E.pps)+'px';
+}
+// panel cao độ (Đo nốt cao) cũng dùng làm bảng chỉnh nốt
+function pitchView(){
+  const d=ED.doc,w=d.window,evs=d.events||[];
+  const sp=ED.nc.series_preview,inw=[];(sp.midi||[]).forEach((m,i)=>{const t=sp.t0+i*sp.dt;if(m!=null&&t>=w.start&&t<=w.end)inw.push(m)});inw.sort((a,b)=>a-b);
+  const ext=inw.length?[inw[Math.floor(0.03*(inw.length-1))],inw[Math.floor(0.97*(inw.length-1))]]:[],em=evs.map(e=>e.midi);
+  let lo=d.y_range?d.y_range.lo:Math.floor(Math.min(...em,...ext)-2),hi=d.y_range?d.y_range.hi:Math.ceil(Math.max(...em,...ext)+2);
+  if(hi-lo>48){lo=Math.floor(Math.min(...em)-6);hi=Math.ceil(Math.max(...em)+6)}
+  if(!isFinite(lo)||!isFinite(hi)){lo=48;hi=84}
+  if(hi-lo<12){const m=(hi+lo)/2;lo=m-6;hi=m+6}
+  return {t0:w.start,t1:w.end,lo,hi};
+}
+function drawPitchOn(cv,withHead){
+  const E=ED,ctx=cv.getContext('2d'),W=cv.width,H=cv.height,v=pitchView(),sp=E.nc.series_preview;
+  const X=t=>(t-v.t0)/(v.t1-v.t0)*W,Y=m=>H-(m-v.lo)/(v.hi-v.lo)*H;
+  ctx.fillStyle='#0b0b16';ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='#2b2f45';ctx.lineWidth=1;ctx.font='10px system-ui';ctx.fillStyle='#9aa0bd';
+  for(let m=Math.ceil(v.lo);m<=v.hi;m++){if(m%12===0||m%12===7){ctx.beginPath();ctx.moveTo(0,Y(m));ctx.lineTo(W,Y(m));ctx.stroke();ctx.fillText(noteName(m),2,Y(m)-2)}}
+  ctx.strokeStyle='#3dd6ff';ctx.lineWidth=1.5;ctx.beginPath();let pen=false;
+  sp.midi.forEach((m,i)=>{const t=sp.t0+i*sp.dt;if(m==null||t<v.t0||t>v.t1){pen=false;return}
+    if(pen)ctx.lineTo(X(t),Y(m));else ctx.moveTo(X(t),Y(m));pen=true});ctx.stroke();
+  (E.doc.events||[]).forEach((e,i)=>{ctx.fillStyle=E.sel&&E.sel.kind==='note'&&E.sel.i===i?'#ff3d7f':'rgba(255,178,61,.85)';
+    ctx.fillRect(X(e.start),Y(e.midi)-3,Math.max(2,X(e.end)-X(e.start)),6)});
+  if(withHead){ctx.fillStyle='#ffb23d';ctx.fillRect(X(v.t0+E.T)-1,0,2,H)}
+  return {X,Y,v};
+}
+function drawPitch(){const c=ED.ui.panel;if(c.style.display!=='none')drawPitchOn(c,true);if(ED.ui.pcv)drawPitchOn(ED.ui.pcv,true)}
+
+function drawTimeline(){
+  const E=ED,u=E.ui,L=TL.layout(E.doc,E.pps),W=Math.max(L.total*E.pps+40,u.tl.clientWidth);
+  E.L=L;const kids=[];
+  u.tlin.style.width=W+'px';
+  const step=E.pps>=40?1:E.pps>=12?5:10;
+  for(let t=0;t<=L.total+0.001;t+=step)kids.push(el('div',{class:'tl-tick',style:`left:${t*E.pps}px`,text:ts(t).replace(/\.0$/,'')}));
+  L.segments.forEach((s,i)=>{
+    const seg=E.notcao?{title:E.doc.song||'Cửa sổ'}:E.doc.timeline[i];
+    const on=E.sel&&E.sel.kind==='seg'&&E.sel.id===s.id;
+    kids.push(el('div',{class:'tl-seg'+(on?' sel':''),style:`left:${s.x}px;width:${Math.max(6,s.w)}px`,'data-seg':s.id,title:`${s.id}: nguồn ${s.src0.toFixed(2)}–${s.src1.toFixed(2)}s`},
+      el('div',{class:'tl-h in','data-edge':'in'}),el('div',{class:'tl-lab',text:`${seg.title||s.id}`}),
+      el('div',{class:'tl-src',text:`${s.src0.toFixed(1)}–${s.src1.toFixed(1)}s`}),el('div',{class:'tl-h out','data-edge':'out'})));
+  });
+  L.cues.forEach(c=>{const on=E.sel&&E.sel.kind==='cue'&&E.sel.i===c.i;
+    kids.push(el('div',{class:'tl-cue'+(on?' sel':''),style:`left:${c.x}px;width:${Math.max(4,c.w)}px`,'data-cue':c.i,title:c.text},
+      el('div',{class:'tl-h in','data-edge':'in'}),el('span',{text:c.text}),el('div',{class:'tl-h out','data-edge':'out'})))});
+  kids.push(el('div',{class:'tl-ph',style:`left:${E.T*E.pps}px`}));
+  u.tlin.replaceChildren(...kids);
+}
+function zoom(f){ED.pps=Math.max(2,Math.min(200,ED.pps*f));drawTimeline()}
+
+// ---- thuộc tính ----
+// Ô thuộc tính: chốt khi `change`, KHÔNG dựng lại bảng (giữ tiêu điểm/Tab); lỗi thì trả lại giá trị cũ.
+function field(label,path,value,opts={}){
+  const inp=opts.area?el('textarea',{style:'min-height:64px',value:value??''}):el('input',{value:value??'',...(opts.attrs||{})});
+  inp.dataset.k=opts.key||path||label;let shown=inp.value;
+  inp.addEventListener('change',()=>{const v=opts.parse?opts.parse(inp.value):inp.value;
+    const ok=opts.onset?opts.onset(v):op({type:'field',path,value:v},label,{keepProps:true});
+    if(ok===false)inp.value=shown;else shown=inp.value});
+  return el('div',{},el('label',{text:label}),inp);
+}
+// Dựng lại bảng thuộc tính mà không làm mất ô đang gõ (cùng data-k).
+function keepFocus(container,build){
+  const a=document.activeElement,k=a&&container.contains(a)?a.dataset.k:null;
+  const sel=k&&'selectionStart'in a?[a.selectionStart,a.selectionEnd]:null,top=container.scrollTop;
+  build();container.scrollTop=top;
+  if(k){const n=[...container.querySelectorAll('[data-k]')].find(x=>x.dataset.k===k);
+    if(n){n.focus({preventScroll:true});if(sel)try{n.setSelectionRange(...sel)}catch{}}}
+}
+function drawProps(){keepFocus(ED.ui.props,drawPropsNow)}
+function drawPropsNow(){
+  const E=ED,u=E.ui,d=E.doc,a=curAspect(),out=[];
+  if(E.notcao){
+    out.push(el('h3',{style:'margin-top:0',text:'Chữ & kênh'}),
+      el('div',{class:'row'},field('Hook','hook',d.hook),field('Nhãn nốt (callout)','callout',d.callout)),
+      el('div',{class:'row'},field('Bài hát','song',d.song),field('Nghệ sĩ','artist',d.artist)),
+      field('Tên kênh','brand',d.brand),
+      el('div',{class:'row'},
+        field('Cửa sổ từ (s)','window.start',d.window.start,{attrs:{type:'number',step:'0.1'},onset:v=>op({type:'window',edge:'in',to:TL.num(v)},'Đổi cửa sổ',{keepProps:true})}),
+        field('đến (s)','window.end',d.window.end,{attrs:{type:'number',step:'0.1'},onset:v=>op({type:'window',edge:'out',to:TL.num(v)},'Đổi cửa sổ',{keepProps:true})})));
+    out.push(el('h3',{text:`Nốt (${(d.events||[]).length}) · đỉnh hiện tại ${E.nc.peak?E.nc.peak.name:''}`}));
+    u.pcv=el('canvas',{class:'pitchcv',width:560,height:200,title:'Kéo nốt lên/xuống để đổi cao độ, sang ngang để dời'});
+    out.push(u.pcv,el('div',{class:'hint',text:'Đường xanh: cao độ đo được (5 Hz). Thanh cam: nốt. Đổi nốt cao nhất thì hook nhắc nốt cũ sẽ có cảnh báo khi render.'}));
+    const tb=el('tbody');
+    (d.events||[]).forEach((e,i)=>{const num=(k,step)=>{const x=el('input',{type:'number',step,value:e[k],style:'padding:4px 6px'});x.dataset.k=`note.${i}.${k}`;
+        x.onchange=()=>{const evs=E.committed.events.map(o=>({...o}));evs[i][k]=TL.num(x.value);if(!op({type:'field',path:'events',value:evs},'Sửa nốt'))x.value=e[k]};return x};
+      tb.append(el('tr',{class:E.sel&&E.sel.kind==='note'&&E.sel.i===i?'selrow':'',onclick:()=>{E.sel={kind:'note',i};drawPitch()}},
+        el('td',{},num('start','0.05')),el('td',{},num('end','0.05')),el('td',{},num('midi','1')),el('td',{text:noteName(e.midi)}),
+        el('td',{},el('button',{class:'btn danger sm',text:'Xoá',onclick:ev=>{ev.stopPropagation();delNote(i)}}))))});
+    out.push(el('div',{class:'notes'},el('table',{},el('thead',{},el('tr',{},...['Từ (s)','Đến (s)','MIDI','Nốt',''].map(t=>el('th',{text:t})))),tb)),
+      el('button',{class:'btn sec sm',text:'Thêm nốt tại đầu đọc',onclick:()=>addNote()}));
+    out.push(el('h3',{text:'Đăng'}),field('Caption','caption',d.caption,{area:true}),
+      field('Hashtag (cách nhau bằng dấu cách)','hashtags',(d.hashtags||[]).join(' '),{parse:v=>v.split(/\s+/).filter(Boolean)}));
+    u.props.replaceChildren(...out.filter(Boolean));pitchEvents(u.pcv);drawPitch();return;
+  }
+  const si=E.sel&&E.sel.kind==='seg'?d.timeline.findIndex(s=>s.id===E.sel.id):-1;
+  if(si>=0){const s=d.timeline[si];
+    out.push(el('h3',{style:'margin-top:0',text:`Đoạn ${s.id} · nguồn ${s.start.toFixed(2)}–${s.end.toFixed(2)}s`}),
+      el('div',{class:'row'},field('Tiêu đề (vàng)',`timeline.${si}.title`,s.title),field('Phụ đề (trắng)',`timeline.${si}.subtitle`,s.subtitle)),
+      el('div',{class:'row'},
+        field('Vào (s nguồn)','',s.start,{attrs:{type:'number',step:'0.1'},onset:v=>op({type:'trim',id:s.id,edge:'in',to:TL.num(v)},'Cắt đầu đoạn',{keepProps:true})}),
+        field('Ra (s nguồn)','',s.end,{attrs:{type:'number',step:'0.1'},onset:v=>op({type:'trim',id:s.id,edge:'out',to:TL.num(v)},'Cắt cuối đoạn',{keepProps:true})})));
+  }else out.push(el('div',{class:'hint',style:'margin-bottom:8px',text:'Chọn một đoạn trên timeline để sửa tiêu đề/điểm vào-ra.'}));
+  out.push(el('h3',{style:si>=0?'':'margin-top:0',text:'Thẻ hook'}));
+  if(d.hook&&('dark' in d.hook))out.push(el('div',{class:'row'},field('Vế đầu','hook.dark',d.hook.dark),field('Vế sau (vàng)','hook.highlight',d.hook.highlight)));
+  else out.push(el('div',{class:'hint',text:'Video này không có thẻ hook.'}));
+  const lays=a.layouts,sel=el('select',{},...lays.map(l=>el('option',{value:l,text:l==='fill'?'Fill (tràn khung)':'Stack (video trên, nền mờ dưới)',selected:d.layout===l})));
+  sel.onchange=()=>op({type:'field',path:'layout',value:sel.value},'Đổi bố cục');
+  out.push(el('h3',{text:'Kênh & bố cục'}),el('div',{class:'row'},field('Tên kênh','brand.name',d.brand.name),field('Dòng nhỏ','brand.tagline',d.brand.tagline)),
+    el('label',{text:`Bố cục (${a.ratio}: ${lays.join(', ')})`}),sel,
+    lays.includes(d.layout)?null:el('div',{class:'hint',text:`Tỉ lệ ${a.ratio} không có bố cục "${d.layout}", khi xuất sẽ dùng fill.`}));
+  out.push(el('h3',{text:'Đăng'}),field('Caption','caption',d.caption,{area:true}),
+    field('Hashtag (cách nhau bằng dấu cách)','hashtags',(d.hashtags||[]).join(' '),{parse:v=>v.split(/\s+/).filter(Boolean)}));
+  u.props.replaceChildren(...out.filter(Boolean));
+}
+function delNote(i){const evs=ED.committed.events.filter((_,k)=>k!==i);if(!evs.length)return toast('Cần ít nhất một nốt');ED.sel=null;op({type:'field',path:'events',value:evs},'Xoá nốt')}
+function addNote(){const d=ED.committed,t=Math.round((d.window.start+ED.T)*100)/100,m=ED.nc.peak?Math.round(ED.nc.peak.midi):60;
+  const end=Math.min(d.window.end,t+0.5);if(end-t<0.2)return toast('Đầu đọc quá sát cuối cửa sổ');
+  op({type:'field',path:'events',value:[...d.events,{start:t,end:Math.round(end*100)/100,midi:m}].sort((a,b)=>a.start-b.start)},'Thêm nốt')}
+// Bắt đầu kéo: hoãn lưu đang chờ (lưu lại sau khi thả); hết kéo mà không chốt thì hẹn lưu lại nếu còn thay đổi.
+function dragStart(E){clearTimeout(E.saveTimer);E.saveTimer=null;E.dragging=true}
+function dragEnd(E){E.dragging=false;if(ED===E&&E.seq!==E.savedSeq&&!E.saveTimer&&!E.conflict)schedule(E)}
+function pitchEvents(cv){
+  cv.addEventListener('pointerdown',e=>{
+    const E=ED;if(!E||e.button!==0)return;
+    const r=cv.getBoundingClientRect(),sx=cv.width/r.width,sy=cv.height/r.height,px=(e.clientX-r.left)*sx,py=(e.clientY-r.top)*sy;
+    const {X,Y,v}=drawPitchOn(cv,true);const evs=E.committed.events;
+    const i=evs.findIndex(n=>px>=X(n.start)-3&&px<=X(n.end)+3&&Math.abs(py-Y(n.midi))<=8);
+    if(i<0){E.T=Math.max(0,Math.min(v.t1-v.t0,(px/cv.width)*(v.t1-v.t0)));seekVideo();drawPreview();return}
+    E.sel={kind:'note',i};drawPitch();
+    if(E.busy)return;
+    const base=evs.map(o=>({...o})),y0=e.clientY,x0=e.clientX;let moved=false;
+    const move=ev=>{if(!moved){if(Math.abs(ev.clientY-y0)+Math.abs(ev.clientX-x0)<3)return;moved=true;dragStart(E);try{cv.setPointerCapture(e.pointerId)}catch{}}
+      const dm=Math.round(-(ev.clientY-y0)*sy/(cv.height/(v.hi-v.lo))),dt=(ev.clientX-x0)*sx/cv.width*(v.t1-v.t0);
+      const n={...base[i]},len=n.end-n.start;n.midi=Math.max(TL.NOTE.midiLo,Math.min(TL.NOTE.midiHi,base[i].midi+dm));
+      if(Math.abs(dt)>0.05){n.start=Math.round(Math.max(v.t0,Math.min(v.t1-len,base[i].start+dt))*100)/100;n.end=Math.round((n.start+len)*100)/100}
+      const evs2=base.slice();evs2[i]=n;E.doc={...E.committed,events:evs2};drawPitch()};
+    const done=commitIt=>{cv.removeEventListener('pointermove',move);cv.removeEventListener('pointerup',up);cv.removeEventListener('pointercancel',cancel);
+      if(ED!==E)return;const now=E.doc.events;E.doc=E.committed;
+      if(commitIt&&moved&&JSON.stringify(now)!==JSON.stringify(base))op({type:'field',path:'events',value:now.slice().sort((a,b)=>a.start-b.start)},'Sửa nốt');
+      else if(moved)drawPitch();
+      if(moved)dragEnd(E)};
+    const up=()=>done(true),cancel=()=>done(false);
+    cv.addEventListener('pointermove',move);cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',cancel);
+  });
+}
+
+// ---- thao tác + lưu ----
+// E.committed: trạng thái đã chốt (gửi lên server); E.doc có thể là bản tạm khi đang kéo.
+// Mọi lệnh gọi bản nháp (lưu, hoàn tác, làm lại, mở nháp, render) đi qua hàng đợi tuần tự E.Q.
+const detail=r=>r.body&&r.body.detail?(typeof r.body.detail==='string'?r.body.detail:JSON.stringify(r.body.detail)):('Lỗi '+r.status);
+const redrawStatus=E=>{if(ED===E)drawStatus()};
+function op(o,label,opts={}){
+  const E=ED;if(!E)return false;
+  if(E.busy){toast(`Đang ${E.busy}, thử lại sau giây lát`);return false}
+  const r=TL.applyOp(E.committed,o,ctxOf());
+  if(r.error){toast(r.error);return false}
+  commit(r,label,opts);return true;
+}
+function remapSel(E,r){
+  if(E.sel&&E.sel.kind==='cue'){const n=r.cueMap?r.cueMap[E.sel.i]:undefined;E.sel=n==null?null:{kind:'cue',i:n}}
+  if(r.newCue!=null)E.sel={kind:'cue',i:r.newCue};
+  if(E.sel&&E.sel.kind==='seg'&&!E.notcao&&!r.doc.timeline.some(s=>s.id===E.sel.id))E.sel=null;
+}
+function commit(r,label,opts={}){
+  const E=ED;remapSel(E,r);E.doc=E.committed=r.doc;E.warn=r.warnings||[];E.seq++;E.label=label||'Sửa';
+  schedule(E);
+  drawStatus();drawTimeline();if(!opts.keepProps)drawProps();drawPreview(true);
+}
+function schedule(E){clearTimeout(E.saveTimer);E.saveTimer=setTimeout(()=>{E.saveTimer=null;enqueueSave(E)},300)}
+function enqueueSave(E){
+  clearTimeout(E.saveTimer);E.saveTimer=null;
+  return E.Q.run(async()=>{
+    if(E.conflict||E.seq===E.savedSeq)return;
+    const seq=E.seq;E.inflight++;redrawStatus(E);
+    try{
+      const r=await apiRaw(`/api/projects/${E.id}/draft`,{method:'PUT',body:{state:E.committed,expect_rev:E.rev,label:(E.label||'Sửa').slice(0,120)}});
+      if(r.status===409&&r.body&&r.body.current)E.conflict=r.body.current;
+      else if(!r.ok){E.saveErr=detail(r);if(ED===E)toast('Không lưu được nháp: '+E.saveErr,6000)}
+      else{setView(E,r.body,false);E.savedSeq=seq;E.saveErr=null}
+    }catch(e){E.saveErr=e.message}
+    finally{E.inflight--;redrawStatus(E)}
+  });
+}
+async function flush(E=ED){if(!E)return;await enqueueSave(E);await E.Q.idle()}
+function setView(E,v,adopt){
+  E.rev=v.rev;E.canUndo=v.can_undo;E.canRedo=v.can_redo;
+  if(adopt&&v.state){E.doc=E.committed=v.state;E.savedSeq=E.seq;E.saveErr=null}
+}
+// Hoàn tác/làm lại/mở nháp: xếp hàng (bấm nhanh hai lần = hai bước), chặn sửa trong lúc chờ.
+function step(kind,name){
+  const E=ED;if(!E)return;
+  if((E.steps||0)>=5)return;
+  E.steps=(E.steps||0)+1;E.busy={undo:'hoàn tác',redo:'làm lại',load:'mở bản nháp'}[kind];drawStatus();
+  E.stepTail=(E.stepTail||Promise.resolve()).then(()=>doStep(E,kind,name)).catch(e=>{if(ED===E)toast(e.message)})
+    .finally(()=>{if(--E.steps===0){E.busy=null;redrawStatus(E)}});
+  return E.stepTail;
+}
+async function doStep(E,kind,name){
+  await flush(E);
+  if(ED!==E||E.conflict)return;
+  if(isDirty(E))return toast(`Thay đổi mới chưa lưu được (${E.saveErr||'lỗi'}), chưa thể ${E.busy}`);
+  const url=kind==='load'?`/api/projects/${E.id}/drafts/${encodeURIComponent(name)}/load`:`/api/projects/${E.id}/draft/${kind}`;
+  const r=await E.Q.run(()=>apiRaw(url,{method:'POST',body:{expect_rev:E.rev}}));
+  if(ED!==E)return;
+  if(r.status===400)return toast(kind==='undo'?'Không còn gì để hoàn tác':'Không còn gì để làm lại');
+  if(r.status===409&&r.body&&r.body.current){E.conflict=r.body.current;return drawStatus()}
+  if(!r.ok)return toast(detail(r));
+  setView(E,r.body,true);E.warn=[];
+  if(E.sel&&E.sel.kind==='seg'&&!E.notcao&&!E.doc.timeline.some(s=>s.id===E.sel.id))E.sel=null;
+  if(E.sel&&E.sel.kind!=='seg')E.sel=null; // lời/nốt không có id bền qua snapshot: bỏ chọn
+  toast(kind==='undo'?`Đã hoàn tác: ${r.body.label||''}`:kind==='redo'?`Đã làm lại: ${r.body.label||''}`:'Đã mở bản nháp (hoàn tác được)',1800);
+  renderAll();
+}
+const undo=()=>step('undo'),redo=()=>step('redo');
+async function resolveConflict(overwrite){
+  const E=ED,cur=E&&E.conflict;if(!cur)return;
+  if(overwrite){E.conflict=null;E.rev=cur.rev;E.label='Ghi đè từ tab này';await flush(E)}
+  else{E.conflict=null;setView(E,cur,true);if(ED===E)toast('Đã tải bản mới nhất')}
+  if(ED===E)renderAll();
+}
+async function refreshNamed(E=ED){let n;try{n=await api(`/api/projects/${E.id}/drafts`)}catch(e){return}if(ED!==E)return;E.named=n;drawStatus()}
+async function saveNamed(){
+  const E=ED;const name=prompt('Tên bản nháp (tối đa 60 ký tự)');if(!name||ED!==E)return;
+  try{await api(`/api/projects/${E.id}/drafts`,{method:'POST',body:{name,state:E.committed}});if(ED===E){toast('Đã lưu nháp');refreshNamed(E)}}catch(e){if(ED===E)toast(e.message)}
+}
+function loadNamed(){const name=ED.ui.drafts.value;if(!name)return toast('Chọn một bản nháp');return step('load',name)}
+async function deleteNamed(){
+  const E=ED,name=E.ui.drafts.value;if(!name)return toast('Chọn một bản nháp');
+  if(!confirm('Xoá bản nháp này?')||ED!==E)return;
+  try{await api(`/api/projects/${E.id}/drafts?name=${encodeURIComponent(name)}`,{method:'DELETE'});refreshNamed(E)}catch(e){if(ED===E)toast(e.message)}
+}
+async function renderReal(){
+  const E=ED;if(!E||E.rendering)return;
+  E.rendering=true;drawStatus();
+  try{
+    await flush(E);if(ED!==E)return;
+    if(E.conflict)return toast('Giải quyết xung đột bản nháp trước');
+    if(isDirty(E))return toast(`Bản nháp chưa lưu được (${E.saveErr||'lỗi'}); sửa lỗi rồi render`);
+    const r=await E.Q.run(()=>apiRaw(`/api/projects/${E.id}/draft/render`,{method:'POST',body:{expect_rev:E.rev}}));
+    if(ED!==E)return;
+    if(r.status===409&&r.body&&r.body.current){E.conflict=r.body.current;return}
+    if(!r.ok)return toast(detail(r));
+    toast(`Đã xếp việc render #${r.body.id} — ${E.estimate||'chạy nền'}. Xem tiến độ ở Hàng đợi.`,6000);
+  }finally{E.rendering=false;redrawStatus(E)}
+}
+async function loadEstimate(){
+  const E=ED;
+  try{const all=await api('/api/jobs?limit=200');
+    const done=all.filter(j=>j.kind==='rerender'&&j.status==='done'&&j.elapsed);
+    const mine=done.filter(j=>j.parent===E.id),pick=(mine.length?mine:done)[0];
+    E.estimate=pick?`Render thật dự kiến ~${fmt(pick.elapsed)} (theo lần render ${mine.length?'trước của video này':'gần nhất'})`:'Render thật chạy nền, thường 10–55 giây tuỳ độ dài; chưa có số liệu cho video này';
+  }catch(e){E.estimate='Render thật chạy nền, không tức thì'}
+  if(ED===E)drawStatus();
+}
+async function refreshAspects(){
+  const E=ED;let rows=[];try{rows=await api(`/api/projects/${E.id}/aspects`)}catch(e){}
+  if(ED!==E)return;
+  E.ui.exports.replaceChildren(...rows.filter(r=>r.ratio!=='9:16').map(r=>{
+    const st=!r.exists?'chưa có':r.stale?'cũ (plan đã đổi)':'mới';
+    return el('div',{class:'ed-row'},el('span',{class:'tag '+(!r.exists?'':r.stale?'queued':'done'),text:`${r.ratio} · ${st}`}),
+      el('button',{class:'btn sec sm',text:`Xuất ${r.ratio}`,onclick:async ev=>{const btn=ev.currentTarget;if(btn.disabled)return;btn.disabled=true;
+        try{const j=await api(`/api/projects/${E.id}/export`,{method:'POST',body:{ratios:[r.ratio]}});if(ED===E)toast(`Đã xếp việc xuất ${r.ratio} (#${j.id})`)}
+        catch(e){if(ED===E)toast(e.message)}finally{setTimeout(()=>{btn.disabled=false},1500)}}}),
+      r.exists?el('a',{class:'btn sec sm',style:'text-decoration:none',href:`/files/${E.id}/${encodeURIComponent(r.file)}?v=${Date.now()}`,download:'',text:'Tải'}):null)}),
+    el('div',{class:'ed-row'},el('a',{class:'btn sec sm',style:'text-decoration:none',href:`/files/${E.id}/video.mp4`,download:'',text:'Tải 9:16 (video hiện tại)'})));
+}
+
+// ---- proxy ----
+async function checkProxy(){
+  const E=ED;
+  try{const r=await fetch(`/api/projects/${E.id}/proxy.mp4`,{headers:{Range:'bytes=0-1'}});
+    if(r.status===206||r.status===200){E.proxy='ready';E.video.src=`/api/projects/${E.id}/proxy.mp4`}
+    else if(r.status===404)E.proxy='none';
+    else{let m='';try{m=(await r.json()).detail}catch{}E.proxy='err';E.proxyErr=m||('Lỗi '+r.status)}
+  }catch(e){E.proxy='err';E.proxyErr=e.message}
+  if(ED===E)drawProxyBox();
+}
+function drawProxyBox(){
+  const E=ED,u=E.ui;
+  if(E.proxy==='ready')return u.proxyBox.replaceChildren();
+  if(E.proxy==='building')return u.proxyBox.replaceChildren(el('span',{class:'hint',text:'Đang tạo bản xem nhanh…'}));
+  u.proxyBox.replaceChildren(el('button',{class:'btn sm',text:'Tạo bản xem nhanh',onclick:()=>makeProxy()}),
+    el('span',{class:'hint',text:E.proxy==='err'?' '+E.proxyErr:' (chưa có video 360p; chữ vẫn xem được)'}));
+}
+async function makeProxy(){
+  const E=ED;const r=await apiRaw(`/api/projects/${E.id}/proxy`,{method:'POST'});
+  if(!r.ok){E.proxy='err';E.proxyErr=(r.body&&r.body.detail)||('Lỗi '+r.status);return drawProxyBox()}
+  if(r.body.ready)return checkProxy();
+  E.proxy='building';drawProxyBox();
+  const jid=r.body.id;
+  const poll=async()=>{if(ED!==E)return;
+    try{const j=await api(`/api/jobs/${jid}`);
+      if(j.status==='done')return checkProxy();
+      if(j.status==='failed'||j.status==='canceled'){E.proxy='err';E.proxyErr='Tạo bản xem nhanh lỗi: '+(j.error||j.status);return drawProxyBox()}
+    }catch(e){}
+    setTimeout(poll,1500)};
+  poll();
+}
+
+// ---- phát tuần tự các đoạn ----
+function segAt(T){if(ED.notcao)return 0;const st=TL.starts(ED.doc.timeline);let i=0;while(i+1<st.length&&T>=st[i+1])i++;return i}
+function srcOf(T){return TL.previewAt(ED.doc,ED.plan||{},curAspect(),T).srcTime}
+function seekVideo(){const E=ED;if(!E||E.proxy!=='ready'||!E.video.readyState)return;const s=srcOf(E.T);if(Math.abs(E.video.currentTime-s)>0.04)E.video.currentTime=s;E.segIdx=segAt(E.T)}
+function togglePlay(){ED.playing?stopPlay():startPlay()}
+function startPlay(){
+  const E=ED,tot=TL.total(E.doc);if(E.T>=tot-0.05)E.T=0;
+  E.playing=true;E.ui.play.textContent='❚❚ Dừng';E.segIdx=segAt(E.T);
+  if(E.proxy==='ready'&&E.video.readyState){E.video.currentTime=srcOf(E.T);E.video.play().catch(()=>{})}
+  E.clock=performance.now();
+  const tick=now=>{
+    if(!ED||ED!==E||!E.playing)return;
+    const tot=TL.total(E.doc);
+    if(E.proxy==='ready'&&E.video.readyState&&!E.video.paused){
+      const ct=E.video.currentTime;
+      if(E.notcao){E.T=ct-E.doc.window.start;if(ct>=E.doc.window.end-0.02){stopPlay();E.T=tot}}
+      else{const tl=E.doc.timeline,st=TL.starts(tl),s=tl[E.segIdx];
+        if(ct>=s.end-0.02||ct<s.start-0.5){ // chạm cuối đoạn: nhảy sang điểm vào của đoạn kế
+          if(E.segIdx+1<tl.length){E.segIdx++;E.video.currentTime=tl[E.segIdx].start;E.T=st[E.segIdx]}
+          else{stopPlay();E.T=tot}}
+        else E.T=st[E.segIdx]+(ct-s.start)}
+    }else{E.T+=(now-E.clock)/1000;if(E.T>=tot){E.T=tot;stopPlay()}}
+    E.clock=now;drawPreview();
+    if(E.playing)E.raf=requestAnimationFrame(tick);
+  };
+  E.raf=requestAnimationFrame(tick);
+}
+function stopPlay(){const E=ED;if(!E)return;E.playing=false;cancelAnimationFrame(E.raf);E.video&&E.video.pause();if(E.ui)E.ui.play.textContent='▶ Phát'}
+function setT(T){const E=ED;E.T=Math.max(0,Math.min(T,TL.total(E.doc)));if(E.playing){stopPlay()}seekVideo();drawPreview()}
+
+// ---- chuột trên timeline ----
+function tlTime(e){const r=ED.ui.tlin.getBoundingClientRect();return (e.clientX-r.left)/ED.pps}
+function snapPoints(skip){
+  const E=ED,L=E.L,pts=[E.T,0,L.total];L.segments.forEach(s=>pts.push(s.t0,s.t1));
+  L.cues.forEach(c=>{if(c.i!==skip)pts.push(c.t0,c.t1)});return pts;
+}
+function markSel(){
+  const E=ED,t=E.ui.tlin;
+  t.querySelectorAll('.sel').forEach(x=>x.classList.remove('sel'));
+  const s=E.sel;if(!s)return;
+  const n=s.kind==='cue'?t.querySelector(`[data-cue="${s.i}"]`):s.kind==='seg'?t.querySelector(`[data-seg="${CSS.escape(s.id)}"]`):null;
+  if(n)n.classList.add('sel');
+}
+function timelineEvents(){
+  const E=ED,tlin=E.ui.tlin;
+  tlin.addEventListener('pointerdown',e=>{
+    if(e.button!==0||e.target.closest('.cue-edit'))return;
+    const segEl=e.target.closest('[data-seg]'),cueEl=e.target.closest('[data-cue]'),edge=e.target.closest('[data-edge]')?.dataset.edge;
+    if(!segEl&&!cueEl){setT(tlTime(e));return}
+    // chọn ngay (không dựng lại DOM: để nhấp đúp còn tới được phần tử)
+    const prevKind=E.sel&&E.sel.kind,prevId=E.sel&&E.sel.id;
+    E.sel=cueEl?{kind:'cue',i:+cueEl.dataset.cue}:{kind:'seg',id:segEl.dataset.seg};markSel();
+    if(E.sel.kind==='seg'&&(prevKind!=='seg'||prevId!==E.sel.id))drawProps();
+    if(E.busy)return;
+    const base=E.committed,x0=e.clientX,tol=8/E.pps;let moved=false,last=null;
+    let mk;
+    if(cueEl){const i=E.sel.i,c=TL.layout(base,1).cues[i];if(!c)return;
+      mk=dx=>edge?{type:'cueResize',i,edge,to:Math.round(TL.snap((edge==='in'?c.t0:c.t1)+dx,snapPoints(i),tol)*100)/100}
+                 :{type:'cueMove',i,start:Math.round(TL.snap(c.t0+dx,snapPoints(i),tol)*100)/100};
+    }else{
+      const id=E.sel.id;
+      if(E.notcao){const w=base.window;mk=dx=>edge?{type:'window',edge,to:Math.round(((edge==='in'?w.start:w.end)+dx)*100)/100}:null}
+      else{const s=base.timeline.find(x=>x.id===id),L0=TL.layout(base,1);if(!s)return;
+        mk=dx=>{if(edge)return {type:'trim',id,edge,to:Math.round(((edge==='in'?s.start:s.end)+dx)*100)/100};
+          const t=tlTime({clientX:x0+dx*E.pps});let idx=0;
+          L0.segments.forEach(g=>{if(g.id!==id&&t>(g.t0+g.t1)/2)idx++});
+          const cur=L0.segments.findIndex(g=>g.id===id);return idx===cur?null:{type:'move',id,index:idx}}}
+    }
+    const move=ev=>{
+      if(!moved){if(Math.abs(ev.clientX-x0)<3)return;moved=true;dragStart(E);try{tlin.setPointerCapture(e.pointerId)}catch{}}
+      const dx=(ev.clientX-x0)/E.pps,o=mk(dx);
+      if(!o){E.doc=base;last=null;drawTimeline();drawPreview(true);return}
+      const r=TL.applyOp(base,o,ctxOf());
+      if(r.error){E.ui.warn.textContent='✖ '+r.error;tlin.querySelector(cueEl?`[data-cue="${E.sel.i}"]`:`[data-seg="${CSS.escape(E.sel.id)}"]`)?.classList.add('bad');return}
+      last={o,r};E.doc=r.doc;E.ui.warn.textContent='';drawTimeline();drawPreview(true)};
+    const done=commitIt=>{tlin.removeEventListener('pointermove',move);tlin.removeEventListener('pointerup',up);tlin.removeEventListener('pointercancel',cancel);
+      if(ED!==E||!moved)return; // chỉ nhấp: không vẽ lại gì (giữ phần tử cho dblclick)
+      E.doc=E.committed;
+      if(commitIt&&last&&E.committed===base){commit(last.r,{trim:'Cắt đoạn',move:'Đổi thứ tự đoạn',cueMove:'Dời lời',cueResize:'Đổi độ dài lời',window:'Đổi cửa sổ'}[last.o.type],{keepProps:E.sel&&E.sel.kind==='cue'})}
+      else{drawTimeline();drawPreview(true);markSel()}
+      dragEnd(E)};
+    const up=()=>done(true),cancel=()=>done(false);
+    tlin.addEventListener('pointermove',move);tlin.addEventListener('pointerup',up);tlin.addEventListener('pointercancel',cancel);
+  });
+  tlin.addEventListener('dblclick',e=>{
+    const cueEl=e.target.closest('[data-cue]');if(!cueEl||ED!==E)return;
+    if(E.busy)return toast(`Đang ${E.busy}, thử lại sau giây lát`);
+    const i=+cueEl.dataset.cue,c=TL.layout(E.committed,1).cues[i];if(!c)return;
+    tlin.querySelector('.cue-edit')?.remove();
+    const inp=el('input',{class:'cue-edit',value:c.text,maxLength:TL.LIMITS.maxCueChars,style:`left:${cueEl.offsetLeft}px;width:${Math.max(220,cueEl.offsetWidth)}px`});
+    let fin=false;
+    const finish=ok=>{if(fin)return;fin=true;inp.remove();if(!ok||ED!==E||inp.value===c.text)return;
+      E.sel={kind:'cue',i};
+      if(!inp.value.trim())op({type:'cueDel',i},'Xoá lời');else op({type:'cueText',i,text:inp.value},'Sửa lời')};
+    inp.onkeydown=ev=>{ev.stopPropagation();if(ev.key==='Enter')finish(true);else if(ev.key==='Escape')finish(false)};
+    inp.onblur=()=>finish(true);
+    tlin.append(inp);inp.focus();inp.select();
+  });
+}
+function splitAtPlayhead(){
+  const E=ED;if(E.notcao)return;const st=TL.starts(E.doc.timeline);
+  let i=E.sel&&E.sel.kind==='seg'?E.doc.timeline.findIndex(s=>s.id===E.sel.id):-1;
+  if(i<0||E.T<st[i]||E.T>st[i]+E.doc.timeline[i].end-E.doc.timeline[i].start)i=segAt(E.T);
+  const s=E.doc.timeline[i],at=Math.round((s.start+E.T-st[i])*100)/100;
+  op({type:'split',id:s.id,at},'Tách đoạn');
+}
+function deleteSel(){
+  const E=ED,s=E.sel;if(!s)return toast('Chưa chọn đoạn/lời nào');
+  if(s.kind==='cue'){if(op({type:'cueDel',i:s.i},'Xoá lời'))E.sel=null}
+  else if(s.kind==='seg'&&!E.notcao){if(op({type:'remove',id:s.id},'Xoá đoạn'))E.sel=null}
+  else if(s.kind==='note')delNote(s.i);
+  drawTimeline();
+}
+function addSegment(){
+  const E=ED,tl=E.doc.timeline,last=tl[tl.length-1];let a=last.end,b=a+10;
+  if(isFinite(E.srcDur)&&b>E.srcDur){b=E.srcDur;a=Math.max(0,b-10)}
+  op({type:'add',start:Math.round(a*100)/100,end:Math.round(b*100)/100},'Thêm đoạn');
+}
+document.addEventListener('keydown',e=>{
+  if(!ED||!$('#modal').classList.contains('on'))return;
+  const t=e.target;if(t&&(t.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(t.tagName)))return;
+  const k=e.key.toLowerCase();
+  if((e.ctrlKey||e.metaKey)&&(k==='z'||k==='y')){e.preventDefault();if(e.repeat)return;(k==='y'||e.shiftKey)?redo():undo();return}
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if(e.key===' '){e.preventDefault();if(!e.repeat)togglePlay()}
+  else if(k==='s'){e.preventDefault();if(!e.repeat)splitAtPlayhead()}
+  else if(e.key==='Delete'){e.preventDefault();if(!e.repeat)deleteSel()} // chỉ Delete (Backspace dễ bấm nhầm khi mất tiêu điểm)
+  else if(e.key==='Escape'){closeEditor()}
+});
+window.addEventListener('resize',()=>{if(ED)drawTimeline()});
+$('#modal').onclick=e=>{if(e.target.id==='modal'&&!ED){$('#modal').classList.remove('on')}};
 
 // ----- Cài đặt -----
 const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['brand','name'],['brand','tagline'],['access_token']];

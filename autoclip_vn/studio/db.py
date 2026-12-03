@@ -7,6 +7,8 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,16 @@ CREATE TABLE IF NOT EXISTS jobs (
   fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS edit_head (
+  project TEXT PRIMARY KEY, rev INTEGER NOT NULL, head INTEGER NOT NULL,
+  plan_fp TEXT                              -- băm plan.json đã thấy lần cuối
+);
+CREATE TABLE IF NOT EXISTS edit_log (
+  project TEXT, seq INTEGER, state TEXT NOT NULL, label TEXT DEFAULT '', ts REAL, PRIMARY KEY(project,seq)
+);
+CREATE TABLE IF NOT EXISTS drafts (
+  project TEXT, name TEXT, state TEXT NOT NULL, updated REAL, PRIMARY KEY(project,name)
+);
 """
 
 
@@ -50,8 +62,30 @@ def conn() -> sqlite3.Connection:
                     except sqlite3.OperationalError as e:  # tiến trình khác (Studio/CLI) vừa thêm
                         if "duplicate column name" not in str(e):
                             raise
+            if "plan_fp" not in {r["name"] for r in _conn.execute("PRAGMA table_info(edit_head)")}:
+                try:
+                    _conn.execute("ALTER TABLE edit_head ADD COLUMN plan_fp TEXT")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column name" not in str(e):
+                        raise
             os.chmod(settings.DATA / "studio.db", 0o600)
         return _conn
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """Giao dịch ghi `BEGIN IMMEDIATE`: đọc-so-ghi nguyên tử giữa các luồng và tiến trình (WAL + busy_timeout)."""
+    with _lock:
+        c = conn()
+        if c.in_transaction:  # lần ghi trước hỏng giữa chừng
+            c.rollback()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
 
 
 def _row(r: sqlite3.Row | None) -> dict | None:
@@ -133,6 +167,14 @@ def out_dir_busy(out_dir: str, exclude: int | None = None) -> bool:
         row = conn().execute("SELECT 1 FROM jobs WHERE out_dir=? AND status='running' AND id!=? LIMIT 1",
                              (out_dir, exclude or -1)).fetchone()
         return row is not None
+
+
+def pending_job(kind: str, out_dir: str) -> int | None:
+    """Job cùng loại, cùng thư mục kết quả đang chờ hoặc đang chạy (để không xếp trùng)."""
+    with _lock:
+        row = conn().execute("SELECT id FROM jobs WHERE kind=? AND out_dir=? AND status IN ('queued','running') "
+                             "ORDER BY id LIMIT 1", (kind, out_dir)).fetchone()
+        return int(row["id"]) if row else None
 
 
 def reset_orphans() -> None:

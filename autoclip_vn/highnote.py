@@ -13,16 +13,21 @@ import pysubs2
 from PIL import Image, ImageDraw
 from rich.console import Console
 
+from . import aspects
 from .analysis.lyrics import nfc
 from .analysis.notes import NoteEvent
-from .config import llm_config
+from .config import FONTS_DIR, llm_config
 from .llm import _extract_json, parse_title
 from .models import Window
 from .pitch_panel import PH, PINK, PW
 from .render import _in_threads
+from .subtitles import _esc, _place
 
 console = Console()
 TOP_H = 1920 - PH  # 1100
+_PORTRAIT = aspects.ASPECTS["9:16"]
+_HOOK_FONT = FONTS_DIR / "BeVietnamPro-ExtraBold.ttf"
+_LINE_FONT = FONTS_DIR / "BeVietnamPro-Bold.ttf"
 
 
 @dataclass
@@ -94,61 +99,89 @@ Không bịa giải thưởng hay số liệu khác. Chỉ trả JSON."""
         return fb
 
 
-def top_overlay(brand: str, out: Path) -> Path:
-    """Lớp phủ phần video: dải tối trên cùng cho chữ hook, nhãn kênh, chuyển tối dần xuống panel."""
+def top_overlay(brand: str, out: Path, aspect: aspects.Aspect | None = None) -> Path:
+    """Lớp phủ phần video: dải tối trên cùng cho chữ hook, nhãn kênh, chuyển tối dần ở mép dưới vùng video."""
     from .overlay import _font, SANS_XBOLD
 
-    img = Image.new("RGBA", (PW, 1920), (0, 0, 0, 0))
-    a = Image.new("L", (1, 1920), 0)
-    for y in range(1920):
-        if y < 420:
-            v = int(170 * (1 - y / 420) ** 1.5)
-        elif TOP_H - 260 <= y < TOP_H:
-            v = int(235 * ((y - (TOP_H - 260)) / 260) ** 1.7)
+    asp = aspect or _PORTRAIT
+    v, k = asp.notcao.video, asp.notcao.text_scale
+    z = lambda x: int(round(x * k))  # noqa: E731
+    top, bottom = round(420 * v.h / TOP_H), round(260 * v.h / TOP_H)
+    img = Image.new("RGBA", (asp.w, asp.h), (0, 0, 0, 0))
+    a = Image.new("L", (1, v.h), 0)
+    for y in range(v.h):
+        if y < top:
+            val = int(170 * (1 - y / top) ** 1.5)
+        elif y >= v.h - bottom:
+            val = int(235 * ((y - (v.h - bottom)) / bottom) ** 1.7)
         else:
-            v = 0
-        a.putpixel((0, y), v)
-    shade = Image.new("RGBA", (PW, 1920), (11, 11, 22, 255))
-    shade.putalpha(a.resize((PW, 1920)))
-    img = Image.alpha_composite(img, shade)
+            val = 0
+        a.putpixel((0, y), val)
+    shade = Image.new("RGBA", (v.w, v.h), (11, 11, 22, 255))
+    shade.putalpha(a.resize((v.w, v.h)))
+    img.alpha_composite(shade, (v.x, v.y))
     d = ImageDraw.Draw(img)
-    f = _font(SANS_XBOLD, 26)
+    f = _font(SANS_XBOLD, z(26))
     name = nfc(brand.upper())
+    while name and f.getlength(name) > v.w - z(146):
+        name = name[:-1]
     w = f.getlength(name)
-    d.rounded_rectangle([(40, 48), (40 + w + 66, 98)], radius=25, fill=(11, 11, 22, 200), outline=PINK + (255,), width=2)
-    d.ellipse([(58, 64), (76, 82)], fill=PINK + (255,))
-    d.text((88, 54), name, font=f, fill=(245, 245, 250, 255))
+    x0, y0 = v.x + z(40), v.y + z(48)
+    d.rounded_rectangle([(x0, y0), (x0 + w + z(66), y0 + z(50))], radius=z(25), fill=(11, 11, 22, 200),
+                        outline=PINK + (255,), width=2)
+    d.ellipse([(x0 + z(18), y0 + z(16)), (x0 + z(36), y0 + z(34))], fill=PINK + (255,))
+    d.text((x0 + z(48), y0 + z(6)), name, font=f, fill=(245, 245, 250, 255))
     img.save(out)
     return out
 
 
-def build_ass(hook: str, peak_name: str, callout: str, peak_t: float, lines, out: Path) -> Path:
+def build_ass(hook: str, peak_name: str, callout: str, peak_t: float, lines, out: Path,
+              aspect: aspects.Aspect | None = None) -> Path:
+    """ASS của Đo nốt cao: hook, chớp sáng + callout ở nốt đỉnh, lời. Vị trí tính theo vùng video của tỉ lệ;
+    chữ chỉ bị thu/ngắt khi thật sự tràn."""
+    asp = aspect or _PORTRAIT
+    v, k = asp.notcao.video, asp.notcao.text_scale
+    z = lambda x: int(round(x * k))  # noqa: E731
+    left, right, below = v.x, asp.w - v.x - v.w, asp.h - v.y - v.h
     subs = pysubs2.SSAFile()
-    subs.info.update({"PlayResX": "1080", "PlayResY": "1920", "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
+    subs.info.update({"PlayResX": str(asp.w), "PlayResY": str(asp.h), "WrapStyle": "0",
+                      "ScaledBorderAndShadow": "yes"})
     dark = pysubs2.Color(11, 11, 22, 60)
-    subs.styles["Hook"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro ExtraBold", fontsize=74, primarycolor=pysubs2.Color(255, 255, 255),
-                                           outlinecolor=dark, backcolor=dark, outline=4, shadow=0,
-                                           alignment=pysubs2.Alignment.TOP_CENTER, marginl=70, marginr=70, marginv=170)
-    subs.styles["Lyric"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro", bold=True, fontsize=46, primarycolor=pysubs2.Color(255, 255, 255),
-                                            outlinecolor=dark, backcolor=dark, outline=3, shadow=0,
-                                            alignment=pysubs2.Alignment.BOTTOM_CENTER, marginl=80, marginr=80, marginv=1920 - TOP_H + 40)
-    subs.styles["Callout"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro ExtraBold", fontsize=118, primarycolor=pysubs2.Color(255, 178, 61),
-                                              outlinecolor=dark, backcolor=dark, outline=6, shadow=0,
+    subs.styles["Hook"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro ExtraBold", fontsize=z(74), primarycolor=pysubs2.Color(255, 255, 255),
+                                           outlinecolor=dark, backcolor=dark, outline=z(4), shadow=0,
+                                           alignment=pysubs2.Alignment.TOP_CENTER, marginl=left + z(70),
+                                           marginr=right + z(70), marginv=v.y + z(170))
+    subs.styles["Lyric"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro", bold=True, fontsize=z(46), primarycolor=pysubs2.Color(255, 255, 255),
+                                            outlinecolor=dark, backcolor=dark, outline=z(3), shadow=0,
+                                            alignment=pysubs2.Alignment.BOTTOM_CENTER, marginl=left + z(80),
+                                            marginr=right + z(80), marginv=below + z(40))
+    subs.styles["Callout"] = pysubs2.SSAStyle(fontname="Be Vietnam Pro ExtraBold", fontsize=z(118), primarycolor=pysubs2.Color(255, 178, 61),
+                                              outlinecolor=dark, backcolor=dark, outline=z(6), shadow=0,
                                               alignment=pysubs2.Alignment.MIDDLE_CENTER)
+
+    def fitted(text: str, font: Path, width: int, size: int, max_lines: int) -> tuple[str, str]:
+        fs, body, _ = _place(_esc(text), font, width, size, max_lines, native=True)
+        return ("" if fs == size else rf"\fs{fs}"), body
+
     pink = "&H007F3DFF&"
-    hook_txt = nfc(hook).replace(peak_name, rf"{{\c{pink}}}{peak_name}{{\c&HFFFFFF&}}")
+    size, hook_txt = fitted(hook, _HOOK_FONT, v.w - 2 * z(70), z(74), 3)
+    hook_txt = hook_txt.replace(peak_name, rf"{{\c{pink}}}{peak_name}{{\c&HFFFFFF&}}")
     subs.append(pysubs2.SSAEvent(start=0, end=4200, style="Hook",
-                                 text=r"{\fad(150,250)\fscx90\fscy90\t(0,200,\fscx100\fscy100)}" + hook_txt))
-    flash = r"{\an7\pos(0,0)\p1\bord0\shad0\1c&HFFFFFF&\alpha&H60&\t(0,260,\alpha&HFF&)}" + f"m 0 0 l 1080 0 1080 {TOP_H} 0 {TOP_H}"
+                                 text=rf"{{\fad(150,250)\fscx90\fscy90\t(0,200,\fscx100\fscy100){size}}}" + hook_txt))
+    flash = (rf"{{\an7\pos({v.x},{v.y})\p1\bord0\shad0\1c&HFFFFFF&\alpha&H60&\t(0,260,\alpha&HFF&)}}"
+             f"m 0 0 l {v.w} 0 {v.w} {v.h} 0 {v.h}")
     subs.append(pysubs2.SSAEvent(start=int(peak_t * 1000), end=int((peak_t + 0.3) * 1000), style="Callout", text=flash))
+    size, call_txt = fitted(callout, _HOOK_FONT, v.w - 20, z(118), 2)
+    cx, cy = v.x + v.w // 2, v.y + round(v.h * 640 / TOP_H)
     subs.append(pysubs2.SSAEvent(start=int(peak_t * 1000), end=int((peak_t + 1.6) * 1000), style="Callout",
-                                 text=r"{\pos(540,640)\fad(60,300)\fscx60\fscy60\t(0,160,\fscx112\fscy112)\t(160,320,\fscx100\fscy100)}"
-                                 + nfc(callout)))
+                                 text=rf"{{\pos({cx},{cy})\fad(60,300)\fscx60\fscy60\t(0,160,\fscx112\fscy112)\t(160,320,\fscx100\fscy100){size}}}"
+                                 + call_txt))
     for ln in lines:
         s = max(ln.start, 4.2)
         if ln.end - s >= 0.5:
+            size, body = fitted(ln.text, _LINE_FONT, v.w - 2 * z(80), z(46), 2)
             subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
-                                         text=r"{\fad(100,100)}" + nfc(ln.text)))
+                                         text=rf"{{\fad(100,100){size}}}" + body))
     subs.save(str(out), encoding="utf-8")
     return out
 
