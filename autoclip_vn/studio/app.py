@@ -26,12 +26,13 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from pydantic import BaseModel
 
 from .. import settings
+from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
 from ..editing import plan_to_doc
 from ..models import EditPlan
 from . import db, drafts
 from ..concepts import registry
-from .validate import check_source, clean_edits, clean_options, clean_state
+from .validate import check_renderable, check_source, clean_edits, clean_options, clean_state
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -451,19 +452,29 @@ def _checked_state(state) -> dict:
 
 
 def _view(project: Path) -> drafts.DraftView:
-    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json."""
+    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json, plan đổi từ ngoài thì đẩy thành snapshot mới."""
+    p = project / "plan.json"
 
-    def base() -> dict:
-        p = project / "plan.json"
-        if not p.exists():
-            raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (không có plan.json)")
-        try:
-            return plan_to_doc(EditPlan.model_validate_json(p.read_text(encoding="utf-8")))
-        except ValueError as e:
-            raise HTTPException(409, "plan.json hỏng, không đọc được") from e
+    def read() -> drafts.DraftView:
+        raw = p.read_bytes() if p.exists() else None
+
+        def base() -> dict:
+            if raw is None:
+                raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (không có plan.json)")
+            try:
+                return plan_to_doc(EditPlan.model_validate_json(raw))
+            except ValueError as e:
+                raise HTTPException(409, "plan.json hỏng, không đọc được") from e
+
+        return drafts.get_view(str(project), base, None if raw is None else drafts.plan_fp(raw))
 
     try:
-        return drafts.get_view(str(project), base)
+        if not project.is_dir():
+            return read()
+        with plan_lock(project, shared=True):
+            return read()
+    except LockBusy as e:
+        raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -531,6 +542,10 @@ def render_draft(job_id: int, body: dict):
     if view.rev != body["expect_rev"]:
         return _conflict(drafts.Conflict(view))
     state = _checked_state(view.state)
+    try:
+        check_renderable(state)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
     jid = db.create("rerender", f"project:{job_id}", {"edits": state, "draft_rev": view.rev}, out_dir=str(d),
                     parent=job_id, title=d.name)
     return {"id": jid}

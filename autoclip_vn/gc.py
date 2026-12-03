@@ -463,8 +463,22 @@ def _reconcile_outputs(c: sqlite3.Connection, gone: list[Path]) -> list[int]:
            if os.path.abspath(od) in gone_s]
     for jid in ids:
         c.execute("UPDATE jobs SET out_dir='' WHERE id=?", (jid,))
+    _purge_drafts(c, gone)
     c.commit()
     return ids
+
+
+def _purge_drafts(c: sqlite3.Connection, gone: list[Path]) -> None:
+    """Thư mục kết quả đã xoá -> bỏ lịch sử/bản nháp của nó (dựng lại cùng tên không thừa hưởng)."""
+    have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    roots = [os.path.realpath(g) for g in gone]
+    for table in ("edit_head", "edit_log", "drafts"):
+        if table not in have:
+            continue
+        projects = [r[0] for r in c.execute(f"SELECT DISTINCT project FROM {table}")]
+        for p in projects:
+            if any(p == g or p.startswith(g + os.sep) for g in roots):
+                c.execute(f"DELETE FROM {table} WHERE project=?", (p,))
 
 
 def _prune_parents(d: Path, root: Path) -> None:

@@ -47,7 +47,10 @@ def run_export(out_dir: Path, ratio: str) -> dict:
           f"boxblur=30:3,eq=brightness=-0.2:saturation=0.7[bg];[b]scale=-2:{h}:flags=lanczos[fg];"
           f"[bg][fg]overlay=(W-w)/2:0,format=yuv420p[v]")
     src = out_dir / "video.mp4"
-    run_with_encoder_fallback(lambda enc, tmp: export_command(src, fc, enc, tmp), out)
+    from ..pipeline import output_lock
+
+    with output_lock(out_dir):
+        run_with_encoder_fallback(lambda enc, tmp: export_command(src, fc, enc, tmp), out)
     return {"file": out.name, "ratio": ratio}
 
 
@@ -103,7 +106,16 @@ def main(job_id: int) -> int:
             from .. import pipeline as P
             from .validate import clean_edits
 
-            res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})))
+            mark = None
+            if "draft_rev" in o:  # render từ bản nháp: plan.json mới không phải thay đổi từ ngoài
+                from . import drafts
+
+                project = str(Path(job["out_dir"]).resolve())
+
+                def mark(data: bytes) -> None:
+                    drafts.mark_plan(project, drafts.plan_fp(data))
+
+            res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})), on_plan=mark)
             title = Path(job["out_dir"]).name
         elif kind == "export":
             with tracer.stage("1_xuat"):

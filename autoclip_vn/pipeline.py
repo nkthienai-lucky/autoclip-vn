@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import numpy as np
 from pathlib import Path
@@ -16,6 +18,7 @@ from . import editing, qa, trace
 from .analysis.faces import FaceSampler, plan_crop
 from .analysis.lyrics import transcribe_words, words_from_json3
 from .analysis.shots import detect_shots
+from .cachefs import dir_lock, plan_lock
 from .media import extract_wav
 from .models import Clip, EditPlan, MediaIndex, Window, Word
 from .overlay import frame_overlay, hook_card, stack_mask
@@ -225,8 +228,25 @@ def _regen_words(video_path: Path, out_dir: Path, json3: list[Path], w: Window) 
         return []
 
 
+LOCK_WAIT_S = 600.0  # đợi tối đa ngần này khi tiến trình khác đang render/xuất cùng thư mục
+
+
+@contextmanager
+def output_lock(out_dir: Path) -> Iterator[None]:
+    """Một thư mục kết quả chỉ một render/xuất tại một thời điểm (CLI và job Studio không ghi chồng gfx/sub/plan/video)."""
+    with dir_lock(out_dir, "render", wait=LOCK_WAIT_S,
+                  busy=f"Dự án đang được render/xuất ở tiến trình khác (CLI hoặc Studio), đã đợi "
+                       f"{LOCK_WAIT_S:g} giây; hãy thử lại sau"):
+        yield
+
+
 def export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
     """Dựng thêm `video_<tỉ lệ>.mp4` từ plan.json (khối đã cache thì không encode lại)."""
+    with output_lock(out_dir):
+        return _export_aspects(out_dir, ratios)
+
+
+def _export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
     from . import aspects, render_chunks
     from .media import video_info
 
@@ -248,12 +268,14 @@ def export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
     return done
 
 
-def rerender(out_dir: Path, edits: dict) -> dict:
-    with trace.run():
-        return _rerender(out_dir, edits)
+def rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | None = None) -> dict:
+    """`on_plan(nội dung plan.json mới)` được gọi ngay khi thay plan.json, trong khoá plan (render từ bản nháp
+    dùng nó để lịch sử không coi đây là thay đổi từ ngoài)."""
+    with trace.run(), output_lock(out_dir):
+        return _rerender(out_dir, edits, on_plan)
 
 
-def _rerender(out_dir: Path, edits: dict) -> dict:
+def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | None = None) -> dict:
     """Áp chỉnh sửa của người dùng lên plan.json rồi render lại LŨY TIẾN: chỉ encode các khối có nội dung đổi
     (`render_chunks`); cắt cảnh/mặt/lời theo cửa sổ đi qua Store.
 
@@ -299,7 +321,11 @@ def _rerender(out_dir: Path, edits: dict) -> dict:
     video = out_dir / "video.mp4"
     with tr.stage("6_qa"):
         # Chỉ khi render thành công mới cập nhật plan và xoá các bản xuất tỉ lệ khác (đã cũ).
-        atomic_replace(out_dir / "plan.json", lambda tmp: tmp.write_text(plan.model_dump_json(indent=2), encoding="utf-8"))
+        data = plan.model_dump_json(indent=2).encode("utf-8")
+        with plan_lock(out_dir):
+            atomic_replace(out_dir / "plan.json", lambda tmp: tmp.write_bytes(data))
+            if on_plan is not None:
+                on_plan(data)
         for stale in out_dir.glob("video_*.mp4"):
             stale.unlink(missing_ok=True)
         extract_cover(video, min(2.0, (card.end if card else 2.0) / 2), out_dir / "cover.jpg")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,6 +21,37 @@ def locked(target: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+class LockBusy(RuntimeError):
+    """Đợi khoá thư mục quá lâu."""
+
+
+@contextmanager
+def dir_lock(directory: Path, name: str, *, wait: float, busy: str, shared: bool = False) -> Iterator[None]:
+    """Khoá giữa các tiến trình theo thư mục (file ở <thư mục>/.locks). Đợi tối đa `wait` giây rồi ném
+    LockBusy(busy). Không tạo `directory` nếu nó chưa có."""
+    d = Path(directory) / ".locks"
+    d.mkdir(exist_ok=True)
+    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+    with open(d / f"{name}.lock", "a") as lf:  # đóng file = nhả khoá
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lf, mode)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(busy) from None
+                time.sleep(0.05)
+        yield
+
+
+@contextmanager
+def plan_lock(out_dir: Path, shared: bool = False) -> Iterator[None]:
+    """Khoá ngắn quanh việc thay plan.json (ghi: độc quyền; đồng bộ bản nháp đọc: dùng chung)."""
+    with dir_lock(out_dir, "plan", wait=10.0, shared=shared, busy="plan.json đang được ghi, hãy thử lại"):
+        yield
 
 
 def _tmp(path: Path) -> Path:

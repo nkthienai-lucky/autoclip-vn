@@ -451,5 +451,135 @@ def test_export_aspects_real_ffmpeg(tmp_path):
     assert files == [{"ratio": "1:1", "file": "video_1x1.mp4", "chunks": files[0]["chunks"]}]
     info = media.video_info(d / "video_1x1.mp4")
     assert (info["width"], info["height"]) == (1080, 1080)
-    assert sorted(p.name for p in d.iterdir()) == ["plan.json", "video_1x1.mp4"]  # gfx tạm đã dọn
+    assert sorted(p.name for p in d.iterdir()) == [".locks", "plan.json", "video_1x1.mp4"]  # gfx tạm đã dọn
     assert P.export_aspects(d, ["1:1"])[0]["chunks"]["encoded"] == 0
+
+
+# ---------- plan.json đổi bên dưới lịch sử ----------
+def _write_plan(d, **changes) -> EditPlan:
+    plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8")).model_copy(update=changes)
+    (d / "plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+    return plan
+
+
+def test_cli_edit_then_get_pushes_undoable_snapshot(client, project, stub_render, data):
+    jid, d = project
+    original = _get(client, jid)["state"]
+    assert _put(client, jid, original | {"caption": "nháp"}, 0).json()["rev"] == 1
+    f = data / "edits.json"
+    f.write_text('{"caption": "từ CLI"}', encoding="utf-8")
+    assert _cli("edit", d, "--edits", f).exit_code == 0
+
+    stale = _put(client, jid, original | {"caption": "tab cũ"}, 1)  # chưa GET: vẫn phải báo xung đột
+    assert stale.status_code == 409 and stale.json()["current"]["state"]["caption"] == "từ CLI"
+    v = _get(client, jid)
+    assert (v["rev"], v["state"]["caption"], v["can_undo"]) == (2, "từ CLI", True)
+    assert _get(client, jid)["rev"] == 2  # đồng bộ một lần
+    back = client.post(_url(jid, "draft/undo"), json={"expect_rev": 2}).json()
+    assert back["state"]["caption"] == "nháp" and back["rev"] == 3
+    assert _get(client, jid)["rev"] == 3  # hoàn tác không bị plan đẩy đè lại
+
+
+def test_fresh_make_into_same_out_dir_is_picked_up(client, project):
+    jid, d = project
+    original = _get(client, jid)["state"]
+    _write_plan(d, caption="dựng lại từ đầu")
+    v = _get(client, jid)
+    assert (v["rev"], v["state"]["caption"]) == (1, "dựng lại từ đầu")
+    assert client.post(_url(jid, "draft/render"), json={"expect_rev": 0}).status_code == 409
+    assert client.post(_url(jid, "draft/undo"), json={"expect_rev": 1}).json()["state"] == original
+    # plan.json viết lại khác byte nhưng cùng tài liệu với head: không tạo snapshot
+    plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8"))
+    (d / "plan.json").write_text(plan.model_copy(update={"caption": original["caption"]}).model_dump_json(),
+                                 encoding="utf-8")
+    assert _get(client, jid)["rev"] == 2
+
+
+def test_own_draft_render_does_not_bump(client, project, stub_render):
+    jid, d = project
+    s = _get(client, jid)["state"]
+    # chồng lời + hashtag không '#': plan sau render khác tài liệu nháp, nhưng vẫn là render của chính nháp
+    edited = s | {"hashtags": ["nhac"], "cues": [{"start": 1, "end": 4, "text": "a"}, {"start": 3, "end": 6, "text": "b"}]}
+    assert _put(client, jid, edited, 0).json()["rev"] == 1
+    job = client.post(_url(jid, "draft/render"), json={"expect_rev": 1}).json()
+    assert _put(client, jid, edited | {"caption": "sửa tiếp khi đang chờ"}, 1).json()["rev"] == 2
+    _run_job(job["id"])
+    v = _get(client, jid)
+    assert (v["rev"], v["state"]["caption"]) == (2, "sửa tiếp khi đang chờ")
+    assert db.conn().execute("SELECT COUNT(*) FROM edit_log").fetchone()[0] == 3
+    # đường render cũ (không qua nháp) là thay đổi từ ngoài
+    legacy = client.post(f"/api/projects/{jid}/render", json={"caption": "đường cũ"}).json()
+    _run_job(legacy["id"])
+    v = _get(client, jid)
+    assert (v["rev"], v["state"]["caption"]) == (3, "đường cũ")
+
+
+def test_gc_removing_outputs_purges_drafts(data):
+    from autoclip_vn import gc
+
+    out = data / "out"
+    gone, kept = out / "cu", out / "moi"
+    for d in (gone, kept):
+        d.mkdir(parents=True)
+        (d / "video.mp4").write_bytes(b"x")
+        drafts.get_view(str(d.resolve()), _base)
+        drafts.save_named(str(d.resolve()), "n", _base())
+    res = gc.apply([gone], out_root=out, conn=db.conn())
+    assert res["deleted"] == 1 and not res["errors"]
+    for t in ("edit_head", "edit_log", "drafts"):
+        assert [r[0] for r in db.conn().execute(f"SELECT DISTINCT project FROM {t}")] == [str(kept.resolve())]
+
+
+# ---------- khoá theo thư mục kết quả ----------
+def _hold_lock(d: Path) -> subprocess.Popen:
+    """Tiến trình khác giữ khoá render của d tới khi nhận một dòng trên stdin."""
+    code = ("import sys\nfrom pathlib import Path\nfrom autoclip_vn.pipeline import output_lock\n"
+            "with output_lock(Path(sys.argv[1])):\n    print('locked', flush=True); sys.stdin.readline()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, str(d)], cwd=ROOT, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "locked"
+    return p
+
+
+def test_render_and_export_wait_for_lock_held_elsewhere(client, project, stub_render, monkeypatch):
+    import autoclip_vn.pipeline as P
+    from autoclip_vn.studio import runner
+
+    jid, d = project
+    before = (d / "plan.json").read_bytes()
+    holder = _hold_lock(d)
+    try:
+        monkeypatch.setattr(P, "LOCK_WAIT_S", 0.3)
+        for call in (lambda: P.rerender(d, {"caption": "x"}), lambda: P.export_aspects(d, ["1:1"]),
+                     lambda: runner.run_export(d, "1:1")):
+            with pytest.raises(RuntimeError, match="đang được render"):
+                call()
+        assert (d / "plan.json").read_bytes() == before and stub_render == []
+        assert _get(client, jid)["rev"] == 0  # đọc bản nháp không bị render đang chạy chặn
+
+        monkeypatch.setattr(P, "LOCK_WAIT_S", 30.0)
+        done = threading.Event()
+        t = threading.Thread(target=lambda: (P.rerender(d, {"caption": "sau khi đợi"}), done.set()))
+        t.start()
+        assert not done.wait(0.7) and (d / "plan.json").read_bytes() == before
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        t.join(30)
+        assert done.is_set() and stub_render == ["9:16"]
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_draft_render_checks_total_and_cue_range(client, project):
+    jid, _ = project
+    s = _get(client, jid)["state"]
+    seg = s["timeline"][0]
+    long = s | {"timeline": [seg | {"id": f"new:{i}", "start": 0.0, "end": 101.0} for i in range(3)]}
+    beyond = s | {"cues": [{"start": 20, "end": 40, "text": "quá cuối"}]}  # tổng 28 s
+    rev = 0
+    for state, word in ((long, "300"), (beyond, "ngoài độ dài")):
+        rev = _put(client, jid, state, rev).json()["rev"]
+        r = client.post(_url(jid, "draft/render"), json={"expect_rev": rev})
+        assert r.status_code == 422 and word in r.json()["detail"], r.text
+    assert not db.list_jobs(kinds=["rerender"])

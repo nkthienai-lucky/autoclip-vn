@@ -203,3 +203,16 @@ def clean_state(state) -> dict:
         if s["end"] <= s["start"]:
             raise ValueError(f"Đoạn {s['id']}: kết thúc phải sau bắt đầu")
     return out
+
+
+_CUE_SLACK = 0.1  # tổng cửa sổ và tổng clip lệch nhau do làm tròn khung
+
+
+def check_renderable(state: dict) -> None:
+    """Kiểm thêm trước khi xếp job render một trạng thái đã `clean_state` (biên theo nguồn kiểm lúc render)."""
+    total = sum(s["end"] - s["start"] for s in state["timeline"])
+    if total > editing.MAX_TOTAL_S + 1e-6:
+        raise ValueError(f"Tổng độ dài {total:.1f}s vượt {editing.MAX_TOTAL_S:g} giây")
+    for n, c in enumerate(state["cues"], 1):
+        if c["start"] >= total or c["end"] > total + _CUE_SLACK:
+            raise ValueError(f"Lời #{n}: nằm ngoài độ dài video ({total:.1f}s)")

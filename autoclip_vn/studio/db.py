@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
-CREATE TABLE IF NOT EXISTS edit_head (project TEXT PRIMARY KEY, rev INTEGER NOT NULL, head INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS edit_head (
+  project TEXT PRIMARY KEY, rev INTEGER NOT NULL, head INTEGER NOT NULL,
+  plan_fp TEXT                              -- băm plan.json đã thấy lần cuối
+);
 CREATE TABLE IF NOT EXISTS edit_log (
   project TEXT, seq INTEGER, state TEXT NOT NULL, label TEXT DEFAULT '', ts REAL, PRIMARY KEY(project,seq)
 );
@@ -59,6 +62,12 @@ def conn() -> sqlite3.Connection:
                     except sqlite3.OperationalError as e:  # tiến trình khác (Studio/CLI) vừa thêm
                         if "duplicate column name" not in str(e):
                             raise
+            if "plan_fp" not in {r["name"] for r in _conn.execute("PRAGMA table_info(edit_head)")}:
+                try:
+                    _conn.execute("ALTER TABLE edit_head ADD COLUMN plan_fp TEXT")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column name" not in str(e):
+                        raise
             os.chmod(settings.DATA / "studio.db", 0o600)
         return _conn
 

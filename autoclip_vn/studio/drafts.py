@@ -1,13 +1,15 @@
 """Bản nháp server-side: lịch sử hoàn tác/làm lại + bản nháp đặt tên, khoá lạc quan `rev` (SQLite).
 
 Mỗi snapshot là TOÀN BỘ tài liệu chỉnh sửa (`editing.plan_to_doc`) nên lịch sử sống qua các lần render, không phụ
-thuộc plan.json hiện tại. `project` = đường dẫn tuyệt đối của out_dir. Người gọi kiểm nội dung state trước
+thuộc plan.json hiện tại. plan.json đổi từ ngoài (CLI, đường render cũ, dựng lại từ đầu) được phát hiện bằng
+băm đã lưu và đẩy vào lịch sử như một snapshot mới (hoàn tác được). `project` = đường dẫn tuyệt đối của out_dir. Người gọi kiểm nội dung state trước
 (`validate.clean_state`); ở đây chỉ giới hạn kích thước. Mọi thao tác so `rev` rồi ghi trong một giao dịch
 `BEGIN IMMEDIATE`, nên nhiều tab/tiến trình không ghi đè nhau.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -76,20 +78,43 @@ def _expect(c: sqlite3.Connection, project: str, expect_rev: int) -> tuple[int, 
     return h
 
 
-def _init(c: sqlite3.Connection, project: str, text: str, rev: int, label: str) -> None:
+def _init(c: sqlite3.Connection, project: str, text: str, rev: int, label: str, fp: str | None = None) -> None:
     c.execute("INSERT INTO edit_log(project,seq,state,label,ts) VALUES(?,?,?,?,?)", (project, 0, text, label, time.time()))
-    c.execute("INSERT INTO edit_head(project,rev,head) VALUES(?,?,?)", (project, rev, 0))
+    c.execute("INSERT INTO edit_head(project,rev,head,plan_fp) VALUES(?,?,?,?)", (project, rev, 0, fp))
 
 
-def get_view(project: str, base: Callable[[], dict]) -> DraftView:
-    """Trạng thái hiện tại; chưa có lịch sử thì khởi tạo snapshot 0 (rev 0) từ `base()`."""
+def plan_fp(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _stored_fp(c: sqlite3.Connection, project: str) -> str | None:
+    return c.execute("SELECT plan_fp FROM edit_head WHERE project=?", (project,)).fetchone()[0]
+
+
+def mark_plan(project: str, fp: str) -> None:
+    """Ghi nhận plan.json này là do chính bản nháp render ra (không đẩy snapshot, không tăng rev)."""
     with db.transaction() as c:
-        if _head(c, project) is not None:
+        c.execute("UPDATE edit_head SET plan_fp=? WHERE project=?", (fp, project))
+
+
+def get_view(project: str, base: Callable[[], dict], fp: str | None = None) -> DraftView:
+    """Trạng thái hiện tại; chưa có lịch sử thì khởi tạo snapshot 0 (rev 0) từ `base()`.
+
+    `fp` = băm plan.json mà `base()` đọc: khác băm đã lưu nghĩa là plan đổi từ ngoài → đẩy `base()` thành snapshot
+    mới (rev tăng, trừ khi tài liệu giống hệt head). Người gọi giữ khoá plan để băm và nội dung khớp nhau.
+    """
+    with db.transaction() as c:
+        if _head(c, project) is not None and (fp is None or _stored_fp(c, project) == fp):
             return _view(c, project)
     text = _encode(base())  # đọc plan ngoài giao dịch ghi
     with db.transaction() as c:
-        if _head(c, project) is None:  # tiến trình khác có thể vừa khởi tạo
-            _init(c, project, text, 0, "")
+        h = _head(c, project)
+        if h is None:  # (tiến trình khác có thể vừa khởi tạo)
+            _init(c, project, text, 0, "", fp)
+        elif fp is not None and (old := _stored_fp(c, project)) != fp:
+            if old is not None:
+                _push(c, project, json.loads(text), text, h[0], "Kế hoạch đổi ngoài bản nháp")
+            c.execute("UPDATE edit_head SET plan_fp=? WHERE project=?", (fp, project))
         return _view(c, project)
 
 
