@@ -73,3 +73,30 @@ def test_panel_frame_renders(tmp_path):
     for now in (0.0, 5.0, 7.0, 9.9):
         img = p.frame(now)
         assert img.size == (PW, PH)
+
+
+def test_singing_gate_suppresses_instrumental_bleed_and_spikes():
+    from autoclip_vn.analysis.vocals import _drop_short_islands, _gate_singing, _suppress_octave_spikes
+
+    # Đốm ngắn (<80ms) và gai nhảy quãng 8 (>=10 bán cung trong <=8 khung) phải bị xoá.
+    f0 = np.full(100, 440.0)
+    f0[10:14] = 880.0  # nhảy nhầm quãng 8 (4 khung)
+    assert np.all(_suppress_octave_spikes(f0)[10:14] == 0.0)
+    f_isl = np.zeros(100)
+    f_isl[20:25] = 330.0  # 5 khung < 80ms -> bị loại
+    f_isl[40:60] = 330.0  # 20 khung -> giữ nguyên
+    res_isl = _drop_short_islands(f_isl, min_frames=8)
+    assert np.all(res_isl[20:25] == 0.0) and np.all(res_isl[40:60] == 330.0)
+
+    # Giọng hát (sin chuẩn ở 0..2s, vocals ~ mix) vs đoạn nhạc lọt nhỏ (2..4s, vocals nhỏ hơn mix nhiều).
+    sr, hop = 16000, 160
+    t_wav = np.arange(4 * sr) / sr
+    tone = 0.4 * np.sin(2 * np.pi * 440.0 * t_wav)
+    y_voc = np.where(t_wav < 2.0, tone, 0.03 * tone)
+    y_mix = tone.copy()
+    n = len(y_voc) // hop
+    f0_raw = np.full(n, 440.0)
+    conf = np.ones(n)
+    gated = _gate_singing(f0_raw, conf, y_voc, y_mix, sr, hop)
+    assert (gated[20:180] > 0).mean() > 0.95  # nửa đầu có giọng hát thật -> giữ lại
+    assert (gated[220:380] > 0).mean() == 0.0  # nửa sau chỉ là nhạc lọt (v/m ~ 0.03) -> loại sạch

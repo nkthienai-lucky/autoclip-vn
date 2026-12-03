@@ -269,15 +269,20 @@ class CompareBattleBar:
     def frame(self, now: float) -> Image.Image:
         img = self.bg.copy()
         arr = np.asarray(img).copy()
-        for i in (0, 1):
-            runs = _collect_dual_runs(self, self.d[i], self.smooth[i], COLORS[i],
+        turn_a = (now % (2.0 * self.turn_s)) < self.turn_s
+        order = (1, 0) if turn_a else (0, 1)  # vẽ đường không hát mờ dưới nền trước, đường đang hát sáng trên cùng
+        for i in order:
+            active = (i == 0 and turn_a) or (i == 1 and not turn_a)
+            col = COLORS[i] if active else mix(COLORS[i], PANEL, 0.55)
+            runs = _collect_dual_runs(self, self.d[i], self.smooth[i], col,
                                       self.BX0, self.BY0, self.BY1, now)
             draw_neon_curves(arr, runs, self.BX0, self.BY0, self.BX1, self.BY1,
-                             fill_alpha=0.14, bloom_strength=0.58, width=5)
+                             fill_alpha=0.18 if active else 0.05,
+                             bloom_strength=0.72 if active else 0.18,
+                             width=6 if active else 3)
         img = Image.fromarray(arr, "RGB")
         dr = ImageDraw.Draw(img, "RGBA")
 
-        turn_a = (now % (2.0 * self.turn_s)) < self.turn_s
         act_col = COLORS[0] if turn_a else COLORS[1]
         # Viền sáng cạnh trên khi lượt A (video trên), cạnh dưới khi lượt B (video dưới).
         dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 245 if turn_a else 55))
@@ -305,12 +310,16 @@ class CompareBattleBar:
         # Playhead + chấm nốt.
         xh = self.BX0 + PLAYHEAD * (self.BX1 - self.BX0)
         dr.line([(xh, self.BY0 - 6), (xh, self.BY1 + 6)], fill=(255, 255, 255, 76), width=2)
-        for i, cur in enumerate((cur_a, cur_b)):
+        for i in order:
+            cur = cur_a if i == 0 else cur_b
             if cur is not None:
+                active = (i == 0 and turn_a) or (i == 1 and not turn_a)
                 y = self.y_of(cur)
-                col = COLORS[i]
-                for r, a in ((18, 55), (11, 140), (6, 255)):
-                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=(255, 255, 255, 255) if r == 6 else (*col, a))
+                col = COLORS[i] if active else mix(COLORS[i], PANEL, 0.45)
+                dots = ((20, 65), (12, 160), (6, 255)) if active else ((12, 40), (6, 150))
+                for r, a in dots:
+                    fc = (255, 255, 255, 255) if (active and r == 6) else (*col, a)
+                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=fc)
 
         last_y = None
         for i in (0, 1):

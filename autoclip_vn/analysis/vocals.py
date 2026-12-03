@@ -174,7 +174,35 @@ def _predict_swift_f0(y: np.ndarray, sr: int, n_frames: int) -> tuple[np.ndarray
 
 
 def _suppress_octave_spikes(f0: np.ndarray, max_run: int = 8, jump_st: float = 10.0) -> np.ndarray:
-    """Triệt tiêu các chấm nhảy nhầm quãng 8 ngắn <= max_run khung lệch >= jump_st bán cung so với lân cận."""
+    """Triệt tiêu các đốm nhảy nhầm quãng 8 (cả đứng riêng lẻ lẫn chớp nháy ngay giữa câu hát)."""
+    out = f0.copy()
+    n = len(out)
+    midi = np.where(out > 0, 69.0 + 12.0 * np.log2(np.maximum(out, 1e-6) / 440.0), np.nan)
+    i = 0
+    while i < n:
+        if np.isnan(midi[i]):
+            i += 1
+            continue
+        j = i + 1
+        while j < n and not np.isnan(midi[j]) and abs(float(midi[j] - midi[j - 1])) < jump_st:
+            j += 1
+        if j - i <= max_run:
+            m_mid = float(np.median(midi[i:j]))
+            prev_vals = midi[max(0, i - 15):i]
+            prev_vals = prev_vals[~np.isnan(prev_vals)]
+            next_vals = midi[j:min(n, j + 15)]
+            next_vals = next_vals[~np.isnan(next_vals)]
+            neighbors = np.concatenate([prev_vals, next_vals])
+            if len(neighbors) >= 3:
+                m_nbr = float(np.median(neighbors))
+                if abs(m_mid - m_nbr) >= jump_st:
+                    out[i:j] = 0.0
+        i = j
+    return out
+
+
+def _drop_short_islands(f0: np.ndarray, min_frames: int = 8) -> np.ndarray:
+    """Xoá các đốm cao độ rời rạc quá ngắn (< min_frames = 80ms) do nhạc cụ lọt hoặc nhiễu bật tắt."""
     out = f0.copy()
     n = len(out)
     i = 0
@@ -185,32 +213,63 @@ def _suppress_octave_spikes(f0: np.ndarray, max_run: int = 8, jump_st: float = 1
         j = i + 1
         while j < n and out[j] > 0:
             j += 1
-        # Nếu đoạn rất ngắn nằm gần khung hữu thanh trước/sau mà lệch >= 10 bán cung -> nhiễu quãng 8.
-        if j - i <= max_run:
-            m_mid = 69.0 + 12.0 * np.log2(np.median(out[i:j]) / 440.0)
-            prev_vals = out[max(0, i - 15):i]
-            prev_vals = prev_vals[prev_vals > 0]
-            next_vals = out[j:min(n, j + 15)]
-            next_vals = next_vals[next_vals > 0]
-            neighbors = np.concatenate([prev_vals, next_vals])
-            if len(neighbors) >= 3:
-                m_nbr = 69.0 + 12.0 * np.log2(np.median(neighbors) / 440.0)
-                if abs(m_mid - m_nbr) >= jump_st:
-                    out[i:j] = 0.0
+        if j - i < min_frames:
+            out[i:j] = 0.0
         i = j
     return out
 
 
+def _gate_singing(f0: np.ndarray, conf: np.ndarray, y_voc: np.ndarray, y_mix: np.ndarray | None,
+                  sr: int, hop: int) -> np.ndarray:
+    """Chỉ giữ các khung thật sự là giọng hát: đủ to so với đỉnh bài, ít phẳng phổ (không phải tạp âm),
+    chiếm ưu thế rõ trước nhạc gốc `mix` (loại nhạc cụ solo lọt qua Demucs), không nhảy quãng/vụn <80ms."""
+    import librosa
+
+    n = len(f0)
+    if n == 0:
+        return f0.copy()
+    rms_v = librosa.feature.rms(y=y_voc, frame_length=1024, hop_length=hop)[0]
+    rms_v = np.pad(rms_v, (0, max(0, n - len(rms_v))))[:n]
+    rms_s = np.convolve(rms_v, np.ones(7, dtype=np.float64) / 7.0, mode="same")
+    rms_floor = max(1e-3, float(np.percentile(rms_s, 95)) * 0.22)
+
+    flat = librosa.feature.spectral_flatness(y=y_voc, n_fft=1024, hop_length=hop)[0]
+    flat = np.pad(flat, (0, max(0, n - len(flat))), constant_values=1.0)[:n]
+
+    conf_arr = np.asarray(conf, dtype=np.float64)[:n]
+    mask = (conf_arr > 0.5) & (rms_s >= rms_floor) & (flat < 0.22) & (f0 >= FMIN_HZ) & (f0 <= FMAX_HZ)
+
+    if y_mix is not None and len(y_mix) > 0:
+        rms_m = librosa.feature.rms(y=y_mix, frame_length=1024, hop_length=hop)[0]
+        rms_m = np.pad(rms_m, (0, max(0, n - len(rms_m))))[:n]
+        k15 = np.ones(15, dtype=np.float64) / 15.0
+        vm = np.convolve(rms_v, k15, mode="same") / np.maximum(np.convolve(rms_m, k15, mode="same"), 1e-6)
+        mask &= (vm >= 0.35)
+
+    cleaned = np.where(mask, f0[:n], 0.0)
+    cleaned = _suppress_octave_spikes(cleaned)
+    return _drop_short_islands(cleaned, min_frames=8)
+
+
 def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
-                  duration: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                  duration: float | None = None, *, mix: Path | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Đo cao độ không cache: ưu tiên torchfcpe -> swift_f0 -> torchcrepe Viterbi -> pyin."""
     import librosa
 
+    vocals = Path(vocals)
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)
     hop = int(sr * HOP_S)
     n_target = max(1, len(y) // hop) if len(y) else 0
     if n_target == 0:
         return np.zeros(0), np.zeros(0), np.zeros(0)
+
+    if mix is None and vocals.name.startswith("vocals"):
+        cand = vocals.parent / "mix44k.wav"
+        if cand.is_file():
+            mix = cand
+    y_mix = None
+    if mix is not None and Path(mix).is_file() and Path(mix).resolve() != vocals.resolve():
+        y_mix, _ = librosa.load(str(mix), sr=16000, mono=True, offset=start, duration=duration)
 
     f0 = conf = None
     for backend in ("torchfcpe", "swift_f0", "torchcrepe"):
@@ -246,13 +305,7 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
         f0_raw, _, conf = pyin(y, sr, FMIN_HZ, FMAX_HZ, 1024, hop)
         f0 = np.nan_to_num(f0_raw)
 
-    n = len(f0)
-    rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=hop)[0]
-    rms = np.pad(rms, (0, max(0, n - len(rms))))[:n]
-    # Ngưỡng năng lượng bám đỉnh hát (-17 dB dưới mức hát lớn nhất) giúp loại tiếng nhạc lọt & đuôi vang.
-    rms_floor = max(5e-4, float(np.percentile(rms, 90)) * 0.14) if len(rms) else 5e-4
-    conf = np.asarray(conf, dtype=np.float64)[:n]
-    f0 = np.where((conf > 0.5) & (rms >= rms_floor) & (f0 >= FMIN_HZ) & (f0 <= FMAX_HZ), f0[:n], 0.0)
-    f0 = _suppress_octave_spikes(f0)
+    conf = np.asarray(conf, dtype=np.float64)[:len(f0)]
+    f0 = _gate_singing(f0, conf, y, y_mix, sr, hop)
     t = start + np.arange(len(f0)) * HOP_S
     return t, f0, conf

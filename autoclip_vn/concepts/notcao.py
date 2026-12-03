@@ -35,7 +35,8 @@ from . import _audio_opts
 
 console = Console()
 VOCALS_VERSION = 1
-PITCH_VERSION = 2
+PITCH_VERSION = 3
+_REAL_COMPUTE_PITCH = compute_pitch
 
 
 def make_opts(raw: dict) -> HNOptions:
@@ -93,18 +94,20 @@ def vocals_res(ctx: Ctx) -> Res:
 def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, tag_prefix: str,
            src_tag: str) -> tuple[np.ndarray, np.ndarray, bool]:
     inputs = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
-    legacy = _pitch_cache_name(tag_prefix, model, start, duration)
 
     def build(tmp: Path) -> bool:
-        leg = engine.legacy_file(ctx, legacy)
-        if leg is not None:
-            try:
-                np.load(leg)["t"]
-                _link_into(leg, tmp)
-                return False
-            except Exception:  # noqa: BLE001  file cụt/hỏng -> tính lại
-                pass
-        t, f0, conf = compute_pitch(vocals() if callable(vocals) else vocals, model, start, duration)
+        voc_p = vocals() if callable(vocals) else vocals
+        mix_arg = None
+        if src_tag != "mix" and compute_pitch is _REAL_COMPUTE_PITCH:
+            mix_p = ctx.work / "mix44k.wav" if ctx.work else Path(voc_p).parent / "mix44k.wav"
+            if not mix_p.is_file() and ctx.results.get("ingest") and ctx.work:
+                mix_p = mix_wav(Path(ctx.results["ingest"][0].video_path), ctx.work)
+            if mix_p.is_file():
+                mix_arg = mix_p
+        if mix_arg is not None and compute_pitch is _REAL_COMPUTE_PITCH:
+            t, f0, conf = compute_pitch(voc_p, model, start, duration, mix=mix_arg)
+        else:
+            t, f0, conf = compute_pitch(voc_p, model, start, duration)
         np.savez_compressed(tmp, t=t, f0=f0, conf=conf)
         return True
 
@@ -115,7 +118,7 @@ def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, t
 
 def _pitch_have(ctx: Ctx, model: str, start: float, duration: float | None, tag_prefix: str, src_tag: str) -> bool:
     inputs = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
-    return engine.have(ctx, "pitch", PITCH_VERSION, inputs, "pitch.npz", _pitch_cache_name(tag_prefix, model, start, duration))
+    return engine.have(ctx, "pitch", PITCH_VERSION, inputs, "pitch.npz")
 
 
 def _scan(ctx: Ctx, vocals) -> tuple[np.ndarray, np.ndarray, bool]:
