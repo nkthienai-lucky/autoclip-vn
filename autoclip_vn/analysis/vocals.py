@@ -27,41 +27,13 @@ def mix_wav(video: Path, work: Path) -> Path:
     return build_once(work / "mix44k.wav", build)
 
 
-def vocals_backend() -> str:
-    """'demucs' khi chạy CUDA có demucs, còn trên CPU/thiếu gói dùng 'fastdsp' đa luồng."""
-    if torch_device() != "cuda":
-        return "fastdsp"
-    try:
-        import demucs.apply  # noqa: F401
-        import torch  # noqa: F401
-
-        return "demucs"
-    except ImportError:
-        return "fastdsp"
-
-
-def pitch_backend() -> str:
-    """'crepe' khi chạy CUDA có torchcrepe, còn trên CPU/thiếu gói dùng 'pyin'."""
-    if torch_device() != "cuda":
-        return "pyin"
-    try:
-        import torch  # noqa: F401
-        import torchcrepe  # noqa: F401
-
-        return "crepe"
-    except ImportError:
-        return "pyin"
-
-
-def _window_name(start: float | None, duration: float | None, backend: str = "demucs") -> str:
-    base = "vocals.wav" if start is None else f"vocals_{start:.2f}_{duration:.2f}.wav"
-    return base if backend == "demucs" else f"{backend}_{base}"
+def _window_name(start: float | None, duration: float | None) -> str:
+    return "vocals.wav" if start is None else f"vocals_{start:.2f}_{duration:.2f}.wav"
 
 
 def separate_vocals(video: Path, work: Path, start: float | None = None, duration: float | None = None) -> Path:
     """Tách giọng cả bài, hoặc chỉ một đoạn (start/duration) để tiết kiệm CPU."""
-    backend = vocals_backend()
-    out = work / _window_name(start, duration, backend=backend)
+    out = work / _window_name(start, duration)
     if out.exists():
         return out
     mix = mix_wav(video, work)
@@ -72,21 +44,12 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
         info = sf.info(str(mix))
         a = int((start or 0) * info.samplerate)
         n = int(duration * info.samplerate) if duration else -1
-        if backend == "fastdsp":
-            import librosa
-
-            from .fastdsp import harmonic
-
-            console.print("[cyan]Tách giọng hát[/] (CPU HPSS đa luồng)…")
-            y, sr = librosa.load(str(mix), sr=22050, mono=True, offset=start or 0.0, duration=duration)
-            h = harmonic(y)
-            sf.write(str(tmp), h, sr)
-            return
         try:
             import torch
             from demucs.apply import apply_model
             from demucs.pretrained import get_model
         except ImportError:
+            # Không có demucs: lấy phần harmonic của ĐÚNG đoạn yêu cầu (kém chính xác hơn).
             import librosa
 
             console.print("[yellow]Chưa cài demucs -> dùng HPSS (kém chính xác)[/]")
@@ -120,11 +83,8 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
     return build_once(out, build)
 
 
-def _pitch_cache_name(tag_prefix: str, model: str, start: float, duration: float | None,
-                      backend: str | None = None) -> str:
-    b = pitch_backend() if backend is None else backend
-    b_tag = "" if b == "crepe" else f"_{b}"
-    tag = f"{tag_prefix}{model}{b_tag}" + (f"_{start:.2f}_{duration:.2f}" if duration else "")
+def _pitch_cache_name(tag_prefix: str, model: str, start: float, duration: float | None) -> str:
+    tag = f"{tag_prefix}{model}" + (f"_{start:.2f}_{duration:.2f}" if duration else "")
     return f"pitch_{tag}.npz"
 
 
@@ -159,25 +119,21 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
 
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)
     hop = int(sr * HOP_S)
-    backend = pitch_backend()
-    if backend == "crepe":
-        try:
-            import torch
-            import torchcrepe
+    try:
+        import torch
+        import torchcrepe
 
-            dev = torch_device()
-            console.print(f"[cyan]Đo cao độ[/] (torchcrepe {model}, {dev})…")
-            audio = torch.from_numpy(y).unsqueeze(0).to(dev)
-            f0, per = torchcrepe.predict(audio, sr, hop, fmin=65.0, fmax=1400.0, model=model,
-                                         batch_size=2048, device=dev, return_periodicity=True,
-                                         decoder=torchcrepe.decode.weighted_argmax)
-            per = torchcrepe.filter.median(per, 3)
-            f0 = torchcrepe.filter.mean(f0, 3)
-            f0, conf = f0[0].cpu().numpy(), per[0].cpu().numpy()
-        except ImportError:
-            backend = "pyin"
-    if backend != "crepe":
-        console.print("[cyan]Đo cao độ[/] (CPU pyin đa tiến trình)…")
+        dev = torch_device()
+        console.print(f"[cyan]Đo cao độ[/] (torchcrepe {model}, {dev})…")
+        audio = torch.from_numpy(y).unsqueeze(0).to(dev)
+        f0, per = torchcrepe.predict(audio, sr, hop, fmin=65.0, fmax=1400.0, model=model,
+                                     batch_size=2048, device=dev, return_periodicity=True,
+                                     decoder=torchcrepe.decode.weighted_argmax)
+        per = torchcrepe.filter.median(per, 3)
+        f0 = torchcrepe.filter.mean(f0, 3)
+        f0, conf = f0[0].cpu().numpy(), per[0].cpu().numpy()
+    except ImportError:
+        console.print("[cyan]Đo cao độ[/] (librosa.pyin)…")
         from .fastdsp import pyin
 
         f0, _, conf = pyin(y, sr, 65.0, 1400.0, 1024, hop)  # chia đoạn song song; khác bản tuần tự < 0.1% khung
