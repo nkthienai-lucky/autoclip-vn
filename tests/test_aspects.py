@@ -119,12 +119,98 @@ def test_9x16_unchanged_golden(tmp_path):
     assert subtitles.LAYOUT_Y == {"fill": {"lyric": 835, "title": 1250}, "stack": {"lyric": 905, "title": 1300}}
 
 
+def test_9x16_wrap_unchanged_golden(tmp_path):
+    """Chữ sát một dòng / hai-ba dòng vừa khung: không chèn \\N, không đổi cỡ (snapshot từ mã cũ 3eb003f)."""
+    for lay in ("fill", "stack"):
+        assert golden.wrap_ass_bytes(lay, tmp_path) == (golden.DATA / f"golden_9x16_wrap_{lay}.ass").read_bytes()
+
+
+def test_9x16_intervenes_only_on_overflow():
+    plan = make_plan(text="x" * 120, title=("tựa đề dài " * 30)[:200], sub="ngắn")
+    title, lyric = (e.text for e in subtitles.build_ass(plan))
+    assert r"\N" in lyric.split("}", 1)[1]  # từ rộng hơn khung
+    assert r"\fs" in title.split("}", 1)[0] or title.split(r"\N{")[0].count(r"\N") == 2  # quá 3 dòng
+    nbsp = "mộtcụmtừ\u00a0" * 8  # libass không ngắt ở khoảng trắng cứng: phải tự ngắt
+    assert r"\N" in subtitles.build_ass(make_plan(text=nbsp))[-1].text
+
+
+def _balanced(out, fs, path):
+    widths = [_libass_width(path, fs, 0, line) for line in out.split(r"\N")]
+    return min(widths) >= 0.6 * max(widths)
+
+
+@pytest.mark.parametrize("title", [t for t, _ in golden.WRAP_TITLES])
+def test_inserted_breaks_are_balanced(title):
+    text = title.upper()
+    full = ImageFont.truetype(str(SERIF_BOLD), 58).getlength(text)
+    fs, out = subtitles.fit_text(text, SERIF_BOLD, int(full * 0.95), 58)  # thừa một chút: không để từ mồ côi
+    assert fs == 58 and out.count(r"\N") == 1 and _balanced(out, fs, SERIF_BOLD), out
+    assert out.replace(r"\N", " ") == text
+
+
+@pytest.mark.parametrize("ratio", ["4:5", "1:1", "16:9"])
+def test_other_aspects_breaks_are_balanced(ratio):
+    subs = subtitles.build_ass(aspects.plan_for(golden.wrap_plan("fill"), ratio))
+    for ev in subs.events:
+        for part in ev.text.split(r"\N{"):
+            body = part.split("}", 1)[1]
+            if body.count(r"\N") == 1:
+                path = SERIF_BOLD if ev.style == "Title" else SERIF
+                assert _balanced(body, 40, path), body
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="cần ffmpeg")
+@pytest.mark.parametrize("ratio", ["4:5", "1:1", "16:9"])
+def test_libass_never_reflows_inserted_lines(tmp_path, ratio):
+    """libass thật: bật hay tắt tự ngắt (WrapStyle 0/2) phải cho cùng khung hình."""
+    a = aspects.get(ratio)
+    kerned = "AVATAR TO WAVE YOLO AVA TAT " * 7
+    plans = [golden.wrap_plan("fill"), make_plan(text=LONG, title=kerned[:200], sub=("i l " * 50), hook=False),
+             make_plan(text=kerned, title=("tựa đề dài " * 30)[:200], sub=kerned[:200], hook=False)]
+    for n, plan in enumerate(plans):
+        subs = subtitles.build_ass(aspects.plan_for(plan, ratio))
+        for ev in subs.events:  # dàn mọi sự kiện thành từng khung riêng, bỏ fade
+            ev.text = ev.text.replace(r"\fad(250,0)", "").replace(r"\fad(120,120)", "")
+        for i, ev in enumerate(subs.events):
+            ev.start, ev.end = i * 1000, (i + 1) * 1000
+        shots = []
+        for wrap in ("0", "2"):
+            subs.info["WrapStyle"] = wrap
+            path = tmp_path / f"{n}_{wrap}.ass"
+            subs.save(str(path))
+            res = subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=black:s={a.w}x{a.h}:r=1:d={len(subs.events)}",
+                 "-vf", f"ass={render._q(path)}:fontsdir={render._q(FONTS_DIR)}", "-f", "framemd5", "-"],
+                check=True, capture_output=True, text=True)
+            shots.append([ln for ln in res.stdout.splitlines() if not ln.startswith("#")])
+        assert len(shots[0]) == len(subs.events)
+        assert shots[0] == shots[1], [subs.events[i].text for i, (x, y) in enumerate(zip(*shots)) if x != y]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="cần ffmpeg")
+def test_qa_check_size(tmp_path):
+    v = tmp_path / "v.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1080x1080:r=10:d=1", "-f", "lavfi",
+                    "-i", "sine=d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(v)],
+                   check=True)
+    assert not any("Kích thước" in i for i in qa.check(v, 1.0, size=(1080, 1080))["issues"])
+    assert "Kích thước 1080x1080 khác 1080x1920" in qa.check(v, 1.0)["issues"]
+
+
 # ---------- ASS ----------
 _TAG = re.compile(r"\{[^}]*\}")
 
 
+def _libass_width(path, size, spacing, text):
+    """Bề rộng libass vẽ: cỡ chữ = cao cả dòng (ascent+descent), không kerning, cộng giãn chữ mỗi ký tự."""
+    f = ImageFont.truetype(str(path), 1000)
+    kw = {"features": ["-kern"]} if f.layout_engine == ImageFont.Layout.RAQM else {}
+    asc, desc = f.getmetrics()
+    return f.getlength(text, **kw) * size / (asc + desc) + spacing * len(text)
+
+
 def _blocks(subs: pysubs2.SSAFile, a):
-    """(sự kiện, trái, phải, trên, dưới) của khối chữ, đo bằng Pillow theo cỡ libass."""
+    """(sự kiện, trái, phải, trên, dưới) của khối chữ; mô phỏng libass tự ngắt đoạn rộng hơn vùng lề."""
     out = []
     for ev in subs.events:
         style = subs.styles[ev.style]
@@ -132,17 +218,26 @@ def _blocks(subs: pysubs2.SSAFile, a):
         x, y = (int(v) for v in re.search(r"\\pos\((\d+),(\d+)\)", ev.text).groups())
         an = re.search(r"\\an(\d)", ev.text)
         an = int(an.group(1)) if an else int(style.alignment)
+        avail = a.w - style.marginl - style.marginr
         size, height, width = style.fontsize, 0.0, 0.0
         for line in ev.text.split(r"\N"):
             for m in re.finditer(r"\\fs(\d+)", line):
                 size = int(m.group(1))
-            asc, desc = ImageFont.truetype(str(path), 1000).getmetrics()
-            em = ImageFont.truetype(str(path), max(1, round(size * 1000 / (asc + desc))))  # cỡ thật trong libass
-            plain = _TAG.sub("", line)
-            width = max(width, em.getlength(plain) + style.spacing * len(plain))
-            height += size
+            rows = [""]
+            for word in _TAG.sub("", line).split(" "):
+                trial = f"{rows[-1]} {word}" if rows[-1] else word
+                if rows[-1] and _libass_width(path, size, style.spacing, trial) > avail:
+                    rows.append(word)
+                else:
+                    rows[-1] = trial
+            if a.ratio != "9:16":  # ngoài 9:16 mọi ngắt dòng do ta chèn: libass không được ngắt thêm
+                assert len(rows) == 1, (ev.style, rows)
+            width = max([width] + [_libass_width(path, size, style.spacing, r) for r in rows])
+            height += size * len(rows)
+        assert width <= avail + 0.5, (ev.style, width, avail)  # không từ nào tràn lề
         left = x if an in (1, 4, 7) else x - width / 2
         top = y if an in (7, 8, 9) else y - height / 2
+        assert height <= 6 * style.fontsize + 0.5 if ev.style == "Title" else height <= 3 * style.fontsize + 0.5
         out.append((ev, left, left + width, top, top + height))
     return out
 
@@ -170,8 +265,8 @@ def test_ass_positions_inside_frame(ratio, layout, long):
         assert 0 <= x <= a.w and 0 <= y <= a.h
         assert ev.text.count(r"\N") <= (5 if ev.style == "Title" else 2)
         assert left >= 0 and right <= a.w and top >= 0 and bottom <= a.h, (ev.style, left, right, top, bottom)
-        style = subs.styles[ev.style]  # rộng hơn vùng lề thì libass tự ngắt thêm dòng, phá phép tính chiều cao
-        assert right - left <= a.w - style.marginl - style.marginr, (ev.style, right - left)
+        if ev.style == "Lyric":
+            assert bottom <= a.h - aspects.BOTTOM_MARGIN, (bottom, a.h)  # lời không chạm mép dưới
     title = next(b for b in blocks if b[0].style == "Title")
     lyric = next(b for b in blocks if b[0].style == "Lyric")
     assert title[4] <= lyric[3] or lyric[4] <= title[3], (title[3:], lyric[3:])  # không chồng chữ
@@ -324,8 +419,8 @@ def test_render_each_aspect_dimensions(src, tmp_path, ratio, layout):
                           card_h=card_h, mask_png=stack_mask(tmp_path / "mask.png", aspect=a))
     ass = subtitles.write_ass(plan, tmp_path / "s.ass")
     out = render.render(plan, 1280, 720, ass, tmp_path / "o.mp4", gfx)
-    rep = qa.check(out, plan.duration)
-    assert (rep["width"], rep["height"]) == (a.w, a.h)
+    rep = qa.check(out, plan.duration, size=(a.w, a.h))
+    assert (rep["width"], rep["height"]) == (a.w, a.h) and not any("Kích thước" in i for i in rep["issues"])
     assert abs(rep["duration"] - plan.duration) < 0.3 and rep["has_audio"] and not rep["black_segments"]
     shot = tmp_path / "shot.png"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(out), "-vf", "select=eq(n\\,120)", "-frames:v", "1",

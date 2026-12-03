@@ -49,6 +49,8 @@ class Aspect:
     notcao: NotcaoGeom
 
 
+BOTTOM_MARGIN = 24  # dòng lời nằm sát đáy (1:1, 16:9) không được lấn vào khoảng này
+
 _BG = (11, 11, 22)
 
 ASPECTS: dict[str, Aspect] = {a.ratio: a for a in (

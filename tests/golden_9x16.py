@@ -1,6 +1,8 @@
 """Dựng đầu ra 9:16 dùng cho test golden. Snapshot trong tests/data/golden_9x16_* được ghi bằng mã TRƯỚC D3 Task 2:
 
     uv run python -m tests.golden_9x16    (chỉ chạy lại khi cố ý đổi bố cục 9:16)
+
+Snapshot golden_9x16_wrap_*.ass được ghi bằng mã ở commit 3eb003f (trước fit_text).
 """
 
 import hashlib
@@ -50,6 +52,44 @@ def command(layout: str) -> list[str]:
     return [a.replace(str(FONTS_DIR), "<FONTS>") for a in cmd]
 
 
+# Chữ dài sát một dòng / hai-ba dòng: bản cũ để libass tự ngắt (cân dòng), 9:16 phải giữ y như vậy.
+WRAP_TITLES = [  # (tiêu đề, phụ đề)
+    ("Đừng làm trái tim anh đau", "Sơn Tùng M-TP - ĐIỆP KHÚC"),
+    ("Lạc trôi giữa trời mơ mộng", "OUTRO"),
+    ("Em của ngày hôm qua ơi em", "Sơn Tùng M-TP - Live tại Hà Nội"),
+    ("Hãy trao cho anh đi nào em", "Sơn Tùng M-TP ft. Snoop Dogg - INTRO"),
+    ("Chúng ta không thuộc về nhau", "Nghệ sĩ khách mời đặc biệt - ĐIỆP KHÚC"),
+    ("Chúng ta của hiện tại và những ngày tháng đã qua", "Sơn Tùng M-TP - Bản phối đặc biệt cho đêm nhạc cuối năm"),
+    ("AVATAR TO WAVE YOLO AVA TAT", "Hà Anh Tuấn - Truyện Ngắn Live Concert 2024"),
+]
+WRAP_LYRICS = [
+    "Một mai em lỡ vấp ngã trên đời thay đổi",
+    "Đừng làm trái tim anh đau thêm một lần nào nữa",
+    "Chúng ta không thuộc về nhau từ những ngày đầu tiên",
+    "Một mai em lỡ vấp ngã trên đời thay đổi, nhìn về anh người chẳng khiến em lẻ loi",
+    "Ngày em đi mang theo bao nhiêu thương nhớ, để lại đây một người ngồi đếm từng giọt mưa rơi ngoài hiên vắng",
+]
+
+
+def wrap_plan(layout: str) -> EditPlan:
+    segs = [Segment(id=f"w{i}", window=Window(start=10.0 * i, end=10.0 * i + 5, score=1.0), title=t, subtitle=sub,
+                    start=5.0 * i,
+                    clips=[Clip(id=f"c{i}", src_in=10.0 * i, src_out=10.0 * i + 5, start=5.0 * i,
+                                crop=Crop(mode="center"))])
+            for i, (t, sub) in enumerate(WRAP_TITLES)]
+    lines = [LyricLine(text=t, start=1.0 + 5 * i, end=4.0 + 5 * i) for i, t in enumerate(WRAP_LYRICS)]
+    return EditPlan(source_path="/golden/src.mp4", layout=layout, segments=segs, lines=lines, brand=BRAND)
+
+
+def wrap_ass_bytes(layout: str, tmp: Path) -> bytes:
+    return subtitles.write_ass(wrap_plan(layout), tmp / f"wrap_{layout}.ass").read_bytes()
+
+
+def write_wrap_snapshots(tmp: Path) -> None:
+    for lay in ("fill", "stack"):
+        (DATA / f"golden_9x16_wrap_{lay}.ass").write_bytes(wrap_ass_bytes(lay, tmp))
+
+
 def pixel_hash(path: Path) -> str:
     with Image.open(path) as im:
         return hashlib.sha256(f"{im.mode}{im.size}".encode() + im.tobytes()).hexdigest()
@@ -71,3 +111,4 @@ if __name__ == "__main__":
         encoding="utf-8")
     (DATA / "golden_9x16_graphics.json").write_text(json.dumps(graphics_hashes(tmp), indent=1) + "\n")
     frame_overlay(BRAND, DATA / "golden_9x16_frame.png")
+    write_wrap_snapshots(tmp)

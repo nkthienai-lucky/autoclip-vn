@@ -22,7 +22,8 @@ def parse_qa_log(log: str) -> dict:
     }
 
 
-def check(video: Path, expected_duration: float, target_lufs: float = -14.0) -> dict:
+def check(video: Path, expected_duration: float, target_lufs: float = -14.0,
+          size: tuple[int, int] = (1080, 1920)) -> dict:
     info = video_info(video)
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(video),
@@ -34,8 +35,8 @@ def check(video: Path, expected_duration: float, target_lufs: float = -14.0) -> 
     res.update({"width": info["width"], "height": info["height"], "duration": round(info["duration"], 3),
                 "has_audio": info["has_audio"]})
     issues = []
-    if (info["width"], info["height"]) != (1080, 1920):
-        issues.append(f"Kích thước {info['width']}x{info['height']} khác 1080x1920")
+    if (info["width"], info["height"]) != tuple(size):
+        issues.append(f"Kích thước {info['width']}x{info['height']} khác {size[0]}x{size[1]}")
     if abs(info["duration"] - expected_duration) > 0.3:
         issues.append(f"Thời lượng {info['duration']:.2f}s lệch so với {expected_duration:.2f}s")
     if not info["has_audio"]:
