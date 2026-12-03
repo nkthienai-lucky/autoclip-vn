@@ -36,53 +36,72 @@ body.modal-open{overflow:hidden}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 
 /* Header */
-header{display:flex;align-items:center;gap:16px;padding:10px 24px;border-bottom:1px solid var(--border);position:sticky;top:0;background:rgba(9,10,15,.84);backdrop-filter:blur(12px);z-index:12;flex-wrap:wrap}
-.logo{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:15px;letter-spacing:.4px;color:var(--text)}
-.logo-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--acc),#9333ea);display:inline-flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 2px 10px rgba(225,29,99,.35)}
+header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;padding:10px 24px;border-bottom:1px solid var(--border);position:sticky;top:0;background:rgba(9,10,15,.88);backdrop-filter:blur(12px);z-index:12}
+.logo{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:15px;letter-spacing:.4px;color:var(--text);white-space:nowrap}
+.logo-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--acc),#9333ea);display:inline-flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 2px 10px rgba(225,29,99,.35);flex:0 0 auto}
 .logo b{color:var(--acc)}
-nav{display:flex;gap:4px;flex-wrap:wrap;flex:1}
-nav button{display:inline-flex;align-items:center;gap:7px;background:transparent;border:1px solid transparent;color:var(--text-sec);padding:0 13px;height:34px;border-radius:var(--r-sm);cursor:pointer;font:inherit;font-weight:500;transition:background var(--ease),color var(--ease),border-color var(--ease)}
+nav{display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;min-width:0}
+nav::-webkit-scrollbar{display:none}
+nav button{display:inline-flex;align-items:center;gap:7px;background:transparent;border:1px solid transparent;color:var(--text-sec);padding:0 13px;height:34px;border-radius:var(--r-sm);cursor:pointer;font:inherit;font-weight:500;white-space:nowrap;flex:0 0 auto;transition:background var(--ease),color var(--ease),border-color var(--ease)}
 nav button:hover{background:var(--bg-elevated);color:var(--text)}
 nav button.on{background:var(--bg-subtle);color:var(--text);border-color:var(--border-strong);box-shadow:var(--hl)}
 nav .badge{background:var(--acc);color:#fff;border-radius:var(--r-pill);padding:1px 7px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.4}
-.sse-pill{display:inline-flex;align-items:center;gap:6px;padding:0 10px;height:26px;border-radius:var(--r-pill);font-size:12px;font-weight:500;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-sec)}
+.sse-pill{display:inline-flex;align-items:center;gap:6px;padding:0 10px;height:26px;border-radius:var(--r-pill);font-size:12px;font-weight:500;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-sec);white-space:nowrap;justify-self:end}
 .sse-pill .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
 .sse-pill.poll .dot{background:var(--warn)}
 .sse-pill.off .dot{background:var(--err)}
 
-/* Layout & Typography */
+/* Layout & Deterministic Grids */
 main{max-width:1240px;margin:0 auto;padding:22px 24px 72px}
 .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:0 0 16px;flex-wrap:wrap}
 h2{margin:0;font-size:21px;font-weight:700;letter-spacing:-.01em}
 .sub{margin:3px 0 0;color:var(--mute);font-size:13px}
-h3{margin:20px 0 10px;font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+h3{margin:18px 0 10px;font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
 .card-title{margin:0 0 12px;font-size:15px;font-weight:600;color:var(--text);letter-spacing:0;text-transform:none}
-.card{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:18px;box-shadow:var(--hl),0 2px 10px rgba(0,0,0,.22)}
+.card{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:18px;box-shadow:var(--hl),0 2px 10px rgba(0,0,0,.22);min-width:0}
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:var(--r-md);border:1px solid rgba(251,191,36,.38);background:var(--warn-soft);color:#fde68a;margin-bottom:16px;font-size:13px}
 .grid{display:grid;gap:14px}
-.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-.g3{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
-.g-stats{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
+.g2,.g-2{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.g-2-tight{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-4,.g-stats{grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch}
+.g-5{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.85fr) minmax(0,.95fr) minmax(0,.85fr) minmax(0,1.15fr);gap:12px;align-items:end}
+.lib-grid{grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch}
 
-/* Concepts */
-#concepts{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
-.concept{cursor:pointer;border:1px solid var(--border-strong);border-radius:var(--r-md);padding:14px;background:var(--bg-surface);transition:border-color var(--ease),background var(--ease),transform var(--ease);position:relative;display:flex;flex-direction:column;gap:6px}
-.concept:hover{border-color:rgba(255,255,255,.28);background:var(--bg-elevated)}
-.concept.on{border-color:var(--acc);background:linear-gradient(180deg,rgba(225,29,99,.16),rgba(225,29,99,.06));box-shadow:0 0 0 1px var(--acc),0 8px 24px rgba(225,29,99,.14)}
-.concept .c-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.concept .c-name{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:14.5px;color:var(--text)}
-.concept .c-ico{width:28px;height:28px;border-radius:7px;background:var(--bg-subtle);color:var(--acc2);display:inline-flex;align-items:center;justify-content:center}
+/* Create Workspace (Master-Detail) */
+.create-layout{display:grid;grid-template-columns:310px minmax(0,1fr);gap:16px;align-items:start}
+.concept-rail{padding:14px}
+.concept-rail .card-title{margin-bottom:10px}
+#concepts{display:flex;flex-direction:column;gap:8px}
+.concept{cursor:pointer;border:1px solid var(--border);border-radius:var(--r-sm);padding:10px 12px;background:var(--bg-elevated);transition:border-color var(--ease),background var(--ease),box-shadow var(--ease);position:relative;display:flex;flex-direction:column;gap:4px;min-width:0}
+.concept:hover{border-color:rgba(255,255,255,.26);background:var(--bg-hover)}
+.concept.on{border-color:var(--acc);background:linear-gradient(180deg,rgba(225,29,99,.18),rgba(225,29,99,.07));box-shadow:inset 3px 0 0 var(--acc)}
+.concept .c-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.concept .c-name{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;color:var(--text);min-width:0;flex:1}
+.concept .c-name>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.concept .c-ico{width:24px;height:24px;border-radius:6px;background:var(--bg-subtle);color:var(--acc2);display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
 .concept.on .c-ico{background:var(--acc);color:#fff}
-.concept span.c-desc{color:var(--text-sec);font-size:12.5px;line-height:1.4}
+.concept span.c-desc{color:var(--mute);font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.active-concept{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:var(--r-md);background:linear-gradient(90deg,rgba(225,29,99,.12),rgba(56,189,248,.05));border:1px solid var(--border-strong);margin-bottom:14px}
+.active-concept .ac-main{display:flex;align-items:center;gap:12px;min-width:0}
+.active-concept .ac-ico{width:34px;height:34px;border-radius:8px;background:var(--acc);color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.active-concept .ac-title{font-weight:700;font-size:15px;color:var(--text);display:block}
+.active-concept .ac-desc{font-size:12.5px;color:var(--text-sec);margin-top:2px;line-height:1.4}
 
-/* Form Controls */
+/* Form Controls & Baseline Alignment */
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
 label{display:block;font-size:12.5px;font-weight:500;color:var(--text-sec);margin:12px 0 5px}
+.field>label,.row>div>label,.g-2-tight>div>label,.opt-grid label{
+  margin:0;height:18px;line-height:18px;font-size:12.5px;font-weight:500;color:var(--text-sec);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block
+}
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select,textarea{
   width:100%;min-height:var(--h-md);background:var(--bg-elevated);border:1px solid var(--border-strong);color:var(--text);
   border-radius:var(--r-sm);padding:0 11px;font:inherit;transition:border-color var(--ease),box-shadow var(--ease),background var(--ease)
 }
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),select{height:var(--h-md)}
 select.sm{min-height:var(--h-sm);height:var(--h-sm);padding:0 9px;font-size:12.5px;width:auto}
-textarea{min-height:104px;padding:9px 11px;resize:vertical;line-height:1.45}
+textarea{min-height:104px;height:auto;padding:9px 11px;resize:vertical;line-height:1.45}
 input[type="checkbox"]:not(.switch){width:16px;height:16px;margin:0;padding:0;accent-color:var(--acc);flex:0 0 auto;cursor:pointer;border-radius:4px}
 label.chk{display:inline-flex;align-items:center;gap:9px;margin:0;font-size:13.5px;color:var(--text);cursor:pointer;user-select:none}
 label.chk-card{display:flex;align-items:center;gap:10px;padding:10px 13px;border-radius:var(--r-sm);border:1px solid rgba(251,191,36,.32);background:var(--warn-soft);color:var(--text);cursor:pointer;margin:0 0 12px}
@@ -90,10 +109,11 @@ input.switch{appearance:none;-webkit-appearance:none;width:36px;height:20px;bord
 input.switch::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text-sec);transition:transform var(--ease),background var(--ease)}
 input.switch:checked{background:var(--acc);border-color:var(--acc)}
 input.switch:checked::after{transform:translateX(16px);background:#fff}
-.switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:var(--h-md);padding:6px 10px;border-radius:var(--r-sm);background:var(--bg-elevated);border:1px solid var(--border);margin-top:4px}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;height:var(--h-md);min-height:var(--h-md);padding:0 11px;border-radius:var(--r-sm);background:var(--bg-elevated);border:1px solid var(--border-strong);margin-top:0;min-width:0}
+.switch-row>span{font-size:13px;color:var(--text-sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :is(button,a,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--border-focus);outline-offset:2px}
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:-1px;border-color:var(--border-focus)}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:start}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 .row-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 
 /* Segmented Toggle & Dropzone */
@@ -106,15 +126,17 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:-
 
 /* Collapsible Option Groups */
 .opt-wrap{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-.opt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-items:start}
-.opt-grid label{margin-top:0}
+.opt-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.field-wide{grid-column:1 / -1}
 details.opt-group{border:1px solid var(--border);border-radius:var(--r-md);background:rgba(23,26,37,.55);padding:0 14px}
+details.opt-group.opt-flat{border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;padding:0;margin-top:14px}
 details.opt-group>summary{list-style:none;cursor:pointer;padding:11px 0;font-size:13px;font-weight:600;color:var(--text-sec);display:flex;align-items:center;justify-content:space-between;gap:8px;user-select:none}
 details.opt-group>summary::-webkit-details-marker{display:none}
 details.opt-group>summary::after{content:"▾";font-size:12px;color:var(--mute);transition:transform var(--ease)}
 details.opt-group[open]>summary::after{transform:rotate(180deg)}
 details.opt-group[open]>summary{color:var(--text);border-bottom:1px solid var(--border);margin-bottom:12px}
 details.opt-group .opt-body{padding-bottom:14px}
+details.opt-group.opt-flat .opt-body{padding-bottom:0}
 
 /* Buttons */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--acc);color:#fff;border:1px solid transparent;border-radius:var(--r-sm);height:var(--h-md);padding:0 15px;cursor:pointer;font:inherit;font-size:13.5px;font-weight:600;text-decoration:none;white-space:nowrap;transition:background var(--ease),border-color var(--ease),transform var(--ease),opacity var(--ease)}
@@ -132,7 +154,7 @@ details.opt-group .opt-body{padding-bottom:14px}
 .btn:disabled{opacity:.48;cursor:not-allowed;transform:none}
 
 /* Pills, Tags, Chips, Code, Kbd */
-.pill{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:var(--r-pill);font-size:11.5px;font-weight:600;background:var(--bg-subtle);border:1px solid var(--border-strong);color:var(--text-sec);text-decoration:none;transition:border-color var(--ease),color var(--ease)}
+.pill{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:var(--r-pill);font-size:11.5px;font-weight:600;background:var(--bg-subtle);border:1px solid var(--border-strong);color:var(--text-sec);text-decoration:none;white-space:nowrap;flex:0 0 auto;transition:border-color var(--ease),color var(--ease)}
 a.pill:hover{border-color:var(--acc2);color:var(--acc2)}
 code{font-family:var(--font-mono);font-size:12px;padding:1px 6px;border-radius:4px;background:var(--bg-subtle);border:1px solid var(--border);color:var(--acc2)}
 kbd{font-family:var(--font-mono);font-size:11px;padding:1px 5px;border-radius:4px;background:var(--bg-surface);border:1px solid var(--border-strong);box-shadow:0 1px 0 var(--border-strong);color:var(--text-sec)}
@@ -147,7 +169,8 @@ kbd{font-family:var(--font-mono);font-size:11px;padding:1px 5px;border-radius:4p
 /* Tables & Progress */
 .table-wrap{width:100%;overflow-x:auto;border-radius:var(--r-sm)}
 table{width:100%;border-collapse:collapse}
-td,th{padding:10px 9px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+table.tbl-wide{min-width:720px}
+td,th{padding:10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
 th{color:var(--mute);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
 tbody tr{transition:background var(--ease)}
 tbody tr:hover{background:rgba(255,255,255,.025)}
@@ -164,27 +187,28 @@ tbody tr:hover{background:rgba(255,255,255,.025)}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
 
 /* Library Cards */
-.lib-card{padding:10px;display:flex;flex-direction:column;gap:8px;transition:border-color var(--ease),transform var(--ease)}
+.lib-card{padding:10px;display:flex;flex-direction:column;gap:8px;transition:border-color var(--ease),transform var(--ease);min-width:0}
 .lib-card:hover{border-color:var(--border-strong);transform:translateY(-2px)}
 .thumb{aspect-ratio:9/16;background:#05060a center/cover;border-radius:9px;cursor:pointer;position:relative;overflow:hidden;border:1px solid var(--border)}
 .thumb::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.35) 0%,transparent 30%,transparent 65%,rgba(0,0,0,.55) 100%);pointer-events:none}
 .thumb-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.92);width:46px;height:46px;border-radius:50%;background:rgba(9,10,15,.76);border:1px solid rgba(255,255,255,.28);color:#fff;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity var(--ease),transform var(--ease);z-index:1;backdrop-filter:blur(6px)}
 .thumb:hover .thumb-play{opacity:1;transform:translate(-50%,-50%) scale(1)}
 .thumb-qa{position:absolute;top:8px;right:8px;z-index:1}
-.lib .meta{display:flex;flex-direction:column;gap:6px;flex:1}
+.lib .meta{display:flex;flex-direction:column;gap:6px;flex:1;min-width:0}
 .lib .t{font-weight:600;font-size:14px;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .lib-actions{display:flex;gap:5px;margin-top:auto;padding-top:4px;flex-wrap:wrap;align-items:center}
 
 /* Telemetry, KPI & Hardware */
 .res{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:13px}
 .res .bar{min-width:90px;width:110px;display:inline-block;vertical-align:middle;margin-left:6px;flex:0 0 auto}
-.kpi{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;box-shadow:var(--hl)}
-.kpi small{display:block;color:var(--mute);font-size:12px;margin-bottom:2px}
+.kpi{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;box-shadow:var(--hl);min-width:0}
+.kpi small{display:block;color:var(--mute);font-size:12px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi b{font-size:20px;font-weight:700;font-family:var(--font-mono);font-variant-numeric:tabular-nums}
-.sys{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:16px}
-.sys div{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-md);padding:11px 13px;display:flex;flex-direction:column;gap:3px}
-.sys small{color:var(--mute);font-size:11.5px}
-.sys b{font-size:13.5px;display:inline-flex;align-items:center;gap:6px}
+.sys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.sys>div{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-md);padding:11px 13px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.sys small{color:var(--mute);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sys b{font-size:13.5px;display:flex;align-items:center;gap:7px;min-width:0}
+.sys b>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sdot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:0 0 auto}
 .sdot.warn{background:var(--warn)}.sdot.err{background:var(--err)}
 .save-bar{position:sticky;bottom:14px;margin-top:16px;padding:12px 16px;border-radius:var(--r-md);background:rgba(23,26,37,.94);border:1px solid var(--border-strong);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:space-between;gap:12px;z-index:8;box-shadow:0 12px 30px rgba(0,0,0,.5)}
@@ -219,7 +243,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 .revdot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
 .revdot.ok{background:var(--ok)}.revdot.warn{background:var(--warn)}.revdot.err{background:var(--err)}
 .conflict{margin-top:10px;background:var(--warn-soft);border:1px solid var(--warn);border-radius:var(--r-md);padding:9px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.ed-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:12px}@media(max-width:960px){.ed-main{grid-template-columns:minmax(0,1fr)}}
+.ed-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:12px}
 .ed-prev,.ed-side{min-width:0}.ed-side{display:flex;flex-direction:column;gap:10px}
 .ed-props,.ed-exp{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-md);padding:14px}
 .ed-props{max-height:54vh;overflow:auto}
@@ -265,6 +289,37 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 .notes{max-height:220px;overflow:auto;margin:8px 0;border:1px solid var(--border);border-radius:var(--r-sm)}
 .notes td,.notes th{padding:4px 5px;font-size:12px}.notes input{width:68px;min-height:26px!important;padding:2px 5px!important;font-size:12px}
 .selrow td{background:var(--acc-soft)}
+
+/* Responsive Breakpoints */
+@media(max-width:1160px){
+  .lib-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:960px){
+  .create-layout,.g-2,.g2,.g3{grid-template-columns:1fr}
+  .concept-rail #concepts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-4,.g-stats,.sys{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-5{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-5>*:last-child{grid-column:1 / -1}
+  .ed-main{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:900px){
+  header{grid-template-columns:1fr auto;gap:10px 12px;padding:10px 16px}
+  nav{grid-column:1 / -1;order:3;border-top:1px solid var(--border);padding-top:8px}
+  .lib-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px){
+  main{padding:16px 14px 64px}
+  .concept-rail #concepts,.opt-grid,.g-2-tight,.row,.g-5{grid-template-columns:1fr}
+  .g-5>*:last-child{grid-column:auto}
+  .save-bar{flex-direction:column;align-items:stretch}
+  .card{padding:14px}
+  .active-concept{flex-direction:column;align-items:flex-start}
+}
+@media(max-width:480px){
+  header{padding:10px 12px}
+  .logo{font-size:14px}
+  .g-4,.g-stats,.sys,.lib-grid{grid-template-columns:1fr}
+}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -315,22 +370,30 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 
 <section id="tab-create">
   <div class="page-head"><div><h2>Tạo video mới</h2><p class="sub">Chọn kiểu video, dán nguồn nhạc/video và tinh chỉnh thông số dựng tự động.</p></div></div>
-  <div class="grid" id="concepts"></div>
-  <div class="card" style="margin-top:16px">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-      <label for="sources" style="margin:0">Nguồn video / nhạc — dán link YouTube/TikTok (mỗi dòng 1 link) hoặc <code>ytsearch1:tên bài</code></label>
-      <span class="pill num" id="src_count">0 nguồn</span>
-    </div>
-    <textarea id="sources" style="margin-top:6px" placeholder="https://www.youtube.com/watch?v=...&#10;ytsearch1:Hoà Minzy Không thể cùng nhau suốt kiếp"></textarea>
-    <label class="dropzone" id="dropzone" for="upfile">
-      <input type="file" id="upfile" accept="video/*,audio/*">
-      <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--text)"><svg class="ico"><use href="#i-upload"/></svg>Chọn hoặc kéo thả file video / âm thanh từ máy</span>
-      <span class="hint" style="margin:0">MP4, MOV, MKV, MP3, WAV — tự động thêm vào danh sách nguồn</span>
-    </label>
-    <div id="optform" class="opt-wrap"></div>
-    <div style="margin-top:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <button class="btn" id="go"><svg class="ico"><use href="#i-sparkles"/></svg>Bắt đầu tạo video</button>
-      <span class="hint" id="gohint" style="margin:0">Xếp vào hàng đợi xử lý nền</span>
+  <div class="create-layout">
+    <aside class="card concept-rail">
+      <h3 class="card-title">Chọn kiểu video</h3>
+      <div id="concepts" role="radiogroup" aria-label="Kiểu video"></div>
+    </aside>
+    <div class="card create-main">
+      <div id="active_concept_bar" class="active-concept"></div>
+      <div class="field">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <label for="sources" style="margin:0;height:auto;white-space:normal">Nguồn video / nhạc — dán link YouTube/TikTok (mỗi dòng 1 link) hoặc <code>ytsearch1:tên bài</code></label>
+          <span class="pill num" id="src_count">0 nguồn</span>
+        </div>
+        <textarea id="sources" placeholder="https://www.youtube.com/watch?v=...&#10;ytsearch1:Hoà Minzy Không thể cùng nhau suốt kiếp"></textarea>
+      </div>
+      <label class="dropzone" id="dropzone" for="upfile">
+        <input type="file" id="upfile" accept="video/*,audio/*">
+        <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--text)"><svg class="ico"><use href="#i-upload"/></svg>Chọn hoặc kéo thả file video / âm thanh từ máy</span>
+        <span class="hint" style="margin:0">MP4, MOV, MKV, MP3, WAV — tự động thêm vào danh sách nguồn</span>
+      </label>
+      <div id="optform" class="opt-wrap"></div>
+      <div style="margin-top:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <button class="btn" id="go"><svg class="ico"><use href="#i-sparkles"/></svg>Bắt đầu tạo video</button>
+        <span class="hint" id="gohint" style="margin:0">Xếp vào hàng đợi xử lý nền</span>
+      </div>
     </div>
   </div>
 </section>
@@ -338,30 +401,30 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 <section id="tab-discover" class="hide">
   <div class="page-head"><div><h2>Tìm nguồn YouTube</h2><p class="sub">Quét video theo chủ đề hoặc playlist, chấm điểm chất lượng và duyệt thẳng vào hàng đợi.</p></div></div>
   <div class="card">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
       <div class="seg-ctrl" id="disc_mode_seg" role="group" aria-label="Chế độ tìm nguồn">
         <button type="button" data-mode="topic" class="on">Tìm theo chủ đề</button>
         <button type="button" data-mode="url">Nhập link YouTube</button>
       </div>
       <span class="hint" style="margin:0">Chọn đúng một chế độ để quét metadata chính xác</span>
     </div>
-    <div id="disc_wrap_topic">
+    <div id="disc_wrap_topic" class="field">
       <label for="disc_topic">Chủ đề / nghệ sĩ / thể loại</label>
       <input id="disc_topic" placeholder="nhạc acoustic việt, live band ballad, chill night...">
     </div>
-    <div id="disc_wrap_url" class="hide">
+    <div id="disc_wrap_url" class="field hide">
       <label for="disc_url">Link YouTube (playlist / kênh / video)</label>
       <input id="disc_url" placeholder="https://www.youtube.com/playlist?list=...">
     </div>
     <details class="opt-group" style="margin-top:12px">
       <summary>Bộ lọc nâng cao (độ dài, lượt xem, ngôn ngữ, phụ đề)</summary>
       <div class="opt-body">
-        <div class="row">
-          <div><label for="disc_mindur">Độ dài từ (giây)</label><input id="disc_mindur" type="number" value="60" min="0"></div>
-          <div><label for="disc_maxdur">Đến (giây)</label><input id="disc_maxdur" type="number" value="900" min="10"></div>
-          <div><label for="disc_minviews">Lượt xem tối thiểu</label><input id="disc_minviews" type="number" value="0" min="0"></div>
-          <div><label for="disc_lang">Ngôn ngữ</label><input id="disc_lang" placeholder="vi / en"></div>
-          <div><label>Phụ đề gốc</label><div class="switch-row"><span class="hint" style="margin:0">Bắt buộc có CC</span><input id="disc_subs" type="checkbox" class="switch"></div></div>
+        <div class="g-5">
+          <div class="field"><label for="disc_mindur">Độ dài từ (giây)</label><input id="disc_mindur" type="number" value="60" min="0"></div>
+          <div class="field"><label for="disc_maxdur">Đến (giây)</label><input id="disc_maxdur" type="number" value="900" min="10"></div>
+          <div class="field"><label for="disc_minviews">Lượt xem tối thiểu</label><input id="disc_minviews" type="number" value="0" min="0"></div>
+          <div class="field"><label for="disc_lang">Ngôn ngữ</label><input id="disc_lang" placeholder="vi / en"></div>
+          <div class="field"><label for="disc_subs">Phụ đề gốc</label><label class="switch-row" for="disc_subs"><span>Bắt buộc có CC</span><input id="disc_subs" type="checkbox" class="switch"></label></div>
         </div>
       </div>
     </details>
@@ -383,7 +446,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       </div>
       <span class="hint" id="disc_meta" style="margin:0"></span>
     </div>
-    <div class="table-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" id="disc_all" aria-label="Chọn tất cả ứng viên"></th><th>Tiêu đề</th><th>Kênh / Giấy phép</th><th style="text-align:right">Độ dài</th><th style="text-align:right">Lượt xem</th><th style="text-align:right">Điểm</th><th>Trạng thái</th></tr></thead><tbody id="disc_body"></tbody></table></div>
+    <div class="table-wrap"><table class="tbl-wide"><colgroup><col style="width:36px"><col><col style="width:20%"><col style="width:80px"><col style="width:92px"><col style="width:72px"><col style="width:110px"></colgroup><thead><tr><th><input type="checkbox" id="disc_all" aria-label="Chọn tất cả ứng viên"></th><th>Tiêu đề</th><th>Kênh / Giấy phép</th><th style="text-align:right">Độ dài</th><th style="text-align:right">Lượt xem</th><th style="text-align:right">Điểm</th><th>Trạng thái</th></tr></thead><tbody id="disc_body"></tbody></table></div>
     <div id="disc_empty"></div>
   </div>
 </section>
@@ -402,7 +465,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   </div>
   <div class="card res" id="resbox"><b>Tài nguyên</b><span class="hint">đang đọc…</span></div>
   <div class="card">
-    <div class="table-wrap"><table><thead><tr><th style="width:52px">#</th><th>Công việc</th><th>Trạng thái</th><th style="width:30%">Tiến độ &amp; công đoạn</th><th style="text-align:right;width:82px">Thời gian</th><th style="text-align:right">Thao tác</th></tr></thead><tbody id="qbody"></tbody></table></div>
+    <div class="table-wrap"><table class="tbl-wide"><colgroup><col style="width:52px"><col style="width:24%"><col style="width:120px"><col><col style="width:86px"><col style="width:220px"></colgroup><thead><tr><th>#</th><th>Công việc</th><th>Trạng thái</th><th>Tiến độ &amp; công đoạn</th><th style="text-align:right">Thời gian</th><th style="text-align:right">Thao tác</th></tr></thead><tbody id="qbody"></tbody></table></div>
     <div id="qempty"></div>
   </div>
 </section>
@@ -414,49 +477,57 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       <select id="lib_filter" class="sm"><option value="">Tất cả kiểu video</option></select>
     </div>
   </div>
-  <div class="grid g3 lib" id="lib"></div>
+  <div class="grid lib-grid lib" id="lib"></div>
   <div id="libempty"></div>
 </section>
 
 <section id="tab-publish" class="hide">
   <div class="page-head"><div><h2>Đăng &amp; Lịch phát hành</h2><p class="sub">Chuẩn bị caption, đóng gói ZIP hoặc hẹn lịch đăng lên YouTube Shorts &amp; TikTok.</p></div></div>
-  <div class="grid g-stats" id="pub_stats" style="margin-bottom:16px"></div>
-  <div class="grid g2">
+  <div class="grid g-4" id="pub_stats" style="margin-bottom:16px"></div>
+  <div class="grid g-2">
     <div class="card">
       <h3 class="card-title">Lên lịch &amp; chuẩn bị bài đăng</h3>
-      <div class="row">
-        <div><label for="pub_job">Video từ Thư viện</label><select id="pub_job"></select></div>
-        <div><label for="pub_plat">Nền tảng</label><select id="pub_plat"><option value="export">Gói ZIP (đăng thủ công)</option><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div>
-      </div>
-      <label for="pub_title">Tiêu đề bài đăng</label><input id="pub_title" placeholder="Để trống = tự lấy từ tiêu đề dự án">
-      <label for="pub_desc">Mô tả / Caption</label><textarea id="pub_desc" style="min-height:68px" placeholder="Để trống = lấy từ caption.txt"></textarea>
-      <div class="row">
-        <div><label for="pub_tags">Hashtags</label><input id="pub_tags" placeholder="nhacviet, notcao, vpop"></div>
-        <div>
-          <label for="pub_at">Hẹn giờ đăng (giờ địa phương)</label>
-          <input id="pub_at" type="datetime-local">
-          <div class="row-inline" id="pub_at_chips" style="margin-top:6px;gap:5px">
-            <button type="button" class="pill" style="cursor:pointer" data-sched="1h">+1 giờ</button>
-            <button type="button" class="pill" style="cursor:pointer" data-sched="19h">19:00</button>
-            <button type="button" class="pill" style="cursor:pointer" data-sched="tmr">Ngày mai 12h</button>
-            <button type="button" class="pill" style="cursor:pointer" data-sched="clr">Xoá</button>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="g-2-tight">
+          <div class="field"><label for="pub_job">Video từ Thư viện</label><select id="pub_job"></select></div>
+          <div class="field"><label for="pub_plat">Nền tảng</label><select id="pub_plat"><option value="export">Gói ZIP (đăng thủ công)</option><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div>
+        </div>
+        <div class="field"><label for="pub_title">Tiêu đề bài đăng</label><input id="pub_title" placeholder="Để trống = tự lấy từ tiêu đề dự án"></div>
+        <div class="field"><label for="pub_desc">Mô tả / Caption</label><textarea id="pub_desc" style="min-height:68px" placeholder="Để trống = lấy từ caption.txt"></textarea></div>
+        <div class="g-2-tight">
+          <div class="field"><label for="pub_tags">Hashtags</label><input id="pub_tags" placeholder="nhacviet, notcao, vpop"></div>
+          <div class="field">
+            <label for="pub_at">Hẹn giờ đăng (giờ địa phương)</label>
+            <input id="pub_at" type="datetime-local">
+            <div class="row-inline" id="pub_at_chips" style="margin-top:4px;gap:5px">
+              <button type="button" class="pill" style="cursor:pointer" data-sched="1h">+1 giờ</button>
+              <button type="button" class="pill" style="cursor:pointer" data-sched="19h">19:00</button>
+              <button type="button" class="pill" style="cursor:pointer" data-sched="tmr">Ngày mai 12h</button>
+              <button type="button" class="pill" style="cursor:pointer" data-sched="clr">Xoá</button>
+            </div>
           </div>
         </div>
+        <div><button class="btn" id="pub_add"><svg class="ico"><use href="#i-plus"/></svg>Tạo bản nháp bài đăng</button></div>
       </div>
-      <div style="margin-top:14px"><button class="btn" id="pub_add"><svg class="ico"><use href="#i-plus"/></svg>Tạo bản nháp bài đăng</button></div>
     </div>
     <div class="card">
       <h3 class="card-title">Kết nối tài khoản đăng tải</h3>
       <div id="conn_st" class="row-inline" style="margin-bottom:10px"></div>
-      <p class="hint" style="margin:0 0 10px">Khoá kết nối được lưu cục bộ an toàn trên máy của bạn, không gửi tới máy chủ trung gian.</p>
-      <details class="opt-group" open>
+      <p class="hint" style="margin:0">Khoá kết nối được lưu cục bộ an toàn trên máy của bạn, không gửi tới máy chủ trung gian.</p>
+      <details class="opt-group opt-flat" open>
         <summary>Cấu hình / cập nhật token kênh</summary>
-        <div class="opt-body">
-          <label for="conn_plat">Nền tảng</label><select id="conn_plat"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select>
-          <div class="row"><div><label for="conn_name">Tên kênh / tài khoản</label><input id="conn_name" placeholder="@mychannel"></div><div><label for="conn_tok">Access Token</label><input id="conn_tok" type="password" autocomplete="off"></div></div>
-          <div class="row"><div><label for="conn_cid">Client ID</label><input id="conn_cid" autocomplete="off"></div><div><label for="conn_csec">Client Secret</label><input id="conn_csec" type="password" autocomplete="off"></div></div>
-          <label for="conn_rtok">Refresh Token</label><input id="conn_rtok" type="password" autocomplete="off">
-          <div class="row-inline" style="margin-top:12px">
+        <div class="opt-body" style="display:flex;flex-direction:column;gap:12px">
+          <div class="field"><label for="conn_plat">Nền tảng</label><select id="conn_plat"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div>
+          <div class="g-2-tight">
+            <div class="field"><label for="conn_name">Tên kênh / tài khoản</label><input id="conn_name" placeholder="@mychannel"></div>
+            <div class="field"><label for="conn_tok">Access Token</label><input id="conn_tok" type="password" autocomplete="off"></div>
+          </div>
+          <div class="g-2-tight">
+            <div class="field"><label for="conn_cid">Client ID</label><input id="conn_cid" autocomplete="off"></div>
+            <div class="field"><label for="conn_csec">Client Secret</label><input id="conn_csec" type="password" autocomplete="off"></div>
+          </div>
+          <div class="field"><label for="conn_rtok">Refresh Token</label><input id="conn_rtok" type="password" autocomplete="off"></div>
+          <div class="row-inline">
             <button class="btn sm" id="conn_save"><svg class="ico"><use href="#i-save"/></svg>Lưu kết nối</button>
             <button class="btn danger sm" id="conn_clr"><svg class="ico"><use href="#i-trash"/></svg>Xoá kết nối</button>
           </div>
@@ -466,7 +537,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   </div>
   <div class="card" style="margin-top:14px">
     <label class="chk-card"><input type="checkbox" id="pub_cp_ack"><span><b>Tôi xác nhận có quyền sử dụng &amp; đăng tải nội dung khi bấm Duyệt.</b></span></label>
-    <div class="table-wrap"><table><thead><tr><th style="width:48px">#</th><th>Video</th><th>Nền tảng</th><th>Trạng thái</th><th>Hẹn lịch</th><th>Kết quả</th><th style="text-align:right">Thao tác</th></tr></thead><tbody id="pub_body"></tbody></table></div>
+    <div class="table-wrap"><table class="tbl-wide"><colgroup><col style="width:48px"><col style="width:22%"><col style="width:120px"><col style="width:110px"><col style="width:140px"><col><col style="width:200px"></colgroup><thead><tr><th>#</th><th>Video</th><th>Nền tảng</th><th>Trạng thái</th><th>Hẹn lịch</th><th>Kết quả</th><th style="text-align:right">Thao tác</th></tr></thead><tbody id="pub_body"></tbody></table></div>
     <div id="pub_empty"></div>
   </div>
 </section>
@@ -475,47 +546,74 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   <div class="page-head"><div><h2>Cài đặt hệ thống</h2><p class="sub">Quản lý phần cứng AI, mô hình dịch &amp; lời, nhạc nền bản quyền và bảo mật truy cập.</p></div></div>
   <h3>Phần cứng &amp; công cụ đang chạy</h3>
   <div class="sys" id="sys"></div>
-  <div class="grid g2">
+  <div class="grid g-2">
     <div class="card"><h3 class="card-title">Thiết bị &amp; hiệu năng</h3>
-      <label for="s_device">Bộ xử lý AI (tách giọng, đo cao độ, nhận lời)</label><select id="s_device"><option value="auto">Tự động (dùng GPU nếu có)</option><option value="cpu">Chỉ CPU</option><option value="cuda">Ưu tiên GPU (CUDA)</option></select>
-      <label for="s_encoder">Mã hoá video xuất ra</label><select id="s_encoder"><option value="auto">Tự động</option><option value="nvenc">Tăng tốc GPU (NVENC)</option><option value="x264">Xử lý CPU (x264)</option></select>
-      <label for="s_pitch_scan">Chế độ quét "Đo nốt cao"</label><select id="s_pitch_scan"><option value="vocals">Chính xác — tách giọng sạch cả bài</option><option value="mix">Nhanh — quét bản trộn, chỉ tách giọng đoạn chọn</option></select>
-      <div class="row">
-        <div><label for="s_cpu_threads">Luồng CPU (0 = tối đa)</label><input id="s_cpu_threads" type="number" min="0"></div>
-        <div><label for="s_max_jobs">Việc chạy song song (0 = tự động)</label><input id="s_max_jobs" type="number" min="0" max="8"></div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_device">Bộ xử lý AI (tách giọng, đo cao độ, nhận lời)</label><select id="s_device"><option value="auto">Tự động (dùng GPU nếu có)</option><option value="cpu">Chỉ CPU</option><option value="cuda">Ưu tiên GPU (CUDA)</option></select></div>
+        <div class="field"><label for="s_encoder">Mã hoá video xuất ra</label><select id="s_encoder"><option value="auto">Tự động</option><option value="nvenc">Tăng tốc GPU (NVENC)</option><option value="x264">Xử lý CPU (x264)</option></select></div>
+        <div class="field"><label for="s_pitch_scan">Chế độ quét "Đo nốt cao"</label><select id="s_pitch_scan"><option value="vocals">Chính xác — tách giọng sạch cả bài</option><option value="mix">Nhanh — quét bản trộn, chỉ tách giọng đoạn chọn</option></select></div>
+        <div class="g-2-tight">
+          <div class="field"><label for="s_cpu_threads">Luồng CPU (0 = tối đa)</label><input id="s_cpu_threads" type="number" min="0"></div>
+          <div class="field"><label for="s_max_jobs">Việc song song (0 = tự động)</label><input id="s_max_jobs" type="number" min="0" max="8"></div>
+        </div>
+        <div class="hint" style="margin:0">Đặt 0 để hệ thống tự cân đối theo số nhân CPU và dung lượng VRAM hiện có.</div>
       </div>
-      <div class="hint">Đặt 0 để hệ thống tự cân đối theo số nhân CPU và dung lượng VRAM hiện có.</div>
     </div>
     <div class="card"><h3 class="card-title">Trợ lý AI viết tiêu đề &amp; dịch (LLM)</h3>
-      <label for="s_llm_base_url">Địa chỉ API (chuẩn OpenAI)</label><input id="s_llm_base_url" placeholder="https://api.openai.com/v1">
-      <label for="s_llm_api_key">API Key</label><input id="s_llm_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ">
-      <label for="s_llm_model">Tên model</label><input id="s_llm_model" placeholder="gpt-4o-mini / gemini-2.5-flash">
-      <div class="row-inline" style="margin-top:12px"><button class="btn sec sm" id="testllm"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="llmres" style="margin:0"></span></div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_llm_base_url">Địa chỉ API (chuẩn OpenAI)</label><input id="s_llm_base_url" placeholder="https://api.openai.com/v1"></div>
+        <div class="field"><label for="s_llm_api_key">API Key</label><input id="s_llm_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
+        <div class="field"><label for="s_llm_model">Tên model</label><input id="s_llm_model" placeholder="gpt-4o-mini / gemini-2.5-flash"></div>
+        <div class="row-inline"><button class="btn sec sm" id="testllm"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="llmres" style="margin:0"></span></div>
+      </div>
     </div>
     <div class="card"><h3 class="card-title">Nhận diện lời bài hát (STT)</h3>
-      <label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select>
-      <div id="stt_local_wrap"><label for="s_stt_local_model">Model chạy trên máy</label><select id="s_stt_local_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
-      <div id="stt_api_wrap" class="hide"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off"><label for="s_stt_model">Model API</label><input id="s_stt_model"></div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select></div>
+        <div id="stt_local_wrap" class="field"><label for="s_stt_local_model">Model chạy trên máy</label><select id="s_stt_local_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
+        <div id="stt_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
+          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url"></div>
+          <div class="g-2-tight">
+            <div class="field"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off"></div>
+            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model"></div>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="card"><h3 class="card-title">Thương hiệu &amp; bảo mật</h3>
-      <label for="s_brand_name">Tên kênh mặc định</label><input id="s_brand_name" placeholder="VD: NHẠC VIỆT OFFICIAL">
-      <label for="s_brand_tagline">Dòng mô tả nhỏ dưới tên kênh</label><input id="s_brand_tagline">
-      <label for="s_access_token">Mã truy cập web (bảo vệ khi mở qua mạng)</label><input id="s_access_token" type="password" autocomplete="off" placeholder="Để trống = giữ nguyên">
-      <div class="hint">Khi đặt mã, mọi trình duyệt truy cập Studio đều phải nhập mã này.</div>
-      <button class="btn danger sm" id="cleartoken" style="margin-top:10px"><svg class="ico"><use href="#i-trash"/></svg>Tắt mã truy cập</button>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_brand_name">Tên kênh mặc định</label><input id="s_brand_name" placeholder="VD: NHẠC VIỆT OFFICIAL"></div>
+        <div class="field"><label for="s_brand_tagline">Dòng mô tả nhỏ dưới tên kênh</label><input id="s_brand_tagline"></div>
+        <div class="field"><label for="s_access_token">Mã truy cập web (bảo vệ khi mở qua mạng)</label><input id="s_access_token" type="password" autocomplete="off" placeholder="Để trống = giữ nguyên"></div>
+        <div class="hint" style="margin:0">Khi đặt mã, mọi trình duyệt truy cập Studio đều phải nhập mã này.</div>
+        <div><button class="btn danger sm" id="cleartoken"><svg class="ico"><use href="#i-trash"/></svg>Tắt mã truy cập</button></div>
+      </div>
     </div>
     <div class="card"><h3 class="card-title">Kho nhạc nền (CC0 / có giấy phép)</h3>
-      <label for="s_music_dir">Thư mục chứa nhạc nền</label><input id="s_music_dir" placeholder="/duong/dan/nhac_cc0">
-      <label for="s_music_volume_db">Âm lượng mặc định (-40 nhỏ → -6 lớn, dB)</label><input id="s_music_volume_db" type="number" min="-40" max="-6">
-      <div class="row-inline" style="margin-top:12px"><button class="btn sec sm" id="checkmusic"><svg class="ico"><use href="#i-search"/></svg>Lưu &amp; quét thư mục</button><span class="hint" id="musicres" style="margin:0"></span></div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_music_dir">Thư mục chứa nhạc nền</label><input id="s_music_dir" placeholder="/duong/dan/nhac_cc0"></div>
+        <div class="field"><label for="s_music_volume_db">Âm lượng mặc định (-40 nhỏ → -6 lớn, dB)</label><input id="s_music_volume_db" type="number" min="-40" max="-6"></div>
+        <div class="row-inline"><button class="btn sec sm" id="checkmusic"><svg class="ico"><use href="#i-search"/></svg>Lưu &amp; quét thư mục</button><span class="hint" id="musicres" style="margin:0"></span></div>
+      </div>
     </div>
     <div class="card"><h3 class="card-title">Lồng tiếng AI (TTS)</h3>
-      <label for="s_tts_provider">Nhà cung cấp giọng đọc</label><select id="s_tts_provider"><option value="off">Tắt</option><option value="espeak">Giọng máy cục bộ (espeak-ng)</option><option value="piper">Giọng đọc cục bộ (Piper)</option><option value="api">API giọng nói ngoài (/audio/speech)</option></select>
-      <div id="tts_opts_wrap" class="hide">
-        <div class="row"><div><label for="s_tts_voice">Giọng đọc (voice)</label><input id="s_tts_voice" placeholder="alloy / vi"></div><div><label for="s_tts_fallback">Dự phòng nếu lỗi</label><select id="s_tts_fallback"><option value="espeak">espeak-ng</option><option value="none">Không dùng dự phòng</option></select></div></div>
-        <div id="tts_api_wrap" class="hide"><label for="s_tts_base_url">Địa chỉ API</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1"><label for="s_tts_api_key">API Key</label><input id="s_tts_api_key" type="password" autocomplete="off"><label for="s_tts_model">Model API</label><input id="s_tts_model" placeholder="tts-1"></div>
-        <div id="tts_piper_wrap" class="hide"><label for="s_tts_piper_model">File model Piper (.onnx)</label><input id="s_tts_piper_model"></div>
-        <div class="row-inline" style="margin-top:12px"><button class="btn sec sm" id="testtts"><svg class="ico"><use href="#i-play"/></svg>Lưu &amp; nghe thử</button><span class="hint" id="ttsres" style="margin:0"></span></div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field"><label for="s_tts_provider">Nhà cung cấp giọng đọc</label><select id="s_tts_provider"><option value="off">Tắt</option><option value="espeak">Giọng máy cục bộ (espeak-ng)</option><option value="piper">Giọng đọc cục bộ (Piper)</option><option value="api">API giọng nói ngoài (/audio/speech)</option></select></div>
+        <div id="tts_opts_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
+          <div class="g-2-tight">
+            <div class="field"><label for="s_tts_voice">Giọng đọc (voice)</label><input id="s_tts_voice" placeholder="alloy / vi"></div>
+            <div class="field"><label for="s_tts_fallback">Dự phòng nếu lỗi</label><select id="s_tts_fallback"><option value="espeak">espeak-ng</option><option value="none">Không dùng dự phòng</option></select></div>
+          </div>
+          <div id="tts_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
+            <div class="field"><label for="s_tts_base_url">Địa chỉ API</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1"></div>
+            <div class="g-2-tight">
+              <div class="field"><label for="s_tts_api_key">API Key</label><input id="s_tts_api_key" type="password" autocomplete="off"></div>
+              <div class="field"><label for="s_tts_model">Model API</label><input id="s_tts_model" placeholder="tts-1"></div>
+            </div>
+          </div>
+          <div id="tts_piper_wrap" class="hide field"><label for="s_tts_piper_model">File model Piper (.onnx)</label><input id="s_tts_piper_model"></div>
+          <div class="row-inline"><button class="btn sec sm" id="testtts"><svg class="ico"><use href="#i-play"/></svg>Lưu &amp; nghe thử</button><span class="hint" id="ttsres" style="margin:0"></span></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1048,17 +1146,57 @@ const ENUM_VI={
   style:{modern:'Hiện đại (nền sạch)',classic:'Cổ điển (khung vàng)'},
   pitch_scan:{vocals:'Chính xác (tách giọng)',mix:'Nhanh (bản trộn)'},
 };
+const OPT_LABEL_VI={
+  duration:'Độ dài (giây)',
+  pre_roll:'Dẫn trước nốt cao (s)',
+  source_b:'Nguồn B (so sánh)',
+  brand:'Tên kênh',
+  segments:'Số đoạn ghép',
+  start:'Điểm bắt đầu (giây)',
+  layout:'Bố cục khung',
+  lyrics:'Lời bài hát',
+  whisper_model:'Model nhận lời',
+  tagline:'Dòng phụ dưới kênh',
+  collection:'Số bộ sưu tập #',
+  card_dark:'Thẻ hook — vế đầu',
+  card_highlight:'Thẻ hook — vế sau',
+  hook_seconds:'Thời lượng hook (s)',
+  count:'Số đỉnh nốt',
+  clip_seconds:'Độ dài mỗi đoạn (s)',
+  min_gap:'Khoảng cách 2 đỉnh (s)',
+  palette:'Bảng màu nền',
+  music:'Nhạc nền',
+  music_track:'File nhạc nền',
+  music_db:'Âm lượng nhạc (dB)',
+  voiceover:'Lồng tiếng AI',
+  voiceover_text:'Nội dung lồng tiếng',
+  voiceover_lang:'Ngôn ngữ đọc',
+  voiceover_voice:'Giọng đọc',
+  translate_to:'Dịch phụ đề sang',
+  burn_lang:'Ngôn ngữ in lên video',
+  style:'Phong cách khung',
+  pitch_scan:'Chế độ đo cao độ',
+};
 const CORE_OPTS=new Set(['duration','segments','source_b','brand']);
 const AUDIO_OPTS=new Set(['lyrics','music','music_track','music_db','voiceover','voiceover_text','voiceover_lang','voiceover_voice','translate_to','burn_lang']);
+const WIDE_OPTS=new Set(['lyrics','voiceover_text']);
 function optField(o){
-  const id='o_'+o.name, dv=o.default==null?'':o.default, h=o.help?`<div class="hint">${esc(o.help)}</div>`:'';
-  const lab=`<label for="${id}" title="${esc(o.help)}">${esc(o.label)}</label>`;
-  if(o.kind==='bool')return `<div data-opt="${esc(o.name)}"><label style="margin-top:0">${esc(o.label)}</label><label class="switch-row" for="${id}"><span class="hint" style="margin:0">${esc(o.help||'Bật / Tắt')}</span><input id="${id}" type="checkbox" class="switch" ${o.default?'checked':''}></label></div>`;
+  const id='o_'+o.name, dv=o.default==null?'':o.default;
+  const lbl=OPT_LABEL_VI[o.name]||o.label;
+  const tip=o.help?`${o.label} — ${o.help}`:o.label;
+  const h=o.help?`<div class="hint">${esc(o.help)}</div>`:'';
+  const wide=WIDE_OPTS.has(o.name)?' field-wide':'';
+  const lab=`<label for="${id}" title="${esc(tip)}">${esc(lbl)}</label>`;
+  if(o.kind==='bool')return `<div class="field${wide}" data-opt="${esc(o.name)}"><label for="${id}" title="${esc(tip)}">${esc(lbl)}</label><label class="switch-row" for="${id}"><span>${esc(o.help||'Bật / Tắt')}</span><input id="${id}" type="checkbox" class="switch" ${o.default?'checked':''}></label></div>`;
   let inp;
   if(o.kind==='num'||o.kind==='int')inp=`<input id="${id}" type="number" value="${esc(dv)}" min="${o.lo}" max="${o.hi}" step="${o.kind==='int'?1:'any'}">`;
   else if(o.kind==='enum'){const m=ENUM_VI[o.name]||{};inp=`<select id="${id}">${o.default==null?'<option value="">(mặc định)</option>':''}${o.choices.map(c=>`<option value="${esc(c)}" ${c===o.default?'selected':''}>${esc(m[c]||c)}</option>`).join('')}</select>`}
-  else{const dl=o.name==='music_track'?' list="music_tracks_dl"':'';inp=`<input id="${id}" type="text" value="${esc(dv)}" maxlength="${o.hi||200}"${dl}>`}
-  return `<div data-opt="${esc(o.name)}">${lab}${inp}${h}</div>`;
+  else{
+    const dl=o.name==='music_track'?' list="music_tracks_dl"':'';
+    const ph=o.name==='brand'?' placeholder="Để trống = ẩn nhãn kênh"':'';
+    inp=`<input id="${id}" type="text" value="${esc(dv)}" maxlength="${o.hi||200}"${dl}${ph}>`;
+  }
+  return `<div class="field${wide}" data-opt="${esc(o.name)}">${lab}${inp}${h}</div>`;
 }
 function syncOptDeps(){
   const toggle=(n,show)=>{const w=$(`#optform [data-opt="${n}"]`);if(w)w.classList.toggle('hide',!show)};
@@ -1067,8 +1205,10 @@ function syncOptDeps(){
   const tr=$('#o_translate_to');if(tr)toggle('burn_lang',!!tr.value.trim());
 }
 function drawConcepts(){
-  $('#concepts').innerHTML=CONCEPTS.map(c=>`<div class="concept ${c.kind===concept?'on':''}" tabindex="0" role="radio" aria-checked="${c.kind===concept}" data-c="${esc(c.kind)}"><div class="c-top"><span class="c-name"><span class="c-ico">${ico(CONCEPT_ICO[c.kind]||'film')}</span>${esc(c.title)}</span>${c.needs_second_source?'<span class="pill">2 nguồn</span>':''}</div><span class="c-desc">${esc(c.description)}</span></div>`).join('');
+  $('#concepts').innerHTML=CONCEPTS.map(c=>`<div class="concept ${c.kind===concept?'on':''}" tabindex="0" role="radio" aria-checked="${c.kind===concept}" data-c="${esc(c.kind)}"><div class="c-top"><span class="c-name"><span class="c-ico">${ico(CONCEPT_ICO[c.kind]||'film')}</span><span>${esc(c.title)}</span></span>${c.needs_second_source?'<span class="pill">2 nguồn</span>':''}</div><span class="c-desc" title="${esc(c.description)}">${esc(c.description)}</span></div>`).join('');
   const c=CONCEPTS.find(x=>x.kind===concept);if(!c)return;
+  const ac=$('#active_concept_bar');
+  if(ac)ac.innerHTML=`<div class="ac-main"><span class="ac-ico">${ico(CONCEPT_ICO[c.kind]||'film')}</span><div><b class="ac-title">${esc(c.title)}</b><div class="ac-desc">${esc(c.description)}</div></div></div>${c.needs_second_source?'<span class="pill">Cần 2 nguồn</span>':`<span class="pill">${c.options.length} tuỳ chọn</span>`}`;
   const core=c.options.filter(o=>CORE_OPTS.has(o.name)), audio=c.options.filter(o=>AUDIO_OPTS.has(o.name)), more=c.options.filter(o=>!CORE_OPTS.has(o.name)&&!AUDIO_OPTS.has(o.name));
   let html=core.length?`<div class="opt-grid">${core.map(optField).join('')}</div>`:'';
   if(more.length)html+=`<details class="opt-group"><summary>Tuỳ chỉnh nội dung &amp; hiển thị (${more.length})</summary><div class="opt-body opt-grid">${more.map(optField).join('')}</div></details>`;
@@ -1077,7 +1217,7 @@ function drawConcepts(){
   $('#optform').innerHTML=html;
   $('#optform').onchange=syncOptDeps;$('#optform').oninput=syncOptDeps;
   syncOptDeps();
-  const b=$('#o_brand');if(b&&settings.brand&&!b.value)b.value=settings.brand.name||'';
+  const b=$('#o_brand');if(b&&settings.brand&&!b.value){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')b.value=bn}
   loadMusicSuggestions();
 }
 async function loadMusicSuggestions(){
@@ -1903,7 +2043,7 @@ async function loadSettings(){
   try{
     settings=await api('/api/settings');
     for(const p of SF){let v=settings;for(const k of p)v=v?.[k];const el=$(sid(p));if(el)el.value=v??''}
-    const ob=$('#o_brand');if(ob&&settings.brand)ob.value=settings.brand.name||'';
+    const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncSettingsVisibility();
     const s=await api('/api/system');
     const items=[
@@ -1912,7 +2052,7 @@ async function loadSettings(){
       ['ffmpeg',s.ffmpeg?'Đã cài':'Thiếu',s.ffmpeg?'ok':'err'],['Demucs (tách giọng)',s.demucs?'Đã cài':'Chưa',s.demucs?'ok':'warn'],
       ['torchcrepe',s.crepe?'Đã cài':'Chưa',s.crepe?'ok':'warn'],['Ổ đĩa trống',s.disk_free_gb+' GB',(s.disk_free_gb||0)>=5?'ok':'warn']
     ];
-    $('#sys').innerHTML=items.map(([a,b,st])=>`<div><small>${a}</small><b><span class="sdot ${st}"></span>${esc(b)}</b></div>`).join('');
+    $('#sys').innerHTML=items.map(([a,b,st])=>`<div title="${esc(b)}"><small>${a}</small><b><span class="sdot ${st}"></span><span>${esc(b)}</span></b></div>`).join('');
   }catch(e){toast('Không tải được cài đặt: '+e.message,'err')}
 }
 async function saveSettings(silent=false){
