@@ -21,7 +21,7 @@ TERM_GRACE_S = 10.0  # sau SIGTERM: đợi bước đang chạy tối đa ngần
 # Các giai đoạn theo thứ tự cho từng loại job: Tracer dùng làm kế hoạch để tính tiến độ.
 STAGES: dict[str, list[str]] = {
     **{c.kind: list(c.stages) for c in registry.all_concepts()},
-    "rerender": ["1_ap_chinh_sua", "2_do_hoa_sub", "3_render", "4_qa"],
+    "rerender": ["1_ap_chinh_sua", "2_do_hoa_sub", "3_khoi_video", "4_am_thanh", "5_ghep", "6_qa"],
     "export": ["1_xuat"],
 }
 ENGINE_KINDS = tuple(c.kind for c in registry.all_concepts())

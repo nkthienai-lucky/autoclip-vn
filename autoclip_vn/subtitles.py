@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import re
 import unicodedata
 from pathlib import Path
@@ -214,7 +215,67 @@ def words_to_lines(words: list[Word], hold: float = 0.9) -> list[LyricLine]:
     return lines
 
 
-def build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.SSAFile:
+_FAD = re.compile(r"\\fad\((\d+),(\d+)\)")
+
+
+def _frame_ms(k: float, fps: int) -> int:
+    """Mốc (ms, bội 10 vì ASS lưu centi-giây) nằm GIỮA khung k-1 và k: libass làm tròn kiểu nào cũng ra cùng khung."""
+    return int(round((k - 0.5) / fps * 100)) * 10
+
+
+def _alpha_at(x: float, fi: float, fo: float, dur: float) -> int:
+    """Độ trong suốt (0 = rõ) của \\fad(fi,fo) tại x ms tính từ đầu sự kiện dài dur ms."""
+    if fi > 0 and x < fi:
+        return round(255 * (1 - max(0.0, x) / fi))
+    if fo > 0 and x > dur - fo:
+        return round(255 * min(1.0, (x - (dur - fo)) / fo))
+    return 0
+
+
+def _cut_fade(text: str, off: float, dur: float) -> str:
+    """Sự kiện bị cắt đầu `off` ms (hoặc cắt đuôi): thay \\fad bằng \\fade với mốc tính lại theo đầu mới, để
+    độ mờ ở mỗi khung giống hệt sự kiện gốc (không nháy ở mối nối). Mốc luôn ≥ 0."""
+    def repl(m: re.Match) -> str:
+        fi, fo = float(m.group(1)), float(m.group(2))
+        a0 = _alpha_at(off, fi, fo, dur)
+        t2 = max(0.0, fi - off) if off < fi else 0.0
+        t3, t4 = dur - fo - off, dur - off
+        if t3 < 0:  # đã vào đoạn mờ dần
+            return rf"\fade({a0},{a0},255,0,0,0,{max(0, round(t4))})"
+        return rf"\fade({a0},0,255,0,{round(t2)},{round(t3)},{round(t4)})"
+    return _FAD.sub(repl, text)
+
+
+def _cut_span(subs: pysubs2.SSAFile, span: tuple[float, float], fps: int) -> None:
+    """Giữ sự kiện giao [t0, t1), dời về gốc t0. Mốc đặt giữa hai khung nên mỗi khung của khối hiện đúng các sự kiện
+    như khung tương ứng của bản dựng một lượt."""
+    k0, k1 = math.floor(span[0] * fps + 0.5 + 1e-6), math.floor(span[1] * fps + 0.5 + 1e-6)
+    kept = []
+    for ev in subs.events:
+        first = math.ceil(ev.start / 1000 * fps - 1e-6)  # khung đầu có thời điểm >= start
+        last = math.ceil(ev.end / 1000 * fps - 1e-6)  # khung đầu có thời điểm >= end (không hiện)
+        a, b = max(first, k0), min(last, k1)
+        if b <= a:
+            continue
+        if a > first or b < last:  # mốc mờ tính theo sự kiện đã đặt giữa khung [first, last) như bản một khối
+            ev.text = _cut_fade(ev.text, (a - first) * 1000 / fps, (last - first) * 1000 / fps)
+        ev.start = max(0, _frame_ms(a - k0, fps))
+        ev.end = _frame_ms(b - k0, fps)
+        kept.append(ev)
+    subs.events = kept
+
+
+def build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None,
+              span: tuple[float, float] | None = None) -> pysubs2.SSAFile:
+    """ASS cho cả video; có `span=(t0, t1)` thì chỉ các sự kiện giao khoảng đó, thời gian dời về gốc t0
+    (dùng cho từng khối khi render lũy tiến)."""
+    subs = _build_ass(plan, aspect)
+    if span is not None:
+        _cut_span(subs, span, plan.fps)
+    return subs
+
+
+def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.SSAFile:
     a = aspect or aspects.for_size(plan.width, plan.height)
     layout = aspects.resolve_layout(a, plan.layout)
     title_y, lyric_y = a.title_y[layout], a.lyric_y[layout]

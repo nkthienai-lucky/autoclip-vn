@@ -18,7 +18,7 @@ from .analysis.shots import detect_shots
 from .media import extract_wav
 from .models import Clip, EditPlan, MediaIndex, Window, Word
 from .overlay import frame_overlay, hook_card, stack_mask
-from .render import Graphics, extract_cover, render
+from .render import extract_cover
 from .subtitles import write_ass
 
 console = Console()
@@ -168,20 +168,60 @@ def make(source: str, opts: Options) -> dict:
     return engine.run_job("chorus", source, dataclasses.asdict(opts))
 
 
+def _source_store(video_path: Path):
+    """(Store, vân tay) của nguồn — cùng kho `work/.store` với engine; nguồn mất thì None."""
+    from .store import Store, source_fingerprint
+
+    try:
+        return Store(Path(video_path).parent.parent / ".store"), source_fingerprint(Path(video_path))
+    except OSError:
+        return None
+
+
+def _replan_cached(store, fp: str, video_path: Path, w: Window, box, prefix: str) -> list[Clip]:
+    """Cắt cảnh + mặt cho một cửa sổ qua Store (khoá như engine `shots_faces`, offset 0 rồi dời sau): kéo lại
+    điểm vào/ra cũ thì không tính lại."""
+    from .analysis.faces import FACE_VERSION
+    from .engine import f3
+
+    inputs = {"start": f3(w.start), "end": f3(w.end), "box": list(box) if box else None,
+              "face_version": FACE_VERSION, "single_pass": False, "offset": f3(0.0), "prefix": prefix}
+
+    def build(tmp: Path) -> None:
+        clips, dbg = plan_clips(video_path, w, box, offset=0.0, prefix=prefix)
+        tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
+                                  ensure_ascii=False), encoding="utf-8")
+
+    p = store.get_or_build(fp, "shots_faces", FACE_VERSION, inputs, build, filename="shots.json")
+    return [Clip.model_validate(c) for c in json.loads(p.read_text(encoding="utf-8"))["clips"]]
+
+
 def _regen_words(video_path: Path, out_dir: Path, json3: list[Path], w: Window) -> list[Word]:
     ws: list[Word] = []
     if json3:
         ws = words_from_json3(json3[0], w.start, w.end)
-    if len(ws) < 4:
-        wav = out_dir / f"win_{w.start:.2f}_{w.end:.2f}.wav"
-        if not wav.exists():
-            extract_wav(video_path, wav, sr=16000, start=w.start, duration=w.duration)
-        try:
-            ws = transcribe_words(wav)
-        except Exception as e:  # noqa: BLE001
-            console.print(f"[yellow]Bỏ qua lời:[/] {e}")
-            ws = []
-    return ws
+    if len(ws) >= 4:
+        return ws
+
+    def wav() -> Path:
+        p = out_dir / f"win_{w.start:.2f}_{w.end:.2f}.wav"
+        if not p.exists():
+            extract_wav(video_path, p, sr=16000, start=w.start, duration=w.duration)
+        return p
+
+    found = _source_store(video_path)
+    if found is not None:  # nhận lời qua Store theo cửa sổ (khoá `lyrics` như engine): cửa sổ cũ không nhận lại
+        from . import engine
+        from .graph import Ctx
+
+        ctx = Ctx(store=found[0], source_fp=found[1], work=Path(video_path).parent)
+        words, _ = engine.whisper_cached(ctx, w, wav, None, engine.file_fp(json3[0]) if json3 else "", "mix")
+        return words
+    try:
+        return transcribe_words(wav())
+    except Exception as e:  # noqa: BLE001
+        console.print(f"[yellow]Bỏ qua lời:[/] {e}")
+        return []
 
 
 def rerender(out_dir: Path, edits: dict) -> dict:
@@ -190,11 +230,13 @@ def rerender(out_dir: Path, edits: dict) -> dict:
 
 
 def _rerender(out_dir: Path, edits: dict) -> dict:
-    """Áp chỉnh sửa của người dùng lên plan.json rồi render lại (không phân tích lại nếu không đổi đoạn).
+    """Áp chỉnh sửa của người dùng lên plan.json rồi render lại LŨY TIẾN: chỉ encode các khối có nội dung đổi
+    (`render_chunks`); cắt cảnh/mặt/lời theo cửa sổ đi qua Store.
 
     edits: xem `editing.apply_edits` (đã qua `clean_edits`).
     An toàn: kiểm biên theo độ dài nguồn; video/plan chỉ được thay SAU khi render thành công.
     """
+    from . import aspects, render_chunks
     from .cachefs import atomic_replace
     from .media import video_info
 
@@ -203,37 +245,45 @@ def _rerender(out_dir: Path, edits: dict) -> dict:
     with tr.stage("1_ap_chinh_sua"):
         old = EditPlan.model_validate_json((out_dir / "plan.json").read_text(encoding="utf-8"))
         video_path = Path(old.source_path)
+        store, fp = render_chunks.store_for(old)
         info = video_info(video_path)
         src_w, src_h = info["width"], info["height"]
         json3 = sorted(video_path.parent.glob("subs*.json3"))
         applied = editing.apply_edits(
             old, edits, src_dur=info["duration"],
-            replan=lambda w, offset, prefix: plan_clips(video_path, w, old.content_box, offset=offset,
-                                                        prefix=prefix)[0],
+            replan=lambda w, offset, prefix: _replan_cached(store, fp, video_path, w, old.content_box, prefix),
             regen_words=lambda w: _regen_words(video_path, out_dir, json3, w))
         plan = applied.plan
         for msg in applied.warnings:
             console.print(f"[yellow]Cảnh báo:[/] {escape(msg)}")
 
     with tr.stage("2_do_hoa_sub"):
-        ass = write_ass(plan, out_dir / "subs.ass")
+        write_ass(plan, out_dir / "subs.ass")  # bản đầy đủ để tham khảo/xuất; khối dùng ASS cắt theo khối
         gdir = out_dir / "gfx"
         gdir.mkdir(exist_ok=True)
         card = plan.hook_card
-        card_png, card_h = hook_card(card, plan.brand, gdir / "hook_card.png") if card else (None, 0)
-        gfx = Graphics(frame_png=frame_overlay(plan.brand, gdir / "frame.png"), card_png=card_png, card_h=card_h,
-                       mask_png=stack_mask(gdir / "mask.png"))
-    with tr.stage("3_render"):
-        video = render(plan, src_w, src_h, ass, out_dir / "video.mp4", gfx)  # ghi nguyên tử
+        if card:
+            hook_card(card, plan.brand, gdir / "hook_card.png")
+        else:
+            (gdir / "hook_card.png").unlink(missing_ok=True)
+        frame_overlay(plan.brand, gdir / "frame.png")
+        stack_mask(gdir / "mask.png")
+
+    ratio = aspects.for_size(plan.width, plan.height).ratio
+    rep = render_chunks.render_incremental(plan, src_w, src_h, out_dir / "video.mp4", store=store, source_fp=fp,
+                                           gfx_dir=gdir, ratio=ratio, tracer=tr)  # ghi nguyên tử
+    video = out_dir / "video.mp4"
+    with tr.stage("6_qa"):
         # Chỉ khi render thành công mới cập nhật plan và xoá các bản xuất tỉ lệ khác (đã cũ).
         atomic_replace(out_dir / "plan.json", lambda tmp: tmp.write_text(plan.model_dump_json(indent=2), encoding="utf-8"))
         for stale in out_dir.glob("video_*.mp4"):
             stale.unlink(missing_ok=True)
         extract_cover(video, min(2.0, (card.end if card else 2.0) / 2), out_dir / "cover.jpg")
-    with tr.stage("4_qa"):
-        report = qa.check(video, plan.duration, plan.loudness_lufs)
+        report = qa.check(video, plan.duration, plan.loudness_lufs, size=(plan.width, plan.height))
         (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         (out_dir / "caption.txt").write_text(" ".join(filter(None, [plan.caption, " ".join(plan.hashtags)])) + "\n",
                                              encoding="utf-8")
     return {"out_dir": str(out_dir), "video": str(video), "qa": report, "replanned": bool(applied.changed),
-            "warnings": applied.warnings, "timings": dict(tr.timings)}
+            "warnings": applied.warnings, "timings": dict(tr.timings),
+            "chunks": {"total": len(rep.chunks), "encoded": sum(1 for c in rep.chunks if not c["cached"]),
+                       "audio_cached": rep.audio_cached}}

@@ -284,7 +284,12 @@ def stub_render(monkeypatch, tmp_path):
             crop=__import__("autoclip_vn.models", fromlist=["Crop"]).Crop(mode="center"))], []))
     calls = {"regen": []}
     monkeypatch.setattr(P, "_regen_words", lambda v, o, j, w: calls["regen"].append(w.start) or [])
-    monkeypatch.setattr(P, "render", lambda plan, sw, sh, ass, out, gfx=None: out.write_bytes(b"v") or out)
+    from autoclip_vn import render_chunks
+    from autoclip_vn.store import Store
+
+    monkeypatch.setattr(render_chunks, "store_for", lambda plan: (Store(tmp_path / ".store"), "fp_test"))
+    monkeypatch.setattr(render_chunks, "render_incremental", lambda plan, sw, sh, out, **k: (
+        out.write_bytes(b"v"), render_chunks.RenderReport(video=out))[1])
     monkeypatch.setattr(P, "extract_cover", lambda *a, **k: None)
     monkeypatch.setattr(P.qa, "check", lambda *a, **k: {"ok": True})
     monkeypatch.setattr(P, "hook_card", lambda c, b, p: (None, 0))
@@ -350,7 +355,9 @@ def test_rerender_failure_keeps_old_plan_and_video(tmp_path, stub_render, monkey
     def fail(*a, **k):
         raise RuntimeError("ffmpeg chết")
 
-    monkeypatch.setattr(P, "render", fail)
+    from autoclip_vn import render_chunks
+
+    monkeypatch.setattr(render_chunks, "render_incremental", fail)
     with pytest.raises(RuntimeError):
         P.rerender(tmp_path, {"hook": {"dark": "mới:"}})
     assert (tmp_path / "plan.json").read_text() == before and (tmp_path / "video.mp4").read_bytes() == b"old"
