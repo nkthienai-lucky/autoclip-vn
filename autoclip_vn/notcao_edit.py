@@ -469,6 +469,10 @@ def _build(d: NotcaoEdit, ratios: list[str], tmp: Path) -> dict:
             notcao.compose(notcao.Composition(video=src, src_w=d.source.width, src_h=d.source.height,
                                               content_box=box, clips=clips, panel=panel, overlay=ov, ass=ass,
                                               win_start=win.start, duration=win.duration, out=out), a)
+            if out.is_file() and out.stat().st_size > 100:
+                from . import audiomix
+
+                audiomix.finalize(out, out)
         with tr.stage("6_qa"):
             report = notcao.qa.check(out, win.duration, size=(a.w, a.h))
             if ratio == "9:16":

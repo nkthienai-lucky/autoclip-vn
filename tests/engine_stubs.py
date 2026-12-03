@@ -34,10 +34,14 @@ def count(cdir: Path, name: str) -> int:
 def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None = None, delay: float = 0.0,
             whisper_empty_on_cpu: bool = False) -> None:
     """mp: pytest.MonkeyPatch. cdir: thư mục đếm + nơi đặt file nguồn giả."""
-    from autoclip_vn import highnote, ingest as ingest_mod, pipeline
+    from autoclip_vn import audiomix, highnote, ingest as ingest_mod, pipeline
     from autoclip_vn.analysis import lyrics as lyrics_mod
     from autoclip_vn.concepts import chorus, compare, notcao, toppeaks
     from autoclip_vn import media
+
+    mp.setattr(audiomix, "finalize",
+               lambda video, out, **kw: (Path(out).write_bytes(b"video"),
+                                         audiomix.FinalReport(lufs=-14.0, true_peak=-1.5, passes=2))[1])
 
     cdir = Path(cdir)
     cdir.mkdir(parents=True, exist_ok=True)

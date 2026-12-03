@@ -414,6 +414,10 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
 
     def abuild(tmp: Path) -> None:
         media.run(build_audio_command(plan, tmp))
+        if tmp.is_file() and tmp.stat().st_size > 100:
+            from . import audiomix
+
+            audiomix.normalize_audio_file(tmp, tmp, target=plan.loudness_lufs)
 
     if audio_hit:
         tr.cached("4_am_thanh")

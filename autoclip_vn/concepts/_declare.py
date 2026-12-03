@@ -7,7 +7,7 @@ from .registry import Concept, OptionSpec as O, register
 
 _INGEST = ("1_nap_nguon", "2_phan_tich_nhac", "3_bo_vien_den", "4_lap_chi_muc_loi")
 _MAKE = (*_INGEST, "5_chon_doan", "6_cat_canh_tim_mat", "7_loi_bai_hat", "8_llm_viet_chu", "9_do_hoa_sub",
-         "10_render", "11_qa_bia")
+         "10_render", "audio_final", "11_qa_bia")
 
 _WHISPER = tuple(sorted(WHISPER))
 _DURATION = lambda d: O("duration", "Độ dài (giây)", "num", d, 10, 120)  # noqa: E731
@@ -40,7 +40,7 @@ register(Concept(
 register(Concept(
     "notcao", "Đo nốt cao",
     (*_INGEST, "5_tach_giong", "6_do_cao_do", "7_chon_doan", "7b_do_lai_chinh_xac", "8_cat_canh_tim_mat", "9_llm",
-     "10_ve_panel", "11_render", "12_qa_bia"),
+     "10_ve_panel", "11_render", "audio_final", "12_qa_bia"),
     (_DURATION(32), O("pre_roll", "Dẫn trước nốt cao (giây)", "num", 22, 5, 60), _BRAND),
     "autoclip_vn.concepts.notcao",
     description="Video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất."))
@@ -50,7 +50,7 @@ register(Concept(
 register(Concept(
     "compare", "So sánh hai giọng",
     (*_INGEST, "5_tach_giong", "6_do_cao_do", "7_can_hai_ban", "8_chon_doan", "9_ve_panel", "10_do_hoa_sub",
-     "11_render", "12_qa_bia"),
+     "11_render", "audio_final", "12_qa_bia"),
     (_DURATION(30), O("pre_roll", "Dẫn trước nốt cao (giây)", "num", 20, 5, 60),
      O("source_b", "Nguồn thứ hai (bản so sánh)", "str", None, hi=2000,
        help="Link, ytsearch1:… hoặc đường dẫn file; phải khác nguồn thứ nhất")),
@@ -59,7 +59,7 @@ register(Concept(
 register(Concept(
     "toppeaks", "Top cao trào",
     (*_INGEST, "5_tach_giong", "6_do_cao_do", "7_xep_hang_dinh", "8_cat_canh_tim_mat", "9_dung_doan",
-     "10_ghep_dem_nguoc", "11_qa_bia"),
+     "10_ghep_dem_nguoc", "audio_final", "11_qa_bia"),
     (O("count", "Số đỉnh", "int", 3, 3, 5),
      O("clip_seconds", "Độ dài mỗi đoạn (giây)", "num", 8, 4, 15),
      O("min_gap", "Khoảng cách tối thiểu giữa hai đỉnh (giây)", "num", 12, 4, 60,
@@ -68,7 +68,7 @@ register(Concept(
     description="Các nốt cao nhất của bài, ghép đếm ngược #3 → #1."))
 register(Concept(
     "lyricvideo", "Lyric video",
-    (*_INGEST, "5_chon_doan", "6_loi_bai_hat", "7_nen_dong", "8_do_hoa_sub", "9_render", "10_qa_bia"),
+    (*_INGEST, "5_chon_doan", "6_loi_bai_hat", "7_nen_dong", "8_do_hoa_sub", "9_render", "audio_final", "10_qa_bia"),
     (_DURATION(45),
      O("start", "Điểm bắt đầu (giây)", "num", None, 0, 86400, help="Để trống = tự chọn điệp khúc"),
      O("palette", "Bảng màu nền", "enum", "auto", choices=("auto", "tim", "xanh", "cam", "luc"),

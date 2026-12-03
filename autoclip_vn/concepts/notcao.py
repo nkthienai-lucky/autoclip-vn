@@ -10,14 +10,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 from rich.console import Console
 from rich.markup import escape
 
-from .. import aspects, editing, engine, notcao_edit, qa, settings, trace
+from .. import aspects, audiomix, editing, engine, notcao_edit, qa, settings, trace
 from ..analysis.lyrics import words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, hz_to_midi, median_smooth, note_name, sustained_notes, voice_stats
 from ..analysis.vocals import _pitch_cache_name, compute_pitch, mix_wav, separate_vocals
@@ -507,12 +507,19 @@ def _write_edit_artifact(ctx: Ctx, out_dir: Path) -> None:
         console.print(f"[yellow]Không lưu được dữ liệu chỉnh tay:[/] {escape(str(e))}")
 
 
+def audio_final_stage(ctx: Ctx) -> dict:
+    video = ctx.results["render"]["video"]
+    with trace.current().stage("audio_final"):
+        rep = audiomix.finalize(video, video)
+    return {"video": video, "report": asdict(rep)}
+
+
 def qa_stage(ctx: Ctx) -> dict:
     pw = ctx.results["pick_window"]
     win, pk = pw["win"], pw["pk"]
     pk_out = _window_data(ctx)["pk_out"]
     out_dir = ctx.results["subtitles_gfx"]["out_dir"]
-    out, D = ctx.results["render"]["video"], win.duration
+    out, D = ctx.results["audio_final"]["video"], win.duration
     copy, facts = ctx.results["copy_llm"]["copy"], ctx.results["copy_llm"]["facts"]
     tr = trace.current()
     with tr.stage("12_qa_bia"):
@@ -546,12 +553,13 @@ def build_graph(opts: HNOptions) -> Graph:
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("copy_llm",)),
         Stage("render", render_stage, deps=("subtitles_gfx", "shots_faces", "panel"),
               res=engine.render_res()),
-        Stage("qa", qa_stage, deps=("render",)),
+        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
-    return {"video": str(ctx.results["render"]["video"]), "qa": ctx.results["qa"]["report"],
+    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
             "timings": dict(tracer.timings), "peak": ctx.results["pick_window"]["pk"].name,
             "hook": ctx.results["copy_llm"]["copy"]["hook"]}
 

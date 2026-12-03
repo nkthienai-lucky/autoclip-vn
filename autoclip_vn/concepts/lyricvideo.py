@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pysubs2
 from rich.console import Console
 
-from .. import beatbg, engine, qa, trace
+from .. import audiomix, beatbg, engine, qa, trace
 from ..analysis.lyrics import words_from_json3
 from ..config import FONTS_DIR
 from ..graph import Ctx, Graph, Stage
@@ -226,9 +226,16 @@ def render_stage(ctx: Ctx) -> dict:
     return {"video": out}
 
 
+def audio_final_stage(ctx: Ctx) -> dict:
+    video = ctx.results["render"]["video"]
+    with trace.current().stage("audio_final"):
+        rep = audiomix.finalize(video, video)
+    return {"video": video, "report": asdict(rep)}
+
+
 def qa_stage(ctx: Ctx) -> dict:
     win = ctx.results["pick_window"]
-    out = ctx.results["render"]["video"]
+    out = ctx.results["audio_final"]["video"]
     out_dir = ctx.results["subtitles"]["out_dir"]
     tr = trace.current()
     with tr.stage("10_qa_bia"):
@@ -259,13 +266,14 @@ def build_graph(opts: Opts) -> Graph:
         Stage("background", background_stage, deps=("pick_window",), res=engine.cpu(2)),
         Stage("subtitles", subtitles_stage, deps=("pick_window", "lyrics")),
         Stage("render", render_stage, deps=("subtitles", "background"), res=engine.render_res()),
-        Stage("qa", qa_stage, deps=("render",)),
+        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
     win = ctx.results["pick_window"]
-    return {"out_dir": str(ctx.results["subtitles"]["out_dir"]), "video": str(ctx.results["render"]["video"]),
+    return {"out_dir": str(ctx.results["subtitles"]["out_dir"]), "video": str(ctx.results["audio_final"]["video"]),
             "qa": ctx.results["qa"]["report"], "timings": dict(tracer.timings),
             "segments": [win.model_dump()], "lyrics_source": ctx.results["lyrics"]["source"],
             "palette": list(beatbg.pick_palette(ctx.opts.palette, ctx.results["audio_analysis"].source.title)),

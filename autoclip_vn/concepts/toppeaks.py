@@ -9,12 +9,12 @@ và ghi cảnh báo trong result["warnings"]; không có nốt nào thì báo l�
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rich.console import Console
 
-from .. import countdown, engine, qa, trace
+from .. import audiomix, countdown, engine, qa, trace
 from ..analysis.notes import NoteEvent, sustained_notes
 from ..graph import Ctx, Graph, Stage
 from ..models import Window
@@ -245,9 +245,16 @@ def concat_stage(ctx: Ctx) -> dict:
     return {"video": out, "duration": total}
 
 
+def audio_final_stage(ctx: Ctx) -> dict:
+    video = ctx.results["concat"]["video"]
+    with trace.current().stage("audio_final"):
+        rep = audiomix.finalize(video, video)
+    return {"video": video, "report": asdict(rep)}
+
+
 def qa_stage(ctx: Ctx) -> dict:
     cc, rk = ctx.results["concat"], ctx.results["rank_peaks"]
-    out, out_dir = cc["video"], _out_dir(ctx)
+    out, out_dir = ctx.results["audio_final"]["video"], _out_dir(ctx)
     tr = trace.current()
     with tr.stage("11_qa_bia"):
         last = sum(ctx.results[f"seg_{i}"]["duration"] for i in range(len(rk["peaks"]), 1, -1))
@@ -277,13 +284,14 @@ def build_graph(opts: Opts) -> Graph:
         stages += [Stage(f"clip_{i}", _clip_stage(i), deps=("rank_peaks",), res=c4),
                    Stage(f"seg_{i}", _seg_stage(i), deps=(f"clip_{i}",), res=engine.render_res(parallel=min(n, 3)))]
     stages += [Stage("concat", concat_stage, deps=tuple(f"seg_{i}" for i in range(1, n + 1)), res=c4),
-               Stage("qa", qa_stage, deps=("concat",))]
+               Stage("audio_final", audio_final_stage, deps=("concat",), res=engine.cpu(2)),
+               Stage("qa", qa_stage, deps=("audio_final",))]
     return Graph(stages)
 
 
 def result(ctx: Ctx, tracer) -> dict:
     rk = ctx.results["rank_peaks"]
-    return {"video": str(ctx.results["concat"]["video"]), "qa": ctx.results["qa"]["report"],
+    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
             "timings": dict(tracer.timings),
             "peaks": [{"rank": i + 1, "note": p.name, "start": round(p.start, 2)} for i, p in enumerate(rk["peaks"])],
             "warnings": list(rk["warnings"])}

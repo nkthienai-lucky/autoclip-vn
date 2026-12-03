@@ -9,6 +9,10 @@ from pathlib import Path
 from .media import video_info
 
 
+LUFS_TOL = 1.0
+TRUE_PEAK_MAX = -1.0
+
+
 def parse_qa_log(log: str) -> dict:
     black = [(float(a), float(b)) for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", log)]
     silences = re.findall(r"silence_start: ([\d.]+)", log)
@@ -23,7 +27,7 @@ def parse_qa_log(log: str) -> dict:
 
 
 def check(video: Path, expected_duration: float, target_lufs: float = -14.0,
-          size: tuple[int, int] = (1080, 1920)) -> dict:
+          lufs_tol: float = LUFS_TOL, size: tuple[int, int] = (1080, 1920)) -> dict:
     info = video_info(video)
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(video),
@@ -45,9 +49,9 @@ def check(video: Path, expected_duration: float, target_lufs: float = -14.0,
         issues.append(f"Có {len(res['black_segments'])} đoạn đen")
     if res["silence_starts"]:
         issues.append(f"Có {len(res['silence_starts'])} đoạn im lặng > 1.5s")
-    if res["integrated_lufs"] is not None and abs(res["integrated_lufs"] - target_lufs) > 2.0:
+    if res["integrated_lufs"] is not None and abs(res["integrated_lufs"] - target_lufs) > lufs_tol:
         issues.append(f"Độ to {res['integrated_lufs']} LUFS lệch mục tiêu {target_lufs}")
-    if res["true_peak_dbfs"] is not None and res["true_peak_dbfs"] > -0.5:
+    if res["true_peak_dbfs"] is not None and res["true_peak_dbfs"] > TRUE_PEAK_MAX:
         issues.append(f"Đỉnh {res['true_peak_dbfs']} dBFS có nguy cơ vỡ tiếng")
     res["issues"] = issues
     res["ok"] = not issues

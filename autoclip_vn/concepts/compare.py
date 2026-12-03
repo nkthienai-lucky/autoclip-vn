@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 import pysubs2
 from rich.console import Console
 
-from .. import engine, qa, trace
+from .. import audiomix, engine, qa, trace
 from ..analysis.lyrics import nfc, words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, sustained_notes, voice_stats
 from ..compare_panel import render_compare
@@ -299,9 +299,16 @@ def _fonts_dir():
     return FONTS_DIR
 
 
+def audio_final_stage(ctx: Ctx) -> dict:
+    video = ctx.results["render"]["video"]
+    with trace.current().stage("audio_final"):
+        rep = audiomix.finalize(video, video)
+    return {"video": video, "report": asdict(rep)}
+
+
 def qa_stage(ctx: Ctx) -> dict:
     pw, g = ctx.results["pick_window"], ctx.results["subtitles_gfx"]
-    out, D, out_dir = ctx.results["render"]["video"], pw["D"], g["out_dir"]
+    out, D, out_dir = ctx.results["audio_final"]["video"], pw["D"], g["out_dir"]
     tr = trace.current()
     with tr.stage("12_qa_bia"):
         pk = pw["a"].peak
@@ -340,13 +347,14 @@ def build_graph(opts: Opts) -> Graph:
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("pick_window",)),
         Stage("render", render_stage, deps=("subtitles_gfx", "panel_compare"),
               res=engine.render_res()),
-        Stage("qa", qa_stage, deps=("render",)),
+        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
     pw, g = ctx.results["pick_window"], ctx.results["subtitles_gfx"]
-    return {"video": str(ctx.results["render"]["video"]), "qa": ctx.results["qa"]["report"],
+    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
             "timings": dict(tracer.timings), "highest": pw["highest"], "window": [pw["t0"], pw["t1"]],
             "b_start": pw["tb0"], "offset": ctx.results["align"]["offset"], "corr": ctx.results["align"]["corr"],
             "warnings": g["warnings"]}

@@ -92,3 +92,10 @@ def has_encoder(name: str) -> bool:
         capture_output=True, text=True,
     )
     return test.returncode == 0
+
+
+@functools.cache
+def has_filter(name: str) -> bool:
+    """Kiểm tra ffmpeg có filter `name` không (cache cả phiên chạy)."""
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    return any(len(parts := line.split()) >= 2 and parts[1] == name for line in out.splitlines())

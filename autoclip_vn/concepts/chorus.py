@@ -6,12 +6,13 @@ Tên giai đoạn của Tracer giữ nguyên như trước (5_chon_doan, 6_cat_c
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 
 from rich.console import Console
 
-from .. import engine, qa, trace
+from .. import audiomix, engine, qa, trace
 from ..analysis.lyrics import words_from_json3
 from ..config import llm_config
 from ..graph import Ctx, Graph, Stage
@@ -214,13 +215,21 @@ def render_stage(ctx: Ctx) -> dict:
     return {"video": video}
 
 
+def audio_final_stage(ctx: Ctx) -> dict:
+    g = ctx.results["subtitles_gfx"]
+    video = ctx.results["render"]["video"]
+    with trace.current().stage("audio_final"):
+        rep = audiomix.finalize(video, video, target=g["plan"].loudness_lufs)
+    return {"video": video, "report": asdict(rep)}
+
+
 def qa_stage(ctx: Ctx) -> dict:
     g = ctx.results["subtitles_gfx"]
     plan, out_dir = g["plan"], g["out_dir"]
     copy: VideoCopy = ctx.results["copy_llm"]["copy"]
     tr = trace.current()
     with tr.stage("11_qa_bia"):
-        report = qa.check(ctx.results["render"]["video"], plan.duration, plan.loudness_lufs)
+        report = qa.check(ctx.results["audio_final"]["video"], plan.duration, plan.loudness_lufs)
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     post = " ".join(filter(None, [copy.caption, " ".join(copy.hashtags)]))
     (out_dir / "caption.txt").write_text(post + "\n", encoding="utf-8")
@@ -242,13 +251,14 @@ def build_graph(opts: Options) -> Graph:
         Stage("copy_llm", copy_stage, deps=("lyrics",), res=Res(net=1)),
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("shots_faces", "lyrics", "copy_llm")),
         Stage("render", render_stage, deps=("subtitles_gfx",), res=engine.render_res()),
-        Stage("qa", qa_stage, deps=("render",)),
+        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
     g = ctx.results["subtitles_gfx"]
-    return {"out_dir": str(g["out_dir"]), "video": str(ctx.results["render"]["video"]),
+    return {"out_dir": str(g["out_dir"]), "video": str(ctx.results["audio_final"]["video"]),
             "qa": ctx.results["qa"]["report"], "layout": ctx.results["shots_faces"]["layout"],
             "timings": dict(tracer.timings),
             "segments": [w.model_dump() for w in ctx.results["pick_window"]],
