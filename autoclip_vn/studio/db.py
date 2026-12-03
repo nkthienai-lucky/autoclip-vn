@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import settings
+from ..discover.store import ensure_schema as _ensure_discover_schema
 from ..sched import ensure_schema as _ensure_sched_schema
 
 _lock = threading.RLock()
@@ -53,6 +54,7 @@ def conn() -> sqlite3.Connection:
             _conn.execute("PRAGMA busy_timeout=30000")
             _conn.executescript(SCHEMA)
             _ensure_sched_schema(_conn)
+            _ensure_discover_schema(_conn)
             cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
             for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
                              ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
