@@ -127,7 +127,7 @@ details.opt-group .opt-body{padding-bottom:14px}
 .btn.danger{background:var(--err-soft);color:#fca5a5;border-color:rgba(248,113,113,.32)}
 .btn.danger:hover:not(:disabled){background:#dc2626;color:#fff;border-color:#dc2626}
 .btn.sm{height:var(--h-sm);padding:0 10px;font-size:12.5px}
-.btn.ico-only{padding:0 8px}
+.btn.ico-only{width:var(--h-sm);padding:0}
 .btn.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .btn:disabled{opacity:.48;cursor:not-allowed;transform:none}
 
@@ -173,7 +173,7 @@ tbody tr:hover{background:rgba(255,255,255,.025)}
 .thumb-qa{position:absolute;top:8px;right:8px;z-index:1}
 .lib .meta{display:flex;flex-direction:column;gap:6px;flex:1}
 .lib .t{font-weight:600;font-size:14px;line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.lib-actions{display:flex;gap:6px;margin-top:auto;padding-top:4px;flex-wrap:wrap}
+.lib-actions{display:flex;gap:5px;margin-top:auto;padding-top:4px;flex-wrap:wrap;align-items:center}
 
 /* Telemetry, KPI & Hardware */
 .res{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:13px}
@@ -1220,7 +1220,7 @@ function renderLib(){
     return `<div class="card lib-card"><div class="thumb" data-open="${p.id}" style="background-image:url('/files/${p.id}/cover.jpg?v=${p.version}')">${qaPill}<span class="thumb-play">${ico('play')}</span></div>
      <div class="meta"><div class="t" title="${esc(p.title)}">${esc(p.title)}</div><div class="hint" style="margin:0">${esc(KIND[p.kind]||p.kind)}${badges.length?' · '+badges.join(' · '):''}</div>
      ${srts?`<div class="row-inline">${srts}</div>`:''}
-     <div class="lib-actions"><button class="btn sm" data-open="${p.id}">${ico('edit')}Mở sửa</button><button class="btn sec sm" data-pub="${p.id}">${ico('calendar')}Đăng</button><button class="btn sec sm ico-only" data-cp="${p.id}" title="Sao chép caption">${ico('copy')}</button><a class="btn sec sm ico-only" href="/files/${p.id}/video.mp4" download title="Tải video MP4">${ico('download')}</a><button class="btn danger sm ico-only" data-del="${p.id}" title="Xoá vĩnh viễn">${ico('trash')}</button></div></div></div>`;
+     <div class="lib-actions"><button class="btn sm" data-open="${p.id}" title="Mở trình chỉnh sửa">${ico('edit')}Sửa</button><button class="btn sec sm" data-pub="${p.id}">${ico('calendar')}Đăng</button><button class="btn sec sm ico-only" data-cp="${p.id}" title="Sao chép caption">${ico('copy')}</button><a class="btn sec sm ico-only" href="/files/${p.id}/video.mp4" download title="Tải video MP4">${ico('download')}</a><button class="btn danger sm ico-only" data-del="${p.id}" title="Xoá vĩnh viễn">${ico('trash')}</button></div></div></div>`;
   }).join('');
 }
 async function loadLib(){
