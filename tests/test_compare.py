@@ -114,6 +114,21 @@ def test_render_compare_makes_1080_wide_video_of_duration(tmp_path):
     assert float(pr[1]) == pytest.approx(2.0, abs=0.15)
 
 
+def test_compare_battle_bar_renders_four_distinct_acts():
+    import numpy as np
+    from autoclip_vn.compare_panel import CompareBattleBar
+
+    bar = CompareBattleBar(
+        _pd(3.0, 0.0), _pd(3.0, 2.0), ("Ca sĩ A", "Ca sĩ B"),
+        round_d=3.0, trans_s=0.6, verdict_s=2.0, same_song=False, total_d=8.6,
+    )
+    acts = [np.asarray(bar.frame(t)) for t in (1.5, 3.3, 5.1, 7.6)]
+    assert all(img.shape == (440, 1080, 3) for img in acts)
+    # Mỗi hồi (Lượt A, VS, Lượt B, Bảng điểm) cho hình ảnh khác hẳn nhau.
+    for idx in range(len(acts) - 1):
+        assert np.mean(np.abs(acts[idx].astype(np.int16) - acts[idx + 1].astype(np.int16))) > 3.0
+
+
 # ---------- đồ thị với stub ----------
 def test_compare_runs_with_stubs_and_result_shape(env):
     res = env.run(source_b="b.mp4", duration=30)

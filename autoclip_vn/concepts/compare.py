@@ -1,9 +1,8 @@
-"""Concept SO SÁNH HAI GIỌNG: cùng một bài do hai người hát, hai đường cao độ chồng trên một trục nốt.
+"""Concept SO SÁNH HAI GIỌNG (4 hồi đối đầu): Lượt A trọn vẹn -> chuyển lượt VS -> Lượt B (so mốc A) -> Bảng điểm.
 
 DAG: ingest(A) ∥ ingest(B) -> audio_analysis ×2 -> vocals ×2 -> pitch ×2 -> align -> pick_window -> panel_compare
      -> subtitles_gfx -> render -> qa. Hai nhánh A/B chạy song song nhờ Graph; mỗi nhánh dùng một Ctx con
 (nguồn/work/vân tay riêng) nên khoá Store là theo từng nguồn và dùng chung cache với concept khác.
-Âm thanh: A và B luân phiên mỗi 6 giây (đã căn theo độ lệch đo được) để nghe rõ từng giọng.
 """
 
 from __future__ import annotations
@@ -175,24 +174,36 @@ def pick_window_stage(ctx: Ctx) -> dict:
         evs_a, evs_b = sustained_notes(ta, ma), sustained_notes(tb, mb)
         if voice_stats(evs_a).peak is None:
             raise RuntimeError("Không tìm thấy nốt được giữ nào ở bản A — nguồn có giọng hát không?")
+        D = round(min(opts.duration, sa.duration) if sa.duration >= 6.0 else sa.duration, 3)
+        trans_s = 0.6 if D >= 8.0 else 0.4
+        verdict_s = round(min(3.6, max(1.8, D * 0.13)), 3)
+        round_d = round(max(2.0, (D - trans_s - verdict_s) / 2.0), 3)
+        verdict_s = round(max(1.0, D - trans_s - 2.0 * round_d), 3)
+        D = round(2.0 * round_d + trans_s + verdict_s, 3)
+
         lead = max(15.0, opts.pre_roll * 0.75)
+        pre_a = min(opts.pre_roll, round_d * 0.62)
         pk = voice_stats([e for e in evs_a if e.start >= lead]).peak or voice_stats(evs_a).peak
         groups = sentence_groups(words_from_json3(Path(sa.subtitle_path), 0, sa.duration)) if sa.subtitle_path else []
-        w = pick_window(pk, sa.duration, opts.duration, opts.pre_roll, [g[0].start for g in groups])
-        t0, t1 = fit_window(w, pk, sa.duration, opts.duration)
-        D = round(t1 - t0, 3)
-        tb0 = round(t0 + al["offset"], 3)
-        if al["corr"] < CORR_MIN:
+        wa = pick_window(pk, sa.duration, round_d, pre_a, [g[0].start for g in groups])
+        ta0, _ = fit_window(wa, pk, sa.duration, round_d)
+        ta0 = round(ta0, 3)
+        t0, t1 = ta0, round(ta0 + D, 3)
+
+        same_song = al["corr"] >= CORR_MIN
+        tb0 = round(ta0 + al["offset"], 3)
+        if not same_song:
             pk_b = voice_stats([e for e in evs_b if e.start >= lead]).peak or voice_stats(evs_b).peak
             if pk_b is not None:
                 gb = sentence_groups(words_from_json3(Path(sb.subtitle_path), 0, sb.duration)) if sb.subtitle_path else []
-                wb = pick_window(pk_b, sb.duration, opts.duration, opts.pre_roll, [g[0].start for g in gb])
-                tb0 = fit_window(wb, pk_b, sb.duration, D)[0]
+                wb = pick_window(pk_b, sb.duration, round_d, pre_a, [g[0].start for g in gb])
+                tb0 = round(fit_window(wb, pk_b, sb.duration, round_d)[0], 3)
         if abs(sa.duration - sb.duration) > LEN_DIFF_RATIO * D:
             warnings.append("độ dài hai nguồn chênh lệch lớn so với đoạn chọn")
-        if tb0 + D > sb.duration or tb0 + D <= 0:
+        if tb0 + round_d > sb.duration or tb0 + round_d <= 0:
             warnings.append("bản B ngắn hơn đoạn tương ứng (thiếu hình/giọng ở cuối hoặc đầu)")
-        pa, pb = _slice(ta, ma, evs_a, t0, D), _slice(tb, mb, evs_b, tb0, D)
+        pa = _slice(ta, ma, evs_a, ta0, round_d)
+        pb = _slice(tb, mb, evs_b, tb0, round_d)
         sts = [voice_stats(p[2]) for p in (pa, pb)]
         if sts[1].peak is None:
             warnings.append("không đo được nốt giữ nào ở bản B trong đoạn này")
@@ -201,9 +212,11 @@ def pick_window_stage(ctx: Ctx) -> dict:
         y_lo, y_hi = grid_range(min(lows), max(highs), pad=2.5)
         song, _ = parse_title(sa.title, sa.uploader)
         data = [PanelData(times=p[0], midi=p[1], events=p[2], peak=s.peak, y_lo=y_lo, y_hi=y_hi, song=song, artist="",
-                          duration=D) for p, s in zip((pa, pb), sts)]
-        console.print(f"[green]Đoạn so sánh:[/] A {t0:.1f}s→{t1:.1f}s, B bắt đầu {tb0:.1f}s")
-    return {"t0": t0, "t1": t1, "D": D, "tb0": tb0, "a": data[0], "b": data[1], "warnings": warnings,
+                          duration=round_d) for p, s in zip((pa, pb), sts)]
+        console.print(f"[green]Đoạn đối đầu ({round_d:.1f}s/lượt):[/] A {ta0:.1f}s→{ta0 + round_d:.1f}s | B {tb0:.1f}s→{tb0 + round_d:.1f}s")
+    return {"t0": t0, "t1": t1, "ta0": ta0, "D": D, "round_d": round_d, "trans_s": trans_s,
+            "verdict_s": verdict_s, "same_song": same_song, "tb0": tb0, "a": data[0], "b": data[1],
+            "warnings": warnings,
             "highest": {"a": sts[0].peak.name if sts[0].peak else "–", "b": sts[1].peak.name if sts[1].peak else "–"}}
 
 
@@ -232,7 +245,11 @@ def panel_stage(ctx: Ctx) -> dict:
     split = _split_ready(sa, sb, pw["tb0"])
     with trace.current().stage("9_ve_panel"):
         if split:
-            path = render_battle_bar(pw["a"], pw["b"], _out_dir(ctx) / "panel.mp4", labels, turn_s=TURN_S)
+            path = render_battle_bar(
+                pw["a"], pw["b"], _out_dir(ctx) / "panel.mp4", labels,
+                round_d=pw["round_d"], trans_s=pw["trans_s"], verdict_s=pw["verdict_s"],
+                same_song=pw["same_song"], total_d=pw["D"],
+            )
         else:
             path = render_compare(pw["a"], pw["b"], _out_dir(ctx) / "panel.mp4", labels)
     return {"path": path, "labels": labels, "split": split}
@@ -243,42 +260,55 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
     sa, sb = ctx.results["audio_a"].source, ctx.results["audio_b"].source
     split = _split_ready(sa, sb, pw["tb0"])
     warnings = list(pw["warnings"])
+    ta0, tb0 = pw["ta0"], pw["tb0"]
+    round_d, trans_s = pw["round_d"], pw["trans_s"]
+    t_b_start = round_d + trans_s
+    t_verdict = t_b_start + round_d
+
     with trace.current().stage("10_do_hoa_sub"):
-        words = words_from_json3(Path(sa.subtitle_path), pw["t0"], pw["t1"]) if sa.subtitle_path else []
-        if not words and sb.subtitle_path and pw["tb0"] >= 0:
-            words = words_from_json3(Path(sb.subtitle_path), pw["tb0"], pw["tb0"] + pw["D"])
-        lines = words_to_lines(words)
-        if not lines:
+        words_a = words_from_json3(Path(sa.subtitle_path), ta0, ta0 + round_d) if sa.subtitle_path else []
+        lines_a = words_to_lines(words_a)
+        lines_b = []
+        if sb.subtitle_path and tb0 + round_d > 0:
+            b_lo = max(0.0, tb0)
+            b_hi = min(sb.duration, tb0 + round_d)
+            if b_hi > b_lo:
+                words_b = words_from_json3(Path(sb.subtitle_path), b_lo, b_hi)
+                lines_b = words_to_lines(words_b)
+        if not lines_a and not lines_b:
             warnings.append("không có lời (nguồn không có phụ đề)")
         out_dir = _out_dir(ctx)
         ass = out_dir / "subs.ass"
         subs = pysubs2.SSAFile()
         subs.info.update({"PlayResX": "1080", "PlayResY": "1920", "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
-        dark = pysubs2.Color(11, 11, 22, 70)
+        dark = pysubs2.Color(11, 11, 22, 110)
+        subs.styles["Hook"] = pysubs2.SSAStyle(
+            fontname="Be Vietnam Pro ExtraBold", bold=True, fontsize=36,
+            primarycolor=pysubs2.Color(255, 224, 92), outlinecolor=dark, backcolor=dark,
+            outline=3, shadow=0, alignment=pysubs2.Alignment.TOP_CENTER, marginl=60, marginr=60, marginv=48)
         subs.styles["Lyric"] = pysubs2.SSAStyle(
-            fontname="Be Vietnam Pro", bold=True, fontsize=44, primarycolor=pysubs2.Color(255, 255, 255),
+            fontname="Be Vietnam Pro", bold=True, fontsize=42, primarycolor=pysubs2.Color(255, 255, 255),
             outlinecolor=dark, backcolor=dark, outline=3, shadow=0, alignment=pysubs2.Alignment.BOTTOM_CENTER,
             marginl=80, marginr=80, marginv=48)
-        subs.styles["CTA"] = pysubs2.SSAStyle(
-            fontname="Be Vietnam Pro ExtraBold", fontsize=40, primarycolor=pysubs2.Color(76, 194, 242),
-            outlinecolor=dark, backcolor=dark, outline=4, shadow=0, alignment=pysubs2.Alignment.BOTTOM_CENTER,
-            marginl=60, marginr=60, marginv=125)
-        for ln in lines:
-            if ln.end - ln.start >= 0.5:
-                subs.append(pysubs2.SSAEvent(start=int(ln.start * 1000), end=int(ln.end * 1000), style="Lyric",
-                                             text=r"{\fad(100,100)}" + _esc(nfc(ln.text))))
+
         if split and pw["D"] >= 6.0:
-            s_cta = int((pw["D"] - 3.6) * 1000)
-            e_cta = int(pw["D"] * 1000)
-            subs.append(pysubs2.SSAEvent(start=s_cta, end=e_cta, style="CTA",
-                                         text=r"{\fad(200,200)}TEAM A HAY TEAM B? BÌNH LUẬN NGAY!"))
+            hook_txt = "CÙNG 1 BÀI · AI HÁT ĐỈNH HƠN?" if pw["same_song"] else "ĐẤU NỐT CAO · AI HÁT ĐỈNH HƠN?"
+            subs.append(pysubs2.SSAEvent(start=0, end=int(min(3.5, round_d) * 1000), style="Hook",
+                                         text=r"{\fad(150,250)}" + hook_txt))
+
+        for ln in lines_a:
+            s, e = max(0.0, ln.start), min(round_d - 0.05, ln.end)
+            if e - s >= 0.4:
+                subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(e * 1000), style="Lyric",
+                                             text=r"{\fad(100,100)}" + _esc(nfc(ln.text))))
+        b_shift = t_b_start + max(0.0, -tb0)
+        for ln in lines_b:
+            s, e = b_shift + ln.start, min(t_verdict - 0.05, b_shift + ln.end)
+            if e - s >= 0.4:
+                subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(e * 1000), style="Lyric",
+                                             text=r"{\fad(100,100)}" + _esc(nfc(ln.text))))
         subs.save(str(ass), encoding="utf-8")
-    return {"ass": ass, "out_dir": out_dir, "warnings": warnings, "lines": len(lines)}
-
-
-def _gate(phase: float) -> str:
-    m = f"mod(t+{phase:g},{2 * TURN_S:g})"
-    return f"clip({m}/0.2,0,1)*clip(({TURN_S:g}-{m})/0.2,0,1)"
+    return {"ass": ass, "out_dir": out_dir, "warnings": warnings, "lines": len(lines_a) + len(lines_b)}
 
 
 def render_stage(ctx: Ctx) -> dict:
@@ -286,18 +316,28 @@ def render_stage(ctx: Ctx) -> dict:
 
     pw, pn, g = ctx.results["pick_window"], ctx.results["panel_compare"], ctx.results["subtitles_gfx"]
     sa, sb = ctx.results["audio_a"].source, ctx.results["audio_b"].source
-    D, t0, tb0 = pw["D"], pw["t0"], pw["tb0"]
-    cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(), "-i", str(pn["path"]),
-           "-ss", f"{t0:.3f}", "-t", f"{D + 0.2:.3f}", "-i", sa.video_path]
+    D, ta0, tb0 = pw["D"], pw["ta0"], pw["tb0"]
+    round_d, trans_s, verdict_s = pw["round_d"], pw["trans_s"], pw["verdict_s"]
+    t_b_start = round_d + trans_s
+    t_verdict = t_b_start + round_d
+
+    cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args(),
+           "-i", str(pn["path"]),
+           "-ss", f"{ta0:.3f}", "-t", f"{round_d + 0.3:.3f}", "-i", sa.video_path]
     delay = 0
     if tb0 >= sb.duration:  # B không có đoạn tương ứng: im lặng thay vì lỗi
-        cmd += ["-f", "lavfi", "-t", f"{D:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+        cmd += ["-f", "lavfi", "-t", f"{round_d + verdict_s + 0.5:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
     else:
         if tb0 >= 0:
             cmd += ["-ss", f"{tb0:.3f}"]
         else:
             delay = int(round(-tb0 * 1000))
-        cmd += ["-t", f"{D + 0.2:.3f}", "-i", sb.video_path]
+        cmd += ["-t", f"{round_d + verdict_s + 0.5:.3f}", "-i", sb.video_path]
+
+    # SFX chuyển lượt VS (sub-bass thump + shimmer swoosh).
+    vs_expr = "0.28*sin(2*PI*(115*exp(-4.5*t)+44)*t)*exp(-2.8*t)+0.14*sin(2*PI*(360+480*t)*t)*(1-exp(-12*t))*exp(-1.8*t)"
+    cmd += ["-f", "lavfi", "-t", f"{trans_s:.3f}", "-i", f"aevalsrc={vs_expr}:c=stereo:s=48000"]
+
     fmt = "aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS"
     dl = f",adelay={delay}|{delay}" if delay else ""
     parts: list[str] = []
@@ -308,27 +348,38 @@ def render_stage(ctx: Ctx) -> dict:
         pre_b = f"crop={bwb}:{bhb}:{bxb}:{byb}," if (bwb, bhb) != (sb.width, sb.height) else ""
         cwa, cha, xa, ya = crop_box(bwa, bha, 0.5, 1080, 740)
         cwb, chb, xb, yb = crop_box(bwb, bhb, 0.5, 1080, 740)
-        cyc = 2 * TURN_S
+        stop_pad_a = round(max(0.5, D - round_d + 1.0), 3)
+        stop_pad_b = round(max(0.5, verdict_s + 1.5), 3)
         parts += [
             "[0:v]setpts=PTS-STARTPTS[bar]",
-            f"[1:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=2,trim=duration={D:.3f},setpts=PTS-STARTPTS,"
+            f"[1:v]setpts=PTS-STARTPTS,fps=30,trim=duration={round_d:.3f},setpts=PTS-STARTPTS,"
+            f"tpad=stop_mode=clone:stop_duration={stop_pad_a:.3f},trim=duration={D:.3f},setpts=PTS-STARTPTS,"
             f"{pre_a}crop={cwa}:{cha}:{xa}:{ya},scale=1080:740:flags=lanczos,setsar=1,"
-            f"eq=brightness='if(lt(mod(t,{cyc:g}),{TURN_S:g}),0.02,-0.22)':"
-            f"saturation='if(lt(mod(t,{cyc:g}),{TURN_S:g}),1.12,0.72)':eval=frame,format=yuv420p[va]",
-            f"[2:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=2,trim=duration={D:.3f},setpts=PTS-STARTPTS,"
+            f"eq=brightness='if(lt(t,{round_d:.3f})+gte(t,{t_verdict:.3f}),0.02,-0.24)':"
+            f"saturation='if(lt(t,{round_d:.3f})+gte(t,{t_verdict:.3f}),1.12,0.70)':eval=frame,format=yuv420p[va]",
+            f"[2:v]setpts=PTS-STARTPTS,fps=30,"
+            f"tpad=start_mode=clone:start_duration={t_b_start:.3f}:stop_mode=clone:stop_duration={stop_pad_b:.3f},"
+            f"trim=duration={D:.3f},setpts=PTS-STARTPTS,"
             f"{pre_b}crop={cwb}:{chb}:{xb}:{yb},scale=1080:740:flags=lanczos,setsar=1,"
-            f"eq=brightness='if(lt(mod(t,{cyc:g}),{TURN_S:g}),-0.22,0.02)':"
-            f"saturation='if(lt(mod(t,{cyc:g}),{TURN_S:g}),0.72,1.12)':eval=frame,format=yuv420p[vb]",
+            f"eq=brightness='if(gte(t,{t_b_start:.3f}),0.02,-0.24)':"
+            f"saturation='if(gte(t,{t_b_start:.3f}),1.12,0.70)':eval=frame,format=yuv420p[vb]",
             "[va][bar][vb]vstack=inputs=3:shortest=1[st]",
             f"[st]ass={_q(g['ass'])}:fontsdir={_q(_fonts_dir())}[vout]",
         ]
     else:
         parts.append(f"[0:v]setpts=PTS-STARTPTS,ass={_q(g['ass'])}:fontsdir={_q(_fonts_dir())}[vout]")
+
+    a1_out = max(0.05, round_d - 0.30)
+    avs_out = max(0.05, trans_s - 0.12)
+    a2_fade_st = max(0.05, round_d - 0.15)
+    a2_fade_d = max(0.20, verdict_s + 0.15)
     parts += [
-        f"[1:a]{fmt},apad,atrim=duration={D:.3f},volume='{_gate(0)}':eval=frame[a1]",
-        f"[2:a]{fmt}{dl},apad,atrim=duration={D:.3f},volume='{_gate(TURN_S)}':eval=frame[a2]",
-        f"[a1][a2]amix=inputs=2:normalize=0:duration=longest,afade=t=in:d=0.15,afade=t=out:st={D - 0.8:.3f}:d=0.8,"
-        f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]",
+        f"[1:a]{fmt},apad,atrim=duration={round_d:.3f},afade=t=in:d=0.15,afade=t=out:st={a1_out:.3f}:d=0.30[a1]",
+        f"[3:a]{fmt},apad,atrim=duration={trans_s:.3f},afade=t=in:d=0.03,afade=t=out:st={avs_out:.3f}:d=0.12[avs]",
+        f"[2:a]{fmt}{dl},apad,atrim=duration={round_d + verdict_s:.3f},"
+        f"afade=t=in:d=0.18,afade=t=out:st={a2_fade_st:.3f}:d={a2_fade_d:.3f}[a2]",
+        "[a1][avs][a2]concat=n=3:v=0:a=1,loudnorm=I=-14:TP=-1.5:LRA=11,"
+        "alimiter=limit=0.85:attack=3:release=50,aresample=48000[aout]",
     ]
     cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
     out = g["out_dir"] / "video.mp4"

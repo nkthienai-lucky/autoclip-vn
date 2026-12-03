@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .analysis.lyrics import nfc
-from .analysis.notes import midi_to_hz, note_name
+from .analysis.notes import midi_to_hz, note_name, vocal_register
 from .pitch_panel import (BAND_BLACK, BAND_WHITE, BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S,
                           PanelData, _encode, _worker_init, draw_neon_curves, heat, mix, panel_workers,
                           smooth_midi_curve)
@@ -208,25 +208,47 @@ class ComparePanel:
 
 
 class CompareBattleBar:
-    """Thanh đối đầu 1080x440 đặt giữa màn hình chia đôi (Ca sĩ A ở trên / Ca sĩ B ở dưới)."""
+    """Thanh đối đầu 4 hồi 1080x440 cho split-screen (Lượt A -> VS -> Lượt B vs Mốc A -> Bảng điểm)."""
 
     BX0, BX1 = 84, 1044
     BY0, BY1 = 86, 316
 
-    def __init__(self, a: PanelData, b: PanelData, labels: tuple[str, str], turn_s: float = 6.0):
+    def __init__(self, a: PanelData, b: PanelData, labels: tuple[str, str],
+                 *, round_d: float | None = None, trans_s: float = 0.6,
+                 verdict_s: float = 3.6, same_song: bool = False,
+                 total_d: float | None = None, turn_s: float | None = None):
         self.d = (a, b)
         self.smooth = (smooth_midi_curve(a.midi), smooth_midi_curve(b.midi))
         self.labels = labels
-        self.turn_s = max(1.0, turn_s)
+        self.same_song = same_song
+        self.trans_s = max(0.2, float(trans_s))
+        self.verdict_s = max(1.0, float(verdict_s))
+        if round_d is None:
+            # Tương thích ngược nếu caller truyền turn_s hoặc chỉ đưa PanelData có duration.
+            round_d = max(1.0, float(turn_s) if turn_s is not None else float(a.duration))
+        self.round_d = max(1.0, float(round_d))
+        self.t_b_start = self.round_d + self.trans_s
+        self.t_verdict = self.t_b_start + self.round_d
+        self.duration = float(total_d) if total_d is not None else (self.t_verdict + self.verdict_s)
         self.y_lo = min(a.y_lo, b.y_lo)
         self.y_hi = max(a.y_hi, b.y_hi)
-        self.duration = a.duration
-        self.f_name = F_XB(22)
-        self.f_live = F_XB(36)
-        self.f_vs = F_XB(20)
+
+        # Chốt thông số đỉnh & giữ hơi của từng ca sĩ trên hồi của họ.
+        self.pk = (a.peak, b.peak)
+        self.hold = (
+            max((e.hold for e in a.events), default=0.0),
+            max((e.hold for e in b.events), default=0.0),
+        )
+
+        self.f_name = F_XB(21)
+        self.f_live = F_XB(34)
+        self.f_vs = F_XB(18)
         self.f_stat = F_XB(34)
         self.f_lbl = F_B(18)
         self.f_tag = F_XB(18)
+        self.f_big = F_XB(46)
+        self.f_row = F_XB(28)
+        self.f_sub = F_B(18)
         self.bg = self._static()
 
     def y_of(self, m: float) -> float:
@@ -259,107 +281,273 @@ class CompareBattleBar:
         d.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
         return img
 
-    def _current(self, i: int, now: float) -> float | None:
+    def _current(self, i: int, t_local: float) -> float | None:
         d = self.d[i]
-        a, b = np.searchsorted(d.times, [now - 0.10, now + 0.02])
+        a, b = np.searchsorted(d.times, [t_local - 0.10, t_local + 0.02])
         w = self.smooth[i][a:b]
         w = w[~np.isnan(w)]
         return float(np.median(w)) if len(w) else None
 
-    def frame(self, now: float) -> Image.Image:
+    def _draw_dashed_h(self, dr: ImageDraw.ImageDraw, y: float, col: tuple[int, int, int, int]) -> None:
+        x = float(self.BX0)
+        while x < self.BX1:
+            dr.line([(x, y), (min(float(self.BX1), x + 14.0), y)], fill=col, width=2)
+            x += 24.0
+
+    def _draw_progress(self, dr: ImageDraw.ImageDraw, now: float, col: tuple[int, int, int]) -> None:
+        dr.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
+        k = min(1.0, max(0.0, now / self.duration)) if self.duration else 0.0
+        if k > 0:
+            dr.rounded_rectangle([(32, 428), (32 + (W - 64) * k, 434)], radius=3, fill=col)
+
+    def _draw_top_bar(self, dr: ImageDraw.ImageDraw, pill_txt: str,
+                      pill_col: tuple[int, int, int], *,
+                      active_idx: int | None = None,
+                      na_txt: str = "", nb_txt: str = "") -> None:
+        vw = self.f_vs.getlength(pill_txt) + 34
+        px0, px1 = W // 2 - vw / 2, W // 2 + vw / 2
+        dr.rounded_rectangle([(px0, 16), (px1, 56)], radius=18, fill=(*pill_col, 240))
+        dr.text((W // 2 - self.f_vs.getlength(pill_txt) / 2, 24), pill_txt, font=self.f_vs, fill=BG)
+
+        name_a = _fit(self.f_name, f"A · {self.labels[0]}", 265)
+        col_a = COLORS[0] if active_idx in (0, None) else mix(COLORS[0], MUTED, 0.45)
+        dr.text((32, 23), name_a, font=self.f_name, fill=col_a)
+        if na_txt:
+            dr.text((px0 - 16 - self.f_live.getlength(na_txt), 14), na_txt, font=self.f_live, fill=COLORS[0])
+
+        name_b = _fit(self.f_name, f"B · {self.labels[1]}", 265)
+        col_b = COLORS[1] if active_idx in (1, None) else mix(COLORS[1], MUTED, 0.45)
+        dr.text((W - 32 - self.f_name.getlength(name_b), 23), name_b, font=self.f_name, fill=col_b)
+        if nb_txt:
+            dr.text((px1 + 16, 14), nb_txt, font=self.f_live, fill=COLORS[1])
+
+    def _draw_card(self, dr: ImageDraw.ImageDraw, i: int, *,
+                   t_local: float | None, waiting: bool = False,
+                   locked: bool = False, active: bool = False) -> None:
+        x0 = 32 if i == 0 else 556
+        col = COLORS[i]
+        outline = (*col, 225 if active else (130 if locked else 65))
+        dr.rounded_rectangle([(x0, 328), (x0 + 492, 418)], radius=16, fill=PANEL,
+                             outline=outline, width=2 if active else 1)
+        if waiting:
+            dr.text((x0 + 20, 338), "CHỜ LƯỢT 2/2", font=self.f_lbl, fill=MUTED)
+            dr.text((x0 + 20, 366), _fit(self.f_name, f"ĐẾN LƯỢT {self.labels[i]}...", 452),
+                    font=self.f_name, fill=mix(col, TEXT, 0.25))
+            return
+
+        d = self.d[i]
+        if locked:
+            high = self.pk[i]
+            hold = self.hold[i]
+            hit_peak = high is not None
+            hdr = f"CHỐT LƯỢT 1 · {'AB'[i]}"
+        else:
+            t_cur = 0.0 if t_local is None else t_local
+            done = [e for e in d.events if e.end <= t_cur]
+            high = max(done, key=lambda e: e.midi, default=None)
+            hold = max((e.hold for e in done), default=0.0)
+            hit_peak = d.peak is not None and t_cur >= d.peak.start
+            hdr = f"ĐỈNH {'AB'[i]}"
+
+        dr.text((x0 + 18, 336), hdr, font=self.f_lbl, fill=MUTED)
+        dr.text((x0 + 18, 362), high.name if high else "–", font=self.f_stat,
+                fill=HOT if hit_peak else col)
+        dr.text((x0 + 240, 336), "GIỮ HƠI", font=self.f_lbl, fill=MUTED)
+        dr.text((x0 + 240, 362), f"{hold:.1f}s" if hold else "–", font=self.f_stat, fill=TEXT)
+
+    def _frame_round(self, now: float, active_idx: int, t_local: float) -> Image.Image:
         img = self.bg.copy()
         arr = np.asarray(img).copy()
-        turn_a = (now % (2.0 * self.turn_s)) < self.turn_s
-        order = (1, 0) if turn_a else (0, 1)  # vẽ đường không hát mờ dưới nền trước, đường đang hát sáng trên cùng
-        for i in order:
-            active = (i == 0 and turn_a) or (i == 1 and not turn_a)
-            col = COLORS[i] if active else mix(COLORS[i], PANEL, 0.55)
-            runs = _collect_dual_runs(self, self.d[i], self.smooth[i], col,
-                                      self.BX0, self.BY0, self.BY1, now)
-            draw_neon_curves(arr, runs, self.BX0, self.BY0, self.BX1, self.BY1,
-                             fill_alpha=0.18 if active else 0.05,
-                             bloom_strength=0.72 if active else 0.18,
-                             width=6 if active else 3)
+        col = COLORS[active_idx]
+        runs = _collect_dual_runs(self, self.d[active_idx], self.smooth[active_idx], col,
+                                  self.BX0, self.BY0, self.BY1, t_local)
+        draw_neon_curves(arr, runs, self.BX0, self.BY0, self.BX1, self.BY1,
+                         fill_alpha=0.18, bloom_strength=0.72, width=6)
         img = Image.fromarray(arr, "RGB")
         dr = ImageDraw.Draw(img, "RGBA")
 
-        act_col = COLORS[0] if turn_a else COLORS[1]
-        # Viền sáng cạnh trên khi lượt A (video trên), cạnh dưới khi lượt B (video dưới).
-        dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 245 if turn_a else 55))
-        dr.rectangle([(0, BH - 5), (W, BH)], fill=(*COLORS[1], 245 if not turn_a else 55))
+        # Viền sáng báo hiệu ca sĩ đang hát (trên = A, dưới = B).
+        dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 245 if active_idx == 0 else 60))
+        dr.rectangle([(0, BH - 5), (W, BH)], fill=(*COLORS[1], 245 if active_idx == 1 else 60))
 
-        # Thanh VS trung tâm.
-        vs_txt = "▲ A ĐANG HÁT" if turn_a else "▼ B ĐANG HÁT"
-        vw = self.f_vs.getlength(vs_txt) + 34
-        dr.rounded_rectangle([(W // 2 - vw / 2, 16), (W // 2 + vw / 2, 58)], radius=18, fill=(*act_col, 240))
-        dr.text((W // 2 - self.f_vs.getlength(vs_txt) / 2, 23), vs_txt, font=self.f_vs, fill=BG)
+        # Ở Lượt 2 (B hát), vẽ đường mốc đỉnh của A lên trục để dễ so độ cao trực tiếp.
+        pk_a = self.pk[0]
+        if active_idx == 1 and pk_a is not None:
+            yb = self.y_of(pk_a.midi)
+            if self.BY0 + 2 <= yb <= self.BY1 - 2:
+                self._draw_dashed_h(dr, yb, (*COLORS[0], 175))
+                mtag = f"MỐC A · {pk_a.name}"
+                mtw = self.f_tag.getlength(mtag) + 16
+                mty = max(self.BY0 + 2, yb - 28)
+                dr.rounded_rectangle([(self.BX1 - mtw - 6, mty), (self.BX1 - 6, mty + 24)],
+                                     radius=7, fill=(14, 18, 34, 225), outline=(*COLORS[0], 190), width=1)
+                dr.text((self.BX1 - mtw + 2, mty + 1), mtag, font=self.f_tag, fill=COLORS[0])
 
-        # Nhãn tên + nốt hiện tại cho A (trái) và B (phải).
-        cur_a, cur_b = self._current(0, now), self._current(1, now)
-        name_a = _fit(self.f_name, f"A · {self.labels[0]}", 260)
-        dr.text((32, 22), name_a, font=self.f_name, fill=COLORS[0] if turn_a else MUTED)
-        na_txt = note_name(cur_a) if cur_a is not None else "–"
-        dr.text((W // 2 - vw / 2 - 18 - self.f_live.getlength(na_txt), 14), na_txt, font=self.f_live, fill=COLORS[0])
-
-        name_b = _fit(self.f_name, f"B · {self.labels[1]}", 260)
-        dr.text((W - 32 - self.f_name.getlength(name_b), 22), name_b, font=self.f_name,
-                fill=COLORS[1] if not turn_a else MUTED)
-        nb_txt = note_name(cur_b) if cur_b is not None else "–"
-        dr.text((W // 2 + vw / 2 + 18, 14), nb_txt, font=self.f_live, fill=COLORS[1])
+        cur = self._current(active_idx, t_local)
+        cur_txt = note_name(cur) if cur is not None else "–"
+        if active_idx == 0:
+            self._draw_top_bar(dr, "▲ LƯỢT 1/2 · A HÁT", COLORS[0], active_idx=0, na_txt=cur_txt)
+        else:
+            locked_a = pk_a.name if pk_a is not None else "–"
+            self._draw_top_bar(dr, "▼ LƯỢT 2/2 · B HÁT", COLORS[1], active_idx=1,
+                               na_txt=locked_a, nb_txt=cur_txt)
 
         # Playhead + chấm nốt.
         xh = self.BX0 + PLAYHEAD * (self.BX1 - self.BX0)
         dr.line([(xh, self.BY0 - 6), (xh, self.BY1 + 6)], fill=(255, 255, 255, 76), width=2)
-        for i in order:
-            cur = cur_a if i == 0 else cur_b
-            if cur is not None:
-                active = (i == 0 and turn_a) or (i == 1 and not turn_a)
-                y = self.y_of(cur)
-                col = COLORS[i] if active else mix(COLORS[i], PANEL, 0.45)
-                dots = ((20, 65), (12, 160), (6, 255)) if active else ((12, 40), (6, 150))
-                for r, a in dots:
-                    fc = (255, 255, 255, 255) if (active and r == 6) else (*col, a)
-                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=fc)
+        if cur is not None:
+            y = self.y_of(cur)
+            for r, a in ((20, 65), (12, 160), (6, 255)):
+                fc = (255, 255, 255, 255) if r == 6 else (*col, a)
+                dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=fc)
 
-        last_y = None
-        for i in (0, 1):
-            pk = self.d[i].peak
-            if pk is None or now < pk.start:
-                continue
-            x, y = self.x_of(pk.start, now), self.y_of(pk.midi)
-            if not self.BX0 - 20 <= x <= self.BX1 - 40:
-                continue
-            tag = f"{'AB'[i]} ĐỈNH {pk.name}"
-            tw = self.f_tag.getlength(tag) + 18
-            tx = min(max(self.BX0, x), self.BX1 - tw)
-            ty = max(self.BY0 + 2, y - 34)
-            if last_y is not None and abs(ty - last_y) < 30:
-                ty = ty + 32 if ty + 62 < self.BY1 else ty - 32
-            last_y = ty
-            dr.rounded_rectangle([(tx, ty), (tx + tw, ty + 26)], radius=8,
-                                 fill=(14, 16, 30, 230), outline=(*COLORS[i], 235), width=2)
-            dr.text((tx + 9, ty + 2), tag, font=self.f_tag, fill=COLORS[i])
+        # Tag đỉnh ngay trên đồ thị khi chạm cao trào.
+        pk = self.pk[active_idx]
+        if pk is not None and t_local >= pk.start:
+            x, y = self.x_of(pk.start, t_local), self.y_of(pk.midi)
+            if self.BX0 - 20 <= x <= self.BX1 - 40:
+                beat_a = active_idx == 1 and pk_a is not None and pk.midi >= pk_a.midi - 0.25
+                tag_col = HOT if beat_a else col
+                tag = f"{'★ ' if beat_a else ''}{'AB'[active_idx]} ĐỈNH {pk.name}"
+                tw = self.f_tag.getlength(tag) + 18
+                tx = min(max(self.BX0, x), self.BX1 - tw)
+                ty = max(self.BY0 + 2, y - 34)
+                dr.rounded_rectangle([(tx, ty), (tx + tw, ty + 26)], radius=8,
+                                     fill=(14, 16, 30, 235), outline=(*tag_col, 240), width=2)
+                dr.text((tx + 9, ty + 2), tag, font=self.f_tag, fill=tag_col)
 
-        # Bảng tỉ số 2 bên (A trái | B phải).
-        for i in (0, 1):
-            d = self.d[i]
-            done = [e for e in d.events if e.end <= now]
-            high = max(done, key=lambda e: e.midi, default=None)
-            hold = max((e.hold for e in done), default=0.0)
-            active_box = (i == 0 and turn_a) or (i == 1 and not turn_a)
-            x0 = 32 if i == 0 else 556
-            dr.rounded_rectangle([(x0, 328), (x0 + 492, 418)], radius=16, fill=PANEL,
-                                 outline=(*COLORS[i], 220 if active_box else 75), width=2 if active_box else 1)
-            dr.text((x0 + 18, 336), f"ĐỈNH {'AB'[i]}", font=self.f_lbl, fill=MUTED)
-            dr.text((x0 + 18, 362), high.name if high else "–", font=self.f_stat,
-                    fill=HOT if (d.peak is not None and now >= d.peak.start) else COLORS[i])
-            dr.text((x0 + 240, 336), "GIỮ HƠI", font=self.f_lbl, fill=MUTED)
-            dr.text((x0 + 240, 362), f"{hold:.1f}s" if hold else "–", font=self.f_stat, fill=TEXT)
+        if active_idx == 0:
+            self._draw_card(dr, 0, t_local=t_local, active=True)
+            self._draw_card(dr, 1, t_local=None, waiting=True)
+        else:
+            self._draw_card(dr, 0, t_local=None, locked=True)
+            self._draw_card(dr, 1, t_local=t_local, active=True)
 
-        k = min(1.0, now / self.duration) if self.duration else 0.0
-        if k > 0:
-            dr.rounded_rectangle([(32, 428), (32 + (W - 64) * k, 434)], radius=3, fill=act_col)
+        self._draw_progress(dr, now, col)
         return img.convert("RGB")
+
+    def _frame_vs(self, now: float) -> Image.Image:
+        img = Image.new("RGB", (W, BH), BG)
+        dr = ImageDraw.Draw(img, "RGBA")
+        dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 180))
+        dr.rectangle([(0, BH - 5), (W, BH)], fill=(*COLORS[1], 245))
+        self._draw_top_bar(dr, "CHUYỂN LƯỢT ĐỐI ĐẦU", HOT, active_idx=None)
+
+        dr.rounded_rectangle([(32, 74), (W - 32, 412)], radius=20, fill=PANEL,
+                             outline=mix(LINE, TEXT, 0.16), width=2)
+
+        pk_a = self.pk[0]
+        hold_a = self.hold[0]
+        # Nửa trái: Kết quả Lượt 1 của A.
+        dr.rounded_rectangle([(54, 96), (456, 390)], radius=16, fill=(18, 24, 46, 220),
+                             outline=(*COLORS[0], 150), width=1)
+        dr.text((78, 114), "LƯỢT 1 HOÀN TẤT", font=self.f_lbl, fill=COLORS[0])
+        dr.text((78, 144), _fit(self.f_name, self.labels[0], 354), font=self.f_name, fill=TEXT)
+        a_note = pk_a.name if pk_a else "–"
+        dr.text((78, 196), a_note, font=self.f_big, fill=COLORS[0])
+        hz_txt = f"{int(round(midi_to_hz(pk_a.midi)))} Hz · Giữ {hold_a:.1f}s" if pk_a else "–"
+        dr.text((78, 276), hz_txt, font=self.f_sub, fill=MUTED)
+        if pk_a:
+            reg_name, reg_col = vocal_register(pk_a.midi)
+            dr.text((78, 316), reg_name, font=self.f_tag, fill=reg_col)
+
+        # Huy hiệu VS trung tâm.
+        cx, cy = W // 2, 243
+        dr.ellipse([(cx - 56, cy - 56), (cx + 56, cy + 56)], fill=(255, 206, 72, 34))
+        dr.ellipse([(cx - 42, cy - 42), (cx + 42, cy + 42)], fill=HOT, outline=(255, 255, 255, 210), width=2)
+        vw = self.f_stat.getlength("VS")
+        dr.text((cx - vw / 2, cy - 22), "VS", font=self.f_stat, fill=BG)
+
+        # Nửa phải: Lượt 2 sắp lên sàn.
+        dr.rounded_rectangle([(624, 96), (W - 54, 390)], radius=16, fill=(32, 16, 36, 230),
+                             outline=(*COLORS[1], 220), width=2)
+        dr.text((648, 114), "LƯỢT 2 SẮP LÊN SÀN", font=self.f_lbl, fill=COLORS[1])
+        dr.text((648, 144), _fit(self.f_name, self.labels[1], 354), font=self.f_name, fill=TEXT)
+        chal = f"PHÁ MỐC {pk_a.name}!" if pk_a else "SẴN SÀNG!"
+        dr.text((648, 208), chal, font=self.f_stat, fill=HOT)
+        dr.text((648, 276), "Nghe trọn cao trào lượt B...", font=self.f_sub, fill=TEXT)
+
+        self._draw_progress(dr, now, HOT)
+        return img.convert("RGB")
+
+    def _frame_verdict(self, now: float) -> Image.Image:
+        img = Image.new("RGB", (W, BH), BG)
+        dr = ImageDraw.Draw(img, "RGBA")
+        dr.rectangle([(0, 0), (W, 5)], fill=(*COLORS[0], 220))
+        dr.rectangle([(0, BH - 5), (W, BH)], fill=(*COLORS[1], 220))
+
+        title = "CÙNG 1 BÀI · KẾT QUẢ" if self.same_song else "ĐẤU NỐT CAO · KẾT QUẢ"
+        self._draw_top_bar(dr, title, HOT, active_idx=None)
+
+        pk_a, pk_b = self.pk
+        hold_a, hold_b = self.hold
+
+        # Chuẩn bị 3 hàng đối chiếu song song: Nốt cao nhất / Giữ hơi lâu nhất / Âm khu đỉnh.
+        if pk_a and pk_b:
+            diff_st = abs(pk_a.midi - pk_b.midi)
+            row1_sub = "NGANG NHAU" if diff_st < 0.35 else f"CHÊNH {diff_st:.1f} NỬA CUNG"
+            win_pitch = 0 if pk_a.midi > pk_b.midi + 0.25 else (1 if pk_b.midi > pk_a.midi + 0.25 else None)
+            a_p = f"{pk_a.name} ({int(round(midi_to_hz(pk_a.midi)))}Hz)"
+            b_p = f"{pk_b.name} ({int(round(midi_to_hz(pk_b.midi)))}Hz)"
+        else:
+            row1_sub = "ĐỈNH CAO ĐẠT ĐƯỢC"
+            win_pitch = None
+            a_p = pk_a.name if pk_a else "–"
+            b_p = pk_b.name if pk_b else "–"
+
+        win_hold = 0 if hold_a > hold_b + 0.10 else (1 if hold_b > hold_a + 0.10 else None)
+        a_h = f"{hold_a:.2f}s" if hold_a > 0 else "–"
+        b_h = f"{hold_b:.2f}s" if hold_b > 0 else "–"
+
+        reg_a = vocal_register(pk_a.midi) if pk_a else ("–", MUTED)
+        reg_b = vocal_register(pk_b.midi) if pk_b else ("–", MUTED)
+
+        rows = [
+            ("NỐT CAO NHẤT", row1_sub, a_p, b_p, win_pitch, COLORS[0], COLORS[1]),
+            ("GIỮ HƠI LÂU NHẤT", "NỐT NGÂN DÀI", a_h, b_h, win_hold, COLORS[0], COLORS[1]),
+            ("ÂM KHU ĐỈNH", "KỸ THUẬT HÁT", reg_a[0], reg_b[0], None, reg_a[1], reg_b[1]),
+        ]
+
+        y = 70
+        for label, sub, val_a, val_b, win, col_va, col_vb in rows:
+            dr.rounded_rectangle([(32, y), (W - 32, y + 82)], radius=14, fill=PANEL,
+                                 outline=mix(LINE, TEXT, 0.10), width=1)
+            # Giá trị A (trái).
+            txt_a = f"★ {val_a}" if win == 0 else val_a
+            fnt = self.f_row if self.f_row.getlength(txt_a) <= 310 else self.f_name
+            dr.text((54, y + 22), txt_a, font=fnt, fill=HOT if win == 0 else col_va)
+
+            # Tiêu chí ở giữa.
+            lw = self.f_tag.getlength(label)
+            sw = self.f_lbl.getlength(sub)
+            dr.text((W // 2 - lw / 2, y + 16), label, font=self.f_tag, fill=TEXT)
+            dr.text((W // 2 - sw / 2, y + 46), sub, font=self.f_lbl, fill=MUTED)
+
+            # Giá trị B (phải, căn lề phải).
+            txt_b = f"{val_b} ★" if win == 1 else val_b
+            fnt_b = self.f_row if self.f_row.getlength(txt_b) <= 310 else self.f_name
+            bw = fnt_b.getlength(txt_b)
+            dr.text((W - 54 - bw, y + 22), txt_b, font=fnt_b, fill=HOT if win == 1 else col_vb)
+            y += 92
+
+        # Thanh CTA kêu gọi bình chọn.
+        cta = "BẠN CHẤM AI HÁT CUỐN HƠN? COMMENT A HAY B!"
+        dr.rounded_rectangle([(32, 352), (W - 32, 412)], radius=16, fill=(24, 28, 52),
+                             outline=(*HOT, 200), width=2)
+        cw = self.f_name.getlength(cta)
+        dr.text((W // 2 - cw / 2, 368), cta, font=self.f_name, fill=HOT)
+
+        self._draw_progress(dr, now, HOT)
+        return img.convert("RGB")
+
+    def frame(self, now: float) -> Image.Image:
+        if now < self.round_d:
+            return self._frame_round(now, 0, now)
+        if now < self.t_b_start:
+            return self._frame_vs(now)
+        if now < self.t_verdict:
+            return self._frame_round(now, 1, now - self.t_b_start)
+        return self._frame_verdict(now)
 
 
 def _encoder_cmd(fps: int, out: Path | str, nthreads: int, *, w: int = W, h: int = H) -> list[str]:
@@ -407,34 +595,44 @@ def render_compare(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str
     return out
 
 
-def _bar_frames(a: PanelData, b: PanelData, labels, turn_s: float, lo: int, hi: int, fps: int):
-    bar = CompareBattleBar(a, b, labels, turn_s=turn_s)
+def _bar_frames(a: PanelData, b: PanelData, labels, round_d: float, trans_s: float,
+                verdict_s: float, same_song: bool, total_d: float, lo: int, hi: int, fps: int):
+    bar = CompareBattleBar(a, b, labels, round_d=round_d, trans_s=trans_s,
+                           verdict_s=verdict_s, same_song=same_song, total_d=total_d)
     for i in range(lo, hi):
         yield bar.frame(i / fps).tobytes()
 
 
 def _encode_bar_segment(args: tuple) -> str:
-    a, b, labels, turn_s, lo, hi, fps, seg, nthreads = args
-    _encode(_bar_frames(a, b, labels, turn_s, lo, hi, fps), _encoder_cmd(fps, seg, nthreads, w=W, h=BH))
+    a, b, labels, round_d, trans_s, verdict_s, same_song, total_d, lo, hi, fps, seg, nthreads = args
+    _encode(_bar_frames(a, b, labels, round_d, trans_s, verdict_s, same_song, total_d, lo, hi, fps),
+            _encoder_cmd(fps, seg, nthreads, w=W, h=BH))
     return seg
 
 
 def render_battle_bar(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str],
-                      turn_s: float = 6.0, fps: int = 30) -> Path:
-    """Thanh battle 1080x440 không tiếng đặt giữa split-screen ca sĩ A (trên) và B (dưới)."""
+                      *, round_d: float | None = None, trans_s: float = 0.6,
+                      verdict_s: float = 3.6, same_song: bool = False,
+                      total_d: float | None = None, turn_s: float | None = None,
+                      fps: int = 30) -> Path:
+    """Thanh battle 4 hồi 1080x440 không tiếng đặt giữa split-screen ca sĩ A (trên) và B (dưới)."""
     from .threads import effective
 
     out = Path(out)
-    n = int(round(a.duration * fps))
+    rd = max(1.0, float(round_d if round_d is not None else (turn_s if turn_s is not None else a.duration)))
+    tot = float(total_d) if total_d is not None else (rd * 2 + trans_s + verdict_s)
+    n = int(round(tot * fps))
     workers = panel_workers(n)
     cap = effective()
     if workers <= 1:
-        _encode(_bar_frames(a, b, labels, turn_s, 0, n, fps), _encoder_cmd(fps, out, cap, w=W, h=BH))
+        _encode(_bar_frames(a, b, labels, rd, trans_s, verdict_s, same_song, tot, 0, n, fps),
+                _encoder_cmd(fps, out, cap, w=W, h=BH))
         return out
     per = max(1, cap // workers) if cap > 0 else 2
     bounds = [n * i // workers for i in range(workers + 1)]
     with tempfile.TemporaryDirectory(prefix="cmpbar_", dir=out.parent) as tmp:
-        jobs = [(a, b, labels, turn_s, bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per)
+        jobs = [(a, b, labels, rd, trans_s, verdict_s, same_song, tot,
+                 bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per)
                 for i in range(workers)]
         with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:
             segs = pool.map(_encode_bar_segment, jobs, chunksize=1)
