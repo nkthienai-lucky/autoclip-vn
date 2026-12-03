@@ -50,7 +50,7 @@ def force_cpu():
 
 
 def torch_device() -> str:
-    """'cuda' hoặc 'cpu' theo cài đặt (auto: dùng CUDA nếu có)."""
+    """'cuda' hoặc 'cpu' theo cài đặt (auto: dùng CUDA qua PyTorch hoặc ONNX Runtime nếu có)."""
     from . import settings
 
     if _force_cpu.get():
@@ -64,7 +64,9 @@ def torch_device() -> str:
 
         return "cuda" if torch.cuda.is_available() else "cpu"
     except ImportError:
-        return "cpu"
+        from .analysis import onnx_ai
+
+        return "cuda" if onnx_ai.onnx_has_cuda() else "cpu"
 
 
 def x264_args() -> list[str]:

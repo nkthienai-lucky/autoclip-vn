@@ -267,6 +267,9 @@ def serve(
                       "Cài đặt (chạy local trước để đặt), hoặc thêm --allow-no-token.")
         raise typer.Exit(2)
     os.environ["AUTOCLIP_BIND"] = host  # middleware dùng để chặn Host lạ khi chỉ mở trên localhost
+    show_host = "127.0.0.1" if host == "0.0.0.0" else host
+    console.print(f"[bold green]Studio đang chạy tại:[/] http://{show_host}:{port}"
+                  + ("  (mở ra mạng qua 0.0.0.0)" if host == "0.0.0.0" else ""))
     uvicorn.run("autoclip_vn.studio.app:app", host=host, port=port, log_level="warning", timeout_graceful_shutdown=2)
 
 
@@ -780,6 +783,92 @@ def publish_stats() -> None:
     from .publish import store
 
     typer.echo(json.dumps(store.stats_summary(), ensure_ascii=False, indent=2))
+
+
+models_app = typer.Typer(help="Quản lý model ONNX (tách giọng, đo cao độ, tìm mặt)")
+app.add_typer(models_app, name="models")
+
+
+@models_app.command("status")
+def models_status_cmd() -> None:
+    """Hiển thị trạng thái onnxruntime, swift-f0 và các model ONNX đã cài."""
+    from rich.table import Table
+
+    from .analysis import onnx_ai
+
+    st = onnx_ai.models_status()
+    console.print(
+        f"ONNX Runtime: {'[green]Có[/]' if st['onnx'] else '[yellow]Chưa[/]'}"
+        f" (CUDA: {'[green]Sẵn sàng[/]' if st['onnx_gpu'] else '[dim]CPU[/]'}) · "
+        f"Swift-F0: {'[green]Có[/]' if st['swift_f0'] else '[yellow]Chưa[/]'}"
+    )
+    tbl = Table(show_header=True, header_style="bold")
+    tbl.add_column("Model")
+    tbl.add_column("Trạng thái")
+    tbl.add_column("Dung lượng", justify="right")
+    tbl.add_column("Đường dẫn")
+    for label, key in (("Tách giọng MDX-Net", "mdx_vocal"), ("Đo cao độ FCPE", "fcpe_onnx"), ("Tìm mặt YuNet", "yunet")):
+        m = st[key]
+        tbl.add_row(
+            label,
+            "[green]Sẵn sàng[/]" if m["exists"] else "[yellow]Thiếu[/]",
+            f"{m['size_mb']} MB" if m["exists"] else "-",
+            m["path"],
+        )
+    console.print(tbl)
+
+
+@models_app.command("download")
+def models_download_cmd(force: bool = typer.Option(False, "--force", help="Tải lại kể cả khi file đã tồn tại")) -> None:
+    """Tải UVR-MDX-NET-Voc_FT.onnx, YuNet (và export/tải fcpe.onnx nếu có thể)."""
+    import importlib.util
+    import os
+
+    from . import config
+    from .analysis import faces, onnx_ai
+
+    mdx = onnx_ai.ensure_mdx_vocal(download=True, force=force)
+    console.print(f"[green]✓[/] Tách giọng MDX-Net: {mdx} ({mdx.stat().st_size / (1024 * 1024):.1f} MB)")
+
+    yunet = config.MODELS_DIR / faces.YUNET_PATH.name
+    if force or not yunet.is_file():
+        onnx_ai.download_file([faces.YUNET_URL], yunet, min_bytes=100_000)
+    console.print(f"[green]✓[/] Tìm mặt YuNet: {yunet} ({yunet.stat().st_size / 1024:.1f} KB)")
+
+    fcpe = onnx_ai.fcpe_onnx_path()
+    if force or not fcpe.is_file():
+        if os.environ.get("AUTOCLIP_FCPE_ONNX_URL", "").strip():
+            got = onnx_ai.ensure_fcpe_onnx(download=True, force=force)
+            if got:
+                console.print(f"[green]✓[/] FCPE ONNX: {got} ({got.stat().st_size / (1024 * 1024):.1f} MB)")
+        elif importlib.util.find_spec("torchfcpe") is not None and importlib.util.find_spec("onnx") is not None:
+            models_export_fcpe_cmd(verify=True)
+        else:
+            console.print("[yellow]Lưu ý:[/] Chưa có fcpe.onnx — đo cao độ sẽ dùng Swift-F0 ONNX hoặc chạy "
+                          "`autoclip-vn models export-fcpe` trên máy có PyTorch/onnx.")
+    else:
+        console.print(f"[green]✓[/] FCPE ONNX: {fcpe} ({fcpe.stat().st_size / (1024 * 1024):.1f} MB)")
+
+
+@models_app.command("export-fcpe")
+def models_export_fcpe_cmd(verify: bool = typer.Option(True, "--verify/--no-verify", help="Kiểm tra sai số sau khi export")) -> None:
+    """Export model FCPE từ torchfcpe sang assets/models/fcpe.onnx."""
+    import importlib.util
+    import sys
+
+    if importlib.util.find_spec("torchfcpe") is None or importlib.util.find_spec("torch") is None:
+        typer.echo("Lỗi: cần cài nhóm dev/gpu (torch + torchfcpe + onnx) để export fcpe.onnx.", err=True)
+        raise typer.Exit(2)
+    if importlib.util.find_spec("onnx") is None:
+        typer.echo("Lỗi: thiếu thư viện `onnx` (chạy `uv pip install onnx`).", err=True)
+        raise typer.Exit(2)
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.export_onnx import export_fcpe_onnx
+
+    out = export_fcpe_onnx(verify=verify)
+    console.print(f"[green]✓[/] Đã export {out}")
 
 
 if __name__ == "__main__":

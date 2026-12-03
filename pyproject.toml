@@ -26,6 +26,10 @@ dependencies = [
 [project.scripts]
 autoclip-vn = "autoclip_vn.cli:app"
 
+[project.optional-dependencies]
+onnx-cpu = ["onnxruntime>=1.19", "swift-f0>=0.2"]
+onnx-gpu = ["onnxruntime-gpu>=1.19", "swift-f0>=0.2"]
+
 [dependency-groups]
 dev = ["pytest>=8.2"]
 gpu = [
@@ -33,6 +37,8 @@ gpu = [
     "torchaudio==2.8.0",
     "demucs==4.0.1",
     "torchcrepe",
+    "torchfcpe",
+    "onnx>=1.16",
     "dora-search",
     "einops",
     "julius",

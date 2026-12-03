@@ -17,7 +17,33 @@ Dữ liệu ở `data/` (SQLite + `settings.json`, khoá API được che khi g�
 
 **Tối ưu CPU (cài *Chỉ CPU*, Quét nốt cao = *Nhanh*):** làm mờ nền 1/4 độ phân giải (PSNR ~48 dB), mã hoá khối song song tôn trọng giới hạn luồng, tái sử dụng STFT/mel và cache `WhisperModel` LRU-1 trên CPU. Đo lạnh trên CPU 16 luồng (`CUDA_VISIBLE_DEVICES=""`): `chorus` 40s giảm từ `107.0s -> 44.2s` (**2.42×**), sửa caption trên timeline `1.42s` (0 khối encode lại), xuất `4:5` `8.37s`. Chi tiết: `docs/superpowers/bench/final-cpu-results.md`.
 
-## Cài đặt
+## Cài đặt tự động (1 bước)
+
+Script tự phát hiện CPU/GPU NVIDIA, cài gói ONNX nhẹ (không cần PyTorch) hoặc PyTorch GPU, tải sẵn model ONNX và bật giao diện tại `http://127.0.0.1:8765`:
+
+```bash
+# Linux / macOS
+./install.sh                    # hỏi tương tác hoặc tự chọn onnx-cpu / onnx-gpu
+./install.sh --mode onnx-cpu    # bản nhẹ ~700 MB cho máy không có GPU rời
+./start.sh                      # mở lại Studio ở những lần sau
+```
+
+Trên **Windows**, nhấp đúp `install.bat` (hoặc chạy `powershell -ExecutionPolicy Bypass -File install.ps1`), lần sau mở bằng `start.bat`.
+
+| Chế độ | Dung lượng | Tách giọng & đo nốt | Đối tượng |
+| :--- | :---: | :--- | :--- |
+| `onnx-cpu` *(mặc định không GPU)* | ~700 MB | `UVR-MDX-NET` ONNX + `Swift-F0` / `FCPE` ONNX | VPS CPU, laptop thường |
+| `onnx-gpu` *(mặc định có NVIDIA)* | ~1.5 GB | Dùng `onnxruntime-gpu` + NVENC, không cần PyTorch | PC có card NVIDIA |
+| `pytorch-gpu` | ~7.5 GB | Đầy đủ Demucs, `torchfcpe`, export `fcpe.onnx` | Dev / tinh chỉnh model |
+
+Quản lý model ONNX:
+```bash
+autoclip-vn models status       # xem model ONNX đã tải/export
+autoclip-vn models download     # tải UVR-MDX-NET-Voc_FT.onnx & YuNet ONNX
+autoclip-vn models export-fcpe  # export assets/models/fcpe.onnx (cần nhóm dev/gpu)
+```
+
+## Cài đặt thủ công
 
 ```bash
 uv sync

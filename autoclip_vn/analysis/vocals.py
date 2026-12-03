@@ -1,16 +1,18 @@
-"""Tách giọng hát (Demucs htdemucs) và đo cao độ (torchfcpe SOTA -> swift_f0 -> torchcrepe Viterbi -> pyin).
+"""Tách giọng hát (UVR-MDX-NET ONNX -> Demucs htdemucs -> HPSS) và đo cao độ (FCPE ONNX -> torchfcpe -> swift_f0 -> torchcrepe -> pyin).
 
 Kết quả cache trong thư mục làm việc (ghi nguyên tử): mix44k.wav, vocals*.wav, pitch_*.npz.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 
 import numpy as np
 from rich.console import Console
 
+from . import onnx_ai
 from ..cachefs import atomic_replace, build_once
 from ..config import torch_device
 from ..media import extract_wav
@@ -45,6 +47,16 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
 
     def build(tmp: Path) -> None:
         import soundfile as sf
+
+        backend = os.environ.get("AUTOCLIP_VOCAL_BACKEND", "auto").lower()
+        if backend != "demucs" and onnx_ai.onnx_available():
+            want_dl = backend == "onnx" or os.environ.get("AUTOCLIP_AUTO_DOWNLOAD_MODELS") == "1"
+            mpath = onnx_ai.ensure_mdx_vocal(download=want_dl)
+            if mpath is not None and mpath.is_file():
+                prov = "cuda" if "CUDAExecutionProvider" in onnx_ai.onnx_providers() else "cpu"
+                console.print(f"[cyan]Tách giọng hát[/] (UVR-MDX-NET ONNX, {prov})…")
+                onnx_ai.separate_vocals_onnx(mix, tmp, start=start, duration=duration, model_path=mpath)
+                return
 
         info = sf.info(str(mix))
         a = int((start or 0) * info.samplerate)
@@ -304,8 +316,22 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
 
     f0 = conf = None
     f0_sw_ref = None
-    for backend in ("torchfcpe", "swift_f0", "torchcrepe"):
+    for backend in ("fcpe_onnx", "torchfcpe", "swift_f0", "torchcrepe"):
         try:
+            if backend == "fcpe_onnx":
+                if not onnx_ai.onnx_available():
+                    continue
+                fcpe_path = onnx_ai.ensure_fcpe_onnx(download=os.environ.get("AUTOCLIP_AUTO_DOWNLOAD_MODELS") == "1")
+                if fcpe_path is None or not fcpe_path.is_file():
+                    continue
+                prov = "cuda" if "CUDAExecutionProvider" in onnx_ai.onnx_providers() else "cpu"
+                console.print(f"[cyan]Đo cao độ[/] (FCPE ONNX, {prov})…")
+                f0, conf = onnx_ai.predict_fcpe_onnx(y, sr, n_target, model_path=fcpe_path)
+                try:
+                    f0_sw_ref, _ = _predict_swift_f0(y, sr, n_target)
+                except ImportError:
+                    f0_sw_ref = None
+                break
             if backend == "torchfcpe":
                 f0, conf = _predict_fcpe(y, sr, n_target)
                 try:

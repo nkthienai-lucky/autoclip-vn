@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+MODE=""
+PORT="${AUTOCLIP_PORT:-8765}"
+NO_START=0
+
+usage() {
+  cat <<'EOF'
+Autoclip VN — Trình cài đặt tự động (Linux / macOS)
+
+Cách dùng:
+  ./install.sh [--mode onnx-cpu|onnx-gpu|pytorch-gpu] [--port 8765] [--no-start]
+
+Tuỳ chọn:
+  --mode <tên>   onnx-cpu | onnx-gpu | pytorch-gpu (mặc định: hỏi tương tác hoặc tự chọn theo GPU)
+  --port <số>    Cổng chạy web Studio (mặc định: 8765)
+  --no-start     Chỉ cài đặt & tải model, không tự khởi động Studio
+  -h, --help     Hiện hướng dẫn này
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)
+      MODE="${2:-}"
+      shift 2
+      ;;
+    --port)
+      PORT="${2:-8765}"
+      shift 2
+      ;;
+    --no-start)
+      NO_START=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Tham số không hợp lệ: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+echo "=================================================="
+echo "  Autoclip VN — Cài đặt tự động"
+echo "=================================================="
+
+OS_NAME="$(uname -s)"
+if [ "$OS_NAME" = "Darwin" ]; then
+  CPU_CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo "?")"
+  RAM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+  RAM_GB=$(( RAM_BYTES / 1024 / 1024 / 1024 ))
+else
+  CPU_CORES="$(nproc 2>/dev/null || echo "?")"
+  RAM_KB="$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+  RAM_GB=$(( RAM_KB / 1024 / 1024 ))
+fi
+DISK_FREE_GB="$(df -Pk . | awk 'NR==2 {printf "%.1f", $4/1048576}')"
+
+GPU_INFO=""
+HAS_GPU=0
+if command -v nvidia-smi >/dev/null 2>&1; then
+  GPU_INFO="$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -n1 || true)"
+  if [ -n "$GPU_INFO" ]; then
+    HAS_GPU=1
+  fi
+fi
+
+echo "Hệ điều hành : $OS_NAME ($(uname -m))"
+echo "CPU / RAM    : ${CPU_CORES} luồng · ~${RAM_GB} GB RAM · Trống ${DISK_FREE_GB} GB"
+if [ "$HAS_GPU" -eq 1 ]; then
+  echo "GPU NVIDIA   : $GPU_INFO"
+else
+  echo "GPU NVIDIA   : Không phát hiện (chạy chế độ CPU)"
+fi
+
+if command -v ffmpeg >/dev/null 2>&1; then
+  echo "ffmpeg       : Đã cài ($(command -v ffmpeg))"
+else
+  echo "CẢNH BÁO     : Chưa có ffmpeg!"
+  if [ "$OS_NAME" = "Darwin" ]; then
+    echo "  -> Cài bằng: brew install ffmpeg"
+  else
+    echo "  -> Cài bằng: sudo apt update && sudo apt install -y ffmpeg"
+  fi
+fi
+
+RECOMMENDED="onnx-cpu"
+[ "$HAS_GPU" -eq 1 ] && RECOMMENDED="onnx-gpu"
+
+if [ -z "$MODE" ]; then
+  if [ -t 0 ]; then
+    echo ""
+    echo "Chọn cấu hình cài đặt (khuyến nghị: $RECOMMENDED):"
+    echo "  1) ONNX CPU      (~700 MB, không cần PyTorch — gọn nhẹ cho máy không GPU rời)"
+    echo "  2) ONNX GPU      (~1.5 GB, NVIDIA CUDA — tách giọng & đo nốt nhanh, không cần PyTorch)"
+    echo "  3) PyTorch GPU   (~7.5 GB, dành cho dev — đầy đủ Demucs, torchfcpe & export ONNX)"
+    DEFAULT_NUM="1"
+    [ "$RECOMMENDED" = "onnx-gpu" ] && DEFAULT_NUM="2"
+    printf "Nhập lựa chọn [1/2/3] (mặc định %s): " "$DEFAULT_NUM"
+    read -r CHOICE || CHOICE=""
+    CHOICE="${CHOICE:-$DEFAULT_NUM}"
+    case "$CHOICE" in
+      1|onnx-cpu) MODE="onnx-cpu" ;;
+      2|onnx-gpu) MODE="onnx-gpu" ;;
+      3|pytorch-gpu) MODE="pytorch-gpu" ;;
+      *) echo "Lựa chọn không hợp lệ: $CHOICE" >&2; exit 2 ;;
+    esac
+  else
+    MODE="$RECOMMENDED"
+  fi
+fi
+
+case "$MODE" in
+  onnx-cpu|onnx-gpu|pytorch-gpu) ;;
+  *) echo "Chế độ không hợp lệ: $MODE (chọn onnx-cpu | onnx-gpu | pytorch-gpu)" >&2; exit 2 ;;
+esac
+
+echo ""
+echo "-> Cấu hình đã chọn: $MODE"
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+USE_UV=0
+if command -v uv >/dev/null 2>&1; then
+  USE_UV=1
+else
+  echo "Đang cài trình quản lý gói uv..."
+  if curl -LsSf https://astral.sh/uv/install.sh | sh; then
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+    command -v uv >/dev/null 2>&1 && USE_UV=1
+  fi
+fi
+
+if [ "$USE_UV" -eq 1 ]; then
+  echo "Sử dụng uv: $(uv --version)"
+  if [ "$MODE" = "pytorch-gpu" ]; then
+    uv sync --group gpu
+  else
+    [ -d .venv ] || uv venv --python 3.12 .venv
+    uv pip install --python .venv/bin/python -e ".[$MODE]"
+  fi
+else
+  echo "Không dùng được uv, chuyển sang python3 -m venv + pip..."
+  PY_BIN="$(command -v python3.12 || command -v python3)"
+  [ -d .venv ] || "$PY_BIN" -m venv .venv
+  .venv/bin/python -m pip install --upgrade pip
+  if [ "$MODE" = "pytorch-gpu" ]; then
+    .venv/bin/pip install -e .
+    .venv/bin/pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.8.0 torchaudio==2.8.0
+    .venv/bin/pip install demucs==4.0.1 --no-deps
+    .venv/bin/pip install torchcrepe torchfcpe onnx dora-search einops julius lameenc openunmix pyyaml tqdm nvidia-ml-py
+  else
+    .venv/bin/pip install -e ".[$MODE]"
+  fi
+fi
+
+echo ""
+echo "Đang kiểm tra / tải model ONNX (UVR-MDX-NET-Voc_FT.onnx & YuNet)..."
+.venv/bin/autoclip-vn models download
+
+if [ "$MODE" = "pytorch-gpu" ] && [ ! -f "assets/models/fcpe.onnx" ] && [ -f "scripts/export_onnx.py" ]; then
+  echo "Đang export assets/models/fcpe.onnx..."
+  .venv/bin/python scripts/export_onnx.py --fcpe || true
+fi
+
+if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+  cp .env.example .env
+  echo "Đã tạo file .env mặc định từ .env.example."
+fi
+
+URL="http://127.0.0.1:${PORT}"
+echo ""
+echo "=================================================="
+echo "  Cài đặt hoàn tất!"
+echo "  Mở Studio tại: $URL"
+echo "  Khởi động lại sau này bằng: ./start.sh"
+echo "=================================================="
+
+if [ "$NO_START" -eq 0 ]; then
+  exec "$SCRIPT_DIR/start.sh" "$PORT"
+fi

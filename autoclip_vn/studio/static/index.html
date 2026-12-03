@@ -2046,11 +2046,15 @@ async function loadSettings(){
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncSettingsVisibility();
     const s=await api('/api/system');
+    const sepLabel=s.mdx_onnx&&s.onnx?'MDX-Net ONNX':(s.demucs?'Demucs':'HPSS (cơ bản)');
+    const sepState=s.mdx_onnx&&s.onnx?'ok':(s.demucs?'ok':'warn');
+    const pitchLabel=s.fcpe_onnx&&s.onnx?(s.swift_f0?'FCPE+Swift ONNX':'FCPE ONNX'):(s.swift_f0?'Swift-F0 ONNX':(s.crepe?'torchcrepe':'pyin'));
+    const pitchState=(s.fcpe_onnx&&s.onnx)||s.swift_f0||s.crepe?'ok':'warn';
     const items=[
-      ['CPU',s.cpu_cores+' luồng','ok'],['GPU',s.cuda?s.gpu:'Không có CUDA',s.cuda?'ok':'warn'],
+      ['CPU',s.cpu_cores+' luồng','ok'],['GPU',s.cuda?(s.gpu||'CUDA'):'Không có CUDA',s.cuda?'ok':'warn'],
       ['Đang tính bằng',s.device_active.toUpperCase(),'ok'],['NVENC (GPU)',s.nvenc?'Sẵn sàng':'Không có',s.nvenc?'ok':'warn'],
-      ['ffmpeg',s.ffmpeg?'Đã cài':'Thiếu',s.ffmpeg?'ok':'err'],['Demucs (tách giọng)',s.demucs?'Đã cài':'Chưa',s.demucs?'ok':'warn'],
-      ['torchcrepe',s.crepe?'Đã cài':'Chưa',s.crepe?'ok':'warn'],['Ổ đĩa trống',s.disk_free_gb+' GB',(s.disk_free_gb||0)>=5?'ok':'warn']
+      ['ffmpeg',s.ffmpeg?'Đã cài':'Thiếu',s.ffmpeg?'ok':'err'],['Tách giọng',sepLabel,sepState],
+      ['Đo cao độ',pitchLabel,pitchState],['Ổ đĩa trống',s.disk_free_gb+' GB',(s.disk_free_gb||0)>=5?'ok':'warn']
     ];
     $('#sys').innerHTML=items.map(([a,b,st])=>`<div title="${esc(b)}"><small>${a}</small><b><span class="sdot ${st}"></span><span>${esc(b)}</span></b></div>`).join('');
   }catch(e){toast('Không tải được cài đặt: '+e.message,'err')}

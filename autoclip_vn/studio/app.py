@@ -219,23 +219,55 @@ def list_music():
 
 @app.get("/api/system")
 def system():
+    import importlib.util as iu
+    import subprocess
+
+    from ..analysis import onnx_ai
     from ..config import torch_device
     from ..media import has_encoder
 
-    info = {"cpu_cores": __import__("os").cpu_count(), "platform": platform.platform(), "python": platform.python_version(),
-            "ffmpeg": bool(shutil.which("ffmpeg")), "nvenc": has_encoder("h264_nvenc") if shutil.which("ffmpeg") else False,
-            "device_active": torch_device(), "cuda": False, "gpu": "", "torch": "", "demucs": False, "crepe": False}
+    st = onnx_ai.models_status()
+    info = {
+        "cpu_cores": __import__("os").cpu_count(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "nvenc": has_encoder("h264_nvenc") if shutil.which("ffmpeg") else False,
+        "device_active": torch_device(),
+        "cuda": False,
+        "gpu": "",
+        "torch": "",
+        "demucs": iu.find_spec("demucs") is not None,
+        "crepe": iu.find_spec("torchcrepe") is not None,
+        "onnx": st["onnx"],
+        "onnx_gpu": st["onnx_gpu"],
+        "mdx_onnx": st["mdx_vocal"]["exists"],
+        "fcpe_onnx": st["fcpe_onnx"]["exists"],
+        "swift_f0": st["swift_f0"],
+    }
     try:
         import torch
 
-        info.update(torch=torch.__version__, cuda=torch.cuda.is_available(),
-                    gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "")
+        info.update(
+            torch=torch.__version__,
+            cuda=torch.cuda.is_available(),
+            gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "",
+        )
     except ImportError:
         pass
-    import importlib.util as iu
-
-    info["demucs"] = iu.find_spec("demucs") is not None
-    info["crepe"] = iu.find_spec("torchcrepe") is not None
+    if not info["cuda"] and info["onnx_gpu"]:
+        info["cuda"] = True
+        if shutil.which("nvidia-smi"):
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                    text=True,
+                    timeout=2,
+                ).strip()
+                if out:
+                    info["gpu"] = out.splitlines()[0].strip()
+            except Exception:  # noqa: BLE001
+                pass
     du = shutil.disk_usage(ROOT)
     info["disk_free_gb"] = round(du.free / 1e9, 1)
     return info
