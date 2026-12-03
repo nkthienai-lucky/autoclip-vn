@@ -102,8 +102,9 @@ def _clip_filter(i: int, clip: Clip, src_w: int, src_h: int, plan: EditPlan, lay
 
 
 def _q(path: Path) -> str:
-    """Trích dẫn đường dẫn cho tham số filter ffmpeg."""
-    return "'" + str(path).replace("\\", "/").replace("'", r"'\''").replace(":", r"\:") + "'"
+    """Trích dẫn đường dẫn cho tham số filter ffmpeg (hai lớp giải thoát: filtergraph và tuỳ chọn filter)."""
+    s = str(path).replace("\\", "/")
+    return "'" + s.replace(":", r"\:").replace("'", r"'\\\''") + "'"
 
 
 def _audio_inputs(plan: EditPlan) -> list[str]:

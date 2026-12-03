@@ -69,7 +69,7 @@ ASPECTS: dict[str, Aspect] = {a.ratio: a for a in (
     Aspect("1:1", 1080, 1080, ("fill",), video_h=1080,
            title_y={"fill": 700}, lyric_y={"fill": 930},
            title_align="center", title_fs=48, sub_fs=38, lyric_fs=36, margin_x=70,
-           card_y=560, card_w=860, card_x="center", frame_style="compact",
+           card_y=760, card_w=860, card_x="center", frame_style="compact",
            notcao=NotcaoGeom(Rect(0, 0, 1080, 424), Rect(108, 424, 864, 656), 0.8, _BG, 0.62)),
     Aspect("16:9", 1920, 1080, ("fill",), video_h=1080,
            title_y={"fill": 900}, lyric_y={"fill": 1000},

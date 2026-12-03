@@ -239,6 +239,12 @@ def _cut_fade(text: str, off: float, dur: float) -> str:
         fi, fo = float(m.group(1)), float(m.group(2))
         a0 = _alpha_at(off, fi, fo, dur)
         t2 = max(0.0, fi - off) if off < fi else 0.0
+        if fo == 0:
+            if off == 0:
+                return m.group(0)
+            if off >= fi:
+                return ""
+            return rf"\fade({a0},0,0,0,0,{round(t2)},{round(t2)})"
         t3, t4 = dur - fo - off, dur - off
         if t3 < 0:  # đã vào đoạn mờ dần
             return rf"\fade({a0},{a0},255,0,0,0,{max(0, round(t4))})"

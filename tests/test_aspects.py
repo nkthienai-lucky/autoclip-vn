@@ -39,7 +39,7 @@ def test_ratios_complete_and_get_errors():
                  (1300, 744, "center"), "full"),
         "4:5": (1080, 1350, ("fill", "stack"), {"fill": 880, "stack": 914}, {"fill": 587, "stack": 636},
                 (914, 744, "center"), "compact"),
-        "1:1": (1080, 1080, ("fill",), {"fill": 700}, {"fill": 930}, (560, 860, "center"), "compact"),
+        "1:1": (1080, 1080, ("fill",), {"fill": 700}, {"fill": 930}, (760, 860, "center"), "compact"),
         "16:9": (1920, 1080, ("fill",), {"fill": 900}, {"fill": 1000}, (540, 900, "left"), "compact"),
     }
     for r, exp in expected.items():

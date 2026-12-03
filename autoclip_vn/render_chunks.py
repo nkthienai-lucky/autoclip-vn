@@ -78,8 +78,10 @@ def plan_chunks(plan: EditPlan, max_s: float = CHUNK_MAX_S) -> list[Chunk]:
     for a, b in zip(hard_sorted, hard_sorted[1:]):
         if b <= a:
             continue
-        parts = math.ceil((b - a) / cap)
-        bounds += [a + round(i * (b - a) / parts) for i in range(parts)]
+        k = a
+        while k < b:
+            bounds.append(k)
+            k += cap
     bounds.append(n)
     return [Chunk(i, a / fps, b / fps, b - a) for i, (a, b) in enumerate(zip(bounds, bounds[1:]))]
 

@@ -187,13 +187,29 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
     return {"plan": plan, "ass": ass, "gfx": gfx, "out_dir": out_dir, "card": card}
 
 
+_REAL_RENDER = render
+
+
+def _render_video(ctx: Ctx, plan: EditPlan, src_w: int, src_h: int, ass: Path, out: Path, gfx: Graphics,
+                  gfx_dir: Path) -> Path:
+    if render is not _REAL_RENDER or ctx.store is None or not ctx.source_fp:
+        return render(plan, src_w, src_h, ass, out, gfx)
+    from .. import render_chunks
+
+    return render_chunks.render_incremental(
+        plan, src_w, src_h, out, store=ctx.store, source_fp=ctx.source_fp,
+        gfx_dir=gfx_dir, ratio="9:16", tracer=trace.Tracer(),
+    ).video
+
+
 def render_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
     g = ctx.results["subtitles_gfx"]
     plan, out_dir, card = g["plan"], g["out_dir"], g["card"]
     with trace.current().stage("10_render"):
         console.print(f"[cyan]Render[/] {len(plan.clips)} shot, {plan.duration:.1f}s…")
-        video = render(plan, src.width, src.height, g["ass"], out_dir / "video.mp4", g["gfx"])
+        video = _render_video(ctx, plan, src.width, src.height, g["ass"], out_dir / "video.mp4", g["gfx"],
+                              out_dir / "gfx")
         extract_cover(video, min(2.0, card.end / 2), out_dir / "cover.jpg")
     return {"video": video}
 

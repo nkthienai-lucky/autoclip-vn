@@ -496,3 +496,83 @@ def test_rerender_replan_goes_through_store(tmp_path, monkeypatch):
     for end in (20.0, 22.0, 20.0, 22.0):
         P.rerender(tmp_path, {"segments": [{"id": "s1", "start": 10.0, "end": end}]})
     assert calls == [20.0, 22.0]  # (10, 22) là cửa sổ gốc nhưng chưa từng qua Store: tính một lần
+
+
+def test_dragging_segment_end_keeps_leading_chunk_keys():
+    """Kéo điểm ra của đoạn 2 dài thêm 5s: các khối đầu neo theo đầu đoạn nên giữ nguyên khoá cache."""
+    base = _plan(windows=((10.0, 18.0), (30.0, 46.0)), hook_end=5.5,
+                 lines=[LyricLine(text="Một", start=9.0, end=11.0)])
+    extended = _plan(windows=((10.0, 18.0), (30.0, 51.0)), hook_end=5.5,
+                     lines=[LyricLine(text="Một", start=9.0, end=11.0)])
+    kb, ke = _keys(base), _keys(extended)
+    # Đoạn 1 (0..8s): [0, 5.5), [5.5, 8); Đoạn 2 (8..24s vs 8..29s): khối đầu [8, 18) giữ nguyên ranh giới và khoá
+    assert len(kb) == 4 and len(ke) == 5
+    assert kb[:3] == ke[:3]
+
+
+@needs_ffmpeg
+def test_libass_path_with_quotes_and_colons(tmp_path):
+    """render._q xử lý được đường dẫn có dấu nháy đơn, hai chấm, khoảng trắng và tiếng Việt."""
+    from autoclip_vn import render
+    from autoclip_vn.config import FONTS_DIR
+
+    d = tmp_path / "don't:break [việt],1"
+    d.mkdir()
+    ass = d / "sub's:1.ass"
+    sub = _plan(windows=((0.0, 1.0),), hook_end=0.0, lines=[LyricLine(text="Thử nháy đơn", start=0.0, end=1.0)])
+    from autoclip_vn.subtitles import write_ass
+
+    write_ass(sub, ass)
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=black:s=160x120:r=1:d=1",
+         "-vf", f"ass={render._q(ass)}:fontsdir={render._q(FONTS_DIR)}", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
+
+@needs_ffmpeg
+def test_chorus_job_populates_chunk_store_for_first_rerender(tmp_path, monkeypatch):
+    """Job chorus gốc render qua render_incremental nên lần sửa đầu tiên (đổi caption) encode 0 khối."""
+    import autoclip_vn.pipeline as P
+    from autoclip_vn import engine, settings
+    from autoclip_vn.concepts import chorus
+    from autoclip_vn.models import AudioAnalysis, MediaIndex, SourceInfo
+    from autoclip_vn.sched import LeaseClient
+    from autoclip_vn.studio import db
+    from tests.engine_stubs import budget
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(settings, "DATA", data)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", data / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+    monkeypatch.setattr(engine, "LeaseClient", lambda p: LeaseClient(p, budget()))
+    monkeypatch.setattr(RC, "video_encoder_args", lambda: list(X264))
+
+    work_dir = tmp_path / "work"
+    sdir = work_dir / "src1"
+    sdir.mkdir(parents=True)
+    src = sdir / "source.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=12",
+                    "-f", "lavfi", "-i", "sine=f=440:d=12:sample_rate=48000", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)], check=True)
+    info = SourceInfo(id="src1", title="Test", uploader="Up", video_path=str(src), duration=12.0,
+                      width=640, height=360, fps=30.0, fp=RC.source_fingerprint(src))
+    from autoclip_vn import ingest as ingest_mod, llm
+    from autoclip_vn.analysis import lyrics as lyrics_mod
+
+    monkeypatch.setattr(ingest_mod, "ingest", lambda source, root, report=None: (info, sdir))
+    monkeypatch.setattr(engine, "_compute_index", lambda i, w: MediaIndex(
+        version=2, source=i, audio=AudioAnalysis(tempo=120.0, beats=[], downbeats=[], grid_step=0.5,
+                                                 energy=[0.0] * 24, repetition=[0.0] * 24)))
+    monkeypatch.setattr(chorus, "select_window", lambda *a, **k: Window(start=0.0, end=8.0, score=1.0))
+    monkeypatch.setattr(P, "plan_clips", lambda v, w, box=None, offset=0.0, prefix="c", single_pass=False: (
+        [Clip(id=f"{prefix}1", src_in=w.start, src_out=w.end, start=offset, crop=Crop(mode="center"))], []))
+    monkeypatch.setattr(lyrics_mod, "transcribe_words_ex", lambda *a, **k: ([], "cpu"))
+    monkeypatch.setattr(chorus, "write_copy", lambda cfg, t, u, s: llm.fallback_copy(t, u, [x["label"] for x in s]))
+
+    res = engine.run_job("chorus", str(src), {"work_dir": str(work_dir), "out_dir": str(tmp_path / "out"),
+                                               "duration": 10.0, "segments": 1, "lyrics": False})
+    re_res = P.rerender(Path(res["out_dir"]), {"caption": "Caption sửa lần đầu"})
+    assert re_res["chunks"]["encoded"] == 0
+    assert re_res["chunks"]["audio_cached"] is True
