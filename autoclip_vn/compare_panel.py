@@ -172,7 +172,7 @@ class ComparePanel:
 
 def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:
     return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps),
-            "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p",
             *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)]
 
 

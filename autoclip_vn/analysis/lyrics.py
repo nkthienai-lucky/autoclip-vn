@@ -122,6 +122,64 @@ def _cpu_kwargs(dev: str) -> dict:
     return {"cpu_threads": n} if dev == "cpu" and n > 0 else {}
 
 
+_CPU_WHISPER_LOCK = None
+
+
+def _whisper_lock():
+    global _CPU_WHISPER_LOCK
+    if _CPU_WHISPER_LOCK is None:
+        import threading
+
+        _CPU_WHISPER_LOCK = threading.Lock()
+    return _CPU_WHISPER_LOCK
+
+
+_CPU_WHISPER_LRU: tuple[tuple[str, str, int], object] | None = None
+
+
+def _get_whisper_model(model_size: str, dev: str, ctype: str):
+    """Chỉ cache model LRU-1 trên CPU (tránh nạp lại nhiều lần); không giữ CUDA VRAM giữa các job."""
+    from faster_whisper import WhisperModel
+
+    kw = _cpu_kwargs(dev)
+    if dev != "cpu":
+        try:
+            return WhisperModel(model_size, device=dev, compute_type=ctype, local_files_only=True, **kw)
+        except Exception:  # noqa: BLE001
+            return WhisperModel(model_size, device=dev, compute_type=ctype, **kw)
+
+    key = (model_size, ctype, int(kw.get("cpu_threads", 0)))
+    global _CPU_WHISPER_LRU
+    with _whisper_lock():
+        if _CPU_WHISPER_LRU is not None and _CPU_WHISPER_LRU[0] == key:
+            return _CPU_WHISPER_LRU[1]
+        try:
+            m = WhisperModel(model_size, device="cpu", compute_type=ctype, local_files_only=True, **kw)
+        except Exception:  # noqa: BLE001
+            m = WhisperModel(model_size, device="cpu", compute_type=ctype, **kw)
+        _CPU_WHISPER_LRU = (key, m)
+        return m
+
+
+def _load_whisper_audio(wav: Path):
+    if wav.suffix.lower() == ".wav":
+        try:
+            import numpy as np
+            import soundfile as sf
+
+            audio, sr = sf.read(str(wav), dtype="float32")
+            if sr == 16000:
+                if audio.ndim > 1:
+                    audio = audio.mean(axis=1)
+                return np.ascontiguousarray(audio, dtype=np.float32)
+        except Exception:  # noqa: BLE001
+            pass
+    import librosa
+
+    audio, _ = librosa.load(str(wav), sr=16000, mono=True)  # tránh đọc qua PyAV
+    return audio
+
+
 def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto") -> list[Word]:
     return words_from_whisper_ex(wav, model_size, device)[0]
 
@@ -129,7 +187,6 @@ def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "aut
 def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "auto") -> tuple[list[Word], str]:
     """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Trả (từ, thiết bị THỰC SỰ dùng: 'cuda' | 'cpu')."""
     preload_cuda_libs()
-    from faster_whisper import WhisperModel
 
     from ..config import torch_device
 
@@ -137,12 +194,12 @@ def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "
         device = torch_device()
     attempts = [("cuda", "float16"), ("cpu", "int8")] if device == "cuda" else [("cpu", "int8")]
     last_err: Exception | None = None
+    audio = None
     for dev, ctype in attempts:
         try:
-            model = WhisperModel(model_size, device=dev, compute_type=ctype, **_cpu_kwargs(dev))
-            import librosa
-
-            audio, _ = librosa.load(str(wav), sr=16000, mono=True)  # tránh đọc qua PyAV
+            model = _get_whisper_model(model_size, dev, ctype)
+            if audio is None:
+                audio = _load_whisper_audio(wav)
             segments, _ = model.transcribe(
                 audio, language="vi", word_timestamps=True, vad_filter=True,
                 condition_on_previous_text=False, beam_size=5,

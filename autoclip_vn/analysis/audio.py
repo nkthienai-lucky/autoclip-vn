@@ -62,13 +62,34 @@ def repetition_curve(features: np.ndarray, min_lag: int = 8) -> np.ndarray:
     return _normalize(rep)
 
 
+def _fast_load_wav(wav_path: Path, target_sr: int) -> tuple[np.ndarray, int]:
+    import librosa
+
+    if wav_path.suffix.lower() == ".wav":
+        try:
+            import soundfile as sf
+
+            y, sr = sf.read(str(wav_path), dtype="float32")
+            if y.ndim > 1:
+                y = y.mean(axis=1)
+            if sr == target_sr:
+                return np.ascontiguousarray(y, dtype=np.float32), sr
+        except Exception:  # noqa: BLE001
+            pass
+    return librosa.load(str(wav_path), sr=target_sr, mono=True)
+
+
 def analyze_audio(wav_path: Path, sr: int = 22050) -> AudioAnalysis:
     import librosa
 
-    y, sr = librosa.load(str(wav_path), sr=sr, mono=True)
+    y, sr = _fast_load_wav(wav_path, sr)
     duration = len(y) / sr
 
-    onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP)
+    S_pow = np.abs(librosa.stft(y, n_fft=2048, hop_length=HOP)) ** 2
+    mel = librosa.feature.melspectrogram(S=S_pow, sr=sr, hop_length=HOP)
+    S_db = librosa.power_to_db(mel, ref=np.max)
+
+    onset_env = librosa.onset.onset_strength(S=S_db, sr=sr, hop_length=HOP)
     tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP)
     tempo = float(np.atleast_1d(tempo)[0])
     beat_frames = np.asarray(beat_frames, dtype=int)
@@ -76,13 +97,13 @@ def analyze_audio(wav_path: Path, sr: int = 22050) -> AudioAnalysis:
     strength = onset_env[np.clip(beat_frames, 0, len(onset_env) - 1)] if len(beat_frames) else np.array([])
     downbeats = pick_downbeats(beat_times, strength)
 
-    rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
+    rms = librosa.feature.rms(S=np.sqrt(S_pow))[0]
     rms_t = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=HOP)
     energy = _normalize(to_grid(rms_t, rms, duration))
 
     if len(beat_frames) >= 16:
         chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP)
-        mfcc = librosa.feature.mfcc(y=y, sr=sr, hop_length=HOP, n_mfcc=13)
+        mfcc = librosa.feature.mfcc(S=S_db, sr=sr, n_mfcc=13)
         feats = np.vstack([chroma, _normalize(mfcc) * 0.5])
         sync = librosa.util.sync(feats, beat_frames, aggregate=np.median)
         stacked = librosa.feature.stack_memory(sync, n_steps=4, mode="edge")

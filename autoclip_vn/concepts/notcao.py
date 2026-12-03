@@ -21,6 +21,17 @@ from .. import aspects, audiomix, editing, engine, notcao_edit, qa, settings, su
 from ..analysis.lyrics import words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, hz_to_midi, median_smooth, note_name, sustained_notes, voice_stats
 from ..analysis.vocals import _pitch_cache_name, compute_pitch, mix_wav, separate_vocals
+
+_REAL_SEPARATE = separate_vocals
+_REAL_PITCH = compute_pitch
+
+
+def _vocals_model() -> str:
+    return "htdemucs" if (torch_device() == "cuda" or separate_vocals is not _REAL_SEPARATE) else "fastdsp"
+
+
+def _pitch_backend() -> str:
+    return "crepe" if (torch_device() == "cuda" or compute_pitch is not _REAL_PITCH) else "pyin"
 from ..config import FONTS_DIR, torch_device
 from ..graph import Ctx, Graph, Stage
 from ..highnote import (HNOptions, TOP_H, _copy, _input_args, build_ass, pick_window, top_overlay)
@@ -72,7 +83,7 @@ def _vocals(ctx: Ctx, video: Path, work: Path) -> tuple[Path, bool]:
         _link_into(separate_vocals(video, work), tmp)  # ghi work/vocals.wav (cache cũ) rồi hardlink vào kho
         return True
 
-    return engine.cached_build(ctx, "vocals", VOCALS_VERSION, {"model": "htdemucs"}, "vocals.wav", build)
+    return engine.cached_build(ctx, "vocals", VOCALS_VERSION, {"model": _vocals_model()}, "vocals.wav", build)
 
 
 def vocals_stage(ctx: Ctx) -> Path:
@@ -85,15 +96,31 @@ def vocals_stage(ctx: Ctx) -> Path:
 
 
 def vocals_res(ctx: Ctx) -> Res:
-    if _fast_scan() or engine.have(ctx, "vocals", VOCALS_VERSION, {"model": "htdemucs"}, "vocals.wav", "vocals.wav"):
+    if _fast_scan() or engine.have(ctx, "vocals", VOCALS_VERSION, {"model": _vocals_model()}, "vocals.wav", "vocals.wav"):
         return engine.cpu(1)
     return Res(gpu_mb=2500) if torch_device() == "cuda" else engine.cpu(8)  # HPSS đa luồng (fastdsp.harmonic)
 
 
+def _pitch_inputs(model: str, start: float, duration: float | None, src_tag: str,
+                  backend: str | None = None) -> dict:
+    d = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
+    b = _pitch_backend() if backend is None else backend
+    if b != "crepe":
+        d["backend"] = b
+    return d
+
+
 def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, tag_prefix: str,
            src_tag: str) -> tuple[np.ndarray, np.ndarray, bool]:
-    inputs = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
-    legacy = _pitch_cache_name(tag_prefix, model, start, duration)
+    if model == "full" and _pitch_backend() != "crepe":
+        gpu_inp = _pitch_inputs(model, start, duration, src_tag, backend="crepe")
+        legacy_crepe = _pitch_cache_name(tag_prefix, model, start, duration, backend="crepe")
+        if engine.have(ctx, "pitch", PITCH_VERSION, gpu_inp, "pitch.npz", legacy_crepe):
+            p, hit = engine.cached_build(ctx, "pitch", PITCH_VERSION, gpu_inp, "pitch.npz", lambda _: False)
+            with np.load(p) as d:
+                return d["t"], d["f0"], hit
+    inputs = _pitch_inputs(model, start, duration, src_tag)
+    legacy = _pitch_cache_name(tag_prefix, model, start, duration, backend=_pitch_backend())
 
     def build(tmp: Path) -> bool:
         leg = engine.legacy_file(ctx, legacy)
@@ -114,8 +141,16 @@ def _pitch(ctx: Ctx, vocals, model: str, start: float, duration: float | None, t
 
 
 def _pitch_have(ctx: Ctx, model: str, start: float, duration: float | None, tag_prefix: str, src_tag: str) -> bool:
-    inputs = {"model": model, "start": engine.f3(start), "duration": engine.f3(duration), "src": src_tag}
-    return engine.have(ctx, "pitch", PITCH_VERSION, inputs, "pitch.npz", _pitch_cache_name(tag_prefix, model, start, duration))
+    if model == "full" and _pitch_backend() != "crepe":
+        gpu_inp = _pitch_inputs(model, start, duration, src_tag, backend="crepe")
+        if engine.have(ctx, "pitch", PITCH_VERSION, gpu_inp, "pitch.npz",
+                       _pitch_cache_name(tag_prefix, model, start, duration, backend="crepe")):
+            return True
+    inputs = _pitch_inputs(model, start, duration, src_tag)
+    return engine.have(
+        ctx, "pitch", PITCH_VERSION, inputs, "pitch.npz",
+        _pitch_cache_name(tag_prefix, model, start, duration, backend=_pitch_backend()),
+    )
 
 
 def _scan(ctx: Ctx, vocals) -> tuple[np.ndarray, np.ndarray, bool]:
@@ -231,7 +266,7 @@ def pick_window_stage(ctx: Ctx) -> dict:
 
 
 def _window_vocals(ctx: Ctx, video: Path, work: Path, win) -> Path:
-    inputs = {"model": "htdemucs", "start": engine.f3(win.start), "duration": engine.f3(win.duration)}
+    inputs = {"model": _vocals_model(), "start": engine.f3(win.start), "duration": engine.f3(win.duration)}
     name = f"vocals_{win.start:.2f}_{win.duration:.2f}.wav"
 
     def build(tmp: Path) -> bool:

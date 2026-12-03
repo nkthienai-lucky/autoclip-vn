@@ -249,7 +249,7 @@ def panel_workers(n_frames: int) -> int:
 def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:
     extra = os.environ.get("AUTOCLIP_PANEL_TEST_FFMPEG_EXTRA", "").split()  # chỉ dùng trong test (ép ffmpeg lỗi)
     return ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{PW}x{PH}",
-            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", *extra,
+            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", *extra,
             *(["-threads", str(nthreads)] if nthreads > 0 else []), str(out)]
 
 

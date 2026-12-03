@@ -19,10 +19,11 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import aspects, media, trace
+from . import aspects, media, threads, trace
 from .config import video_encoder_args, x264_args
 from .editing import EditError
 from .models import Clip, EditPlan
@@ -363,18 +364,31 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
         enc = encoder_id(venc)
         return [chunk_inputs(plan, c, a, s, gfx_hash, source_fp, enc) for c, s in zip(chunks, asses)]
 
+    def _chunk_workers(venc: list[str], miss_n: int) -> tuple[int, int | None]:
+        if "libx264" not in venc or miss_n < 2:
+            return 1, None
+        cap = threads.effective() or (os.cpu_count() or 1)
+        if cap < 4:
+            return 1, None
+        workers = min(miss_n, 3 if cap >= 6 else 2)
+        return workers, max(1, cap // workers)
+
     def encode_all(venc: list[str]) -> list[tuple[Path, dict]]:
-        res = []
-        for c, s, inputs in zip(chunks, asses, specs(venc)):
+        items = list(zip(chunks, asses, specs(venc)))
+        miss_n = sum(1 for _, _, inputs in items if store.find(source_fp, "vchunk", RENDER_VERSION, inputs, "chunk.ts") is None)
+        workers, t_cap = _chunk_workers(venc, miss_n)
+
+        def one(item: tuple[Chunk, str, dict]) -> tuple[Path, dict]:
+            c, s, inputs = item
             key = chunk_key(inputs)
             hit = [True]
 
-            def build(tmp: Path, c=c, s=s) -> None:
+            def build(tmp: Path) -> None:
                 hit[0] = False
                 ass_p = tmp.with_suffix(".ass")
                 ass_p.write_text(s, encoding="utf-8")
                 media.run(build_command(plan, src_w, src_h, ass_p, tmp, gfx, aspect=a, span=(c.t0, c.t1),
-                                        with_audio=False, venc=venc))
+                                        with_audio=False, venc=venc, threads_cap=t_cap))
                 got = _packets(tmp)
                 if got != c.frames:  # không kiểm được hoặc thiếu/thừa khung: không bao giờ cache
                     raise ChunkVerifyError(f"Khối {c.index}: {got if got is not None else 'không đếm được'} "
@@ -382,9 +396,13 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
 
             t = time.perf_counter()
             p = store.get_or_build(source_fp, "vchunk", RENDER_VERSION, inputs, build, filename="chunk.ts")
-            res.append((p, {"index": c.index, "key": key, "cached": hit[0],
-                            "seconds": round(time.perf_counter() - t, 2)}))
-        return res
+            return p, {"index": c.index, "key": key, "cached": hit[0],
+                       "seconds": round(time.perf_counter() - t, 2)}
+
+        if workers <= 1:
+            return [one(it) for it in items]
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return list(ex.map(one, items))
 
     venc = video_encoder_args()
 
