@@ -169,6 +169,14 @@ def out_dir_busy(out_dir: str, exclude: int | None = None) -> bool:
         return row is not None
 
 
+def pending_job(kind: str, out_dir: str) -> int | None:
+    """Job cùng loại, cùng thư mục kết quả đang chờ hoặc đang chạy (để không xếp trùng)."""
+    with _lock:
+        row = conn().execute("SELECT id FROM jobs WHERE kind=? AND out_dir=? AND status IN ('queued','running') "
+                             "ORDER BY id LIMIT 1", (kind, out_dir)).fetchone()
+        return int(row["id"]) if row else None
+
+
 def reset_orphans() -> None:
     """Job đang chạy khi server tắt đột ngột -> kill tiến trình con còn sống rồi đánh dấu lỗi."""
     import signal

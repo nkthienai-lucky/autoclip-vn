@@ -216,3 +216,27 @@ def check_renderable(state: dict) -> None:
     for n, c in enumerate(state["cues"], 1):
         if c["start"] >= total or c["end"] > total + _CUE_SLACK:
             raise ValueError(f"Lời #{n}: nằm ngoài độ dài video ({total:.1f}s)")
+
+
+EXPORT_RATIOS = ("4:5", "1:1", "16:9")  # 9:16 là video.mp4, do render dựng
+
+
+def clean_ratios(v, name: str = "ratios", allow_empty: bool = False) -> list[str]:
+    """Danh sách tỉ lệ cần xuất, bỏ trùng, giữ thứ tự."""
+    if not isinstance(v, (list, tuple)) or len(v) > len(EXPORT_RATIOS) or not (v or allow_empty):
+        raise ValueError(f"{name}: phải là danh sách tối đa {len(EXPORT_RATIOS)} tỉ lệ (4:5, 1:1, 16:9)")
+    for r in v:
+        if not isinstance(r, str) or r not in EXPORT_RATIOS:
+            raise ValueError(f"{name}: tỉ lệ phải thuộc 4:5, 1:1 hoặc 16:9 (9:16 là video.mp4), nhận {str(r)[:20]!r}")
+    return list(dict.fromkeys(v))
+
+
+def clean_export(body) -> list[str]:
+    """Body của yêu cầu xuất: `ratios` (danh sách) hoặc `ratio` (kiểu cũ); không có thì 1:1."""
+    if not isinstance(body, dict) or set(body) - {"ratio", "ratios"}:
+        raise ValueError("Yêu cầu xuất chỉ nhận ratio hoặc ratios")
+    if "ratio" in body and "ratios" in body:
+        raise ValueError("ratio và ratios không dùng cùng lúc")
+    if "ratios" in body:
+        return clean_ratios(body["ratios"])
+    return clean_ratios([body.get("ratio", "1:1")], "ratio")

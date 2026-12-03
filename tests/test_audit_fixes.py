@@ -292,9 +292,9 @@ def stub_render(monkeypatch, tmp_path):
         out.write_bytes(b"v"), render_chunks.RenderReport(video=out))[1])
     monkeypatch.setattr(P, "extract_cover", lambda *a, **k: None)
     monkeypatch.setattr(P.qa, "check", lambda *a, **k: {"ok": True})
-    monkeypatch.setattr(P, "hook_card", lambda c, b, p: (None, 0))
-    monkeypatch.setattr(P, "frame_overlay", lambda b, p: None)
-    monkeypatch.setattr(P, "stack_mask", lambda p: None)
+    monkeypatch.setattr(P, "hook_card", lambda c, b, p, **k: (None, 0))
+    monkeypatch.setattr(P, "frame_overlay", lambda b, p, **k: None)
+    monkeypatch.setattr(P, "stack_mask", lambda p, **k: None)
     monkeypatch.setattr(P, "write_ass", lambda plan, p: p)
     return calls
 

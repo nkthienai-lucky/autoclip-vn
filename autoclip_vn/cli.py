@@ -184,6 +184,43 @@ def edit(
         fail(str(e))
 
 
+@app.command("export")
+def export_cmd(
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả"),
+    ratio: list[str] = typer.Option([], "--ratio", help="4:5 | 1:1 | 16:9, lặp được"),
+) -> None:
+    """Xuất thêm tỉ lệ khác (có plan.json: bố cục riêng; không có: nền mờ)."""
+    from .studio.runner import run_export
+
+    if not out_dir.is_dir():
+        typer.echo(f"Lỗi: không có thư mục {out_dir}", err=True)
+        raise typer.Exit(2)
+    try:
+        res = run_export(out_dir, ratio)
+    except (OSError, ValueError, RuntimeError) as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    for w in res.get("warnings", []):
+        typer.echo(f"Cảnh báo: {w}", err=True)
+    for f in res["files"]:
+        typer.echo(f"{f['ratio']}: {out_dir / f['file']}{' (khối dùng cache)' if f['cached'] else ''}")
+        for issue in f["qa"].get("issues", []):
+            typer.echo(f"  QA: {issue}")
+
+
+@app.command("proxy")
+def proxy_cmd(out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json")) -> None:
+    """Dựng proxy 360p của nguồn để xem thử khi chỉnh."""
+    from .proxy import proxy_for_project
+
+    try:
+        path = proxy_for_project(out_dir)
+    except (OSError, ValueError, RuntimeError) as e:
+        typer.echo(f"Lỗi: {e}", err=True)
+        raise typer.Exit(2)
+    typer.echo(f"Proxy: {path}")
+
+
 @app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", help="0.0.0.0 để mở ra mạng/server (nên đặt access_token)"),

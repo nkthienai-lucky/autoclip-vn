@@ -448,10 +448,10 @@ def test_export_aspects_real_ffmpeg(tmp_path):
                                                   crop=Crop(mode="center"))])])
     (d / "plan.json").write_text(plan.model_dump_json(), encoding="utf-8")
     files = P.export_aspects(d, ["1:1"])
-    assert files == [{"ratio": "1:1", "file": "video_1x1.mp4", "chunks": files[0]["chunks"]}]
+    assert [(f["ratio"], f["file"]) for f in files] == [("1:1", "video_1x1.mp4")]
     info = media.video_info(d / "video_1x1.mp4")
     assert (info["width"], info["height"]) == (1080, 1080)
-    assert sorted(p.name for p in d.iterdir()) == [".locks", "plan.json", "video_1x1.mp4"]  # gfx tạm đã dọn
+    assert sorted(p.name for p in d.iterdir()) == [".locks", "exports.json", "plan.json", "video_1x1.mp4"]  # gfx tạm đã dọn
     assert P.export_aspects(d, ["1:1"])[0]["chunks"]["encoded"] == 0
 
 
@@ -551,7 +551,7 @@ def test_render_and_export_wait_for_lock_held_elsewhere(client, project, stub_re
     try:
         monkeypatch.setattr(P, "LOCK_WAIT_S", 0.3)
         for call in (lambda: P.rerender(d, {"caption": "x"}), lambda: P.export_aspects(d, ["1:1"]),
-                     lambda: runner.run_export(d, "1:1")):
+                     lambda: runner.run_export(d, ["1:1"])):
             with pytest.raises(RuntimeError, match="đang được render"):
                 call()
         assert (d / "plan.json").read_bytes() == before and stub_render == []

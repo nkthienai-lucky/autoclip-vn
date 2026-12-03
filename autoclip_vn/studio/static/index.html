@@ -183,7 +183,7 @@ $('#go').onclick=async()=>{
 };
 
 // ----- Hàng đợi -----
-const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ'};
+const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ',proxy:'Proxy xem thử'};
 const ST={queued:'Chờ',running:'Đang chạy',done:'Xong',failed:'Lỗi',canceled:'Đã huỷ'};
 const fmt=s=>s>=60?`${Math.floor(s/60)}p${String(Math.round(s%60)).padStart(2,'0')}s`:`${Math.round(s)}s`;
 const runsCache={};

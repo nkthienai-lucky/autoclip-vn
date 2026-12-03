@@ -22,17 +22,19 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from .. import settings
+from .. import aspects, pipeline, proxy, render_chunks
 from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
-from ..editing import plan_to_doc
+from ..editing import EditError, plan_to_doc
 from ..models import EditPlan
 from . import db, drafts
 from ..concepts import registry
-from .validate import check_renderable, check_source, clean_edits, clean_options, clean_state
+from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_options, clean_ratios,
+                       clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -224,7 +226,8 @@ def _public(j: dict) -> dict:
     j = dict(j)
     j["elapsed"] = round((j["finished"] or time.time()) - j["started"], 1) if j.get("started") else 0
     if j.get("result") and j["status"] == "done":
-        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "highest", "warnings", "window")}
+        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "files", "exports", "ready",
+                                                            "highest", "warnings", "window")}
     return j
 
 
@@ -421,10 +424,14 @@ def rerender(job_id: int, edits: dict):
     if not (d / "plan.json").exists():
         raise HTTPException(409, "Không có plan.json")
     try:
-        edits = clean_edits(edits)
+        edits = dict(edits)
+        extra = clean_ratios(edits.pop("aspects", []), "aspects", allow_empty=True)
+        options = {"edits": clean_edits(edits)}
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    jid = db.create("rerender", f"project:{job_id}", {"edits": edits}, out_dir=str(d), parent=job_id, title=d.name)
+    if extra:
+        options["aspects"] = extra
+    jid = db.create("rerender", f"project:{job_id}", options, out_dir=str(d), parent=job_id, title=d.name)
     return {"id": jid}
 
 
@@ -578,17 +585,103 @@ def load_draft(job_id: int, name: str, body: dict):
     return _apply(lambda: asdict(drafts.load_named(str(d), name, body["expect_rev"])))
 
 
-class ExportIn(BaseModel):
-    ratio: str = "1:1"
+# ---------- Xuất tỉ lệ khác, proxy xem thử ----------
+PLAN_KINDS = ("chorus", "single")  # concept luôn có plan.json: thiếu là mất artifact, không dựng bản nền mờ thay
+
+
+def _project_source(d: Path):
+    """(plan, Store, vân tay) của dự án có plan.json; thiếu/hỏng plan hoặc nguồn đã dọn -> 409."""
+    p = d / "plan.json"
+    if not p.is_file():
+        raise HTTPException(409, "Dự án này không có plan.json")
+    try:
+        plan = EditPlan.model_validate_json(p.read_bytes())
+    except ValueError as e:
+        raise HTTPException(409, "plan.json hỏng, hãy tạo lại video từ nguồn") from e
+    try:
+        store, fp = render_chunks.store_for(plan)
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+    return plan, store, fp
+
+
+@app.get("/api/aspects")
+def aspect_table():
+    return aspects.to_public()
+
+
+@app.get("/api/projects/{job_id}/aspects")
+def project_aspects(job_id: int):
+    return pipeline.aspect_status(_project_dir(job_id))
 
 
 @app.post("/api/projects/{job_id}/export")
-def export(job_id: int, body: ExportIn):
+def export(job_id: int, body: dict):
     d = _project_dir(job_id)
-    if body.ratio not in ("1:1", "4:5", "16:9"):
-        raise HTTPException(422, "ratio phải là 1:1, 4:5 hoặc 16:9")
-    jid = db.create("export", f"project:{job_id}", {"ratio": body.ratio}, out_dir=str(d), parent=job_id, title=d.name)
+    try:
+        ratios = clean_export(body)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    if (d / "plan.json").is_file():
+        _project_source(d)
+    elif db.get(job_id)["kind"] in PLAN_KINDS:
+        raise HTTPException(409, "Thiếu plan.json, hãy tạo lại video từ nguồn")
+    elif not (d / "video.mp4").is_file():
+        raise HTTPException(409, "Không còn video.mp4, hãy tạo lại video từ nguồn")
+    jid = db.create("export", f"project:{job_id}", {"ratios": ratios}, out_dir=str(d), parent=job_id, title=d.name)
     return {"id": jid}
+
+
+@app.post("/api/projects/{job_id}/proxy")
+def make_proxy(job_id: int):
+    d = _project_dir(job_id)
+    plan, store, fp = _project_source(d)
+    source = Path(plan.source_path)
+    if proxy.find(source, store, fp) is not None:
+        return {"ready": True}
+    try:
+        proxy.check_source(source)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    with db._lock:  # hai yêu cầu cùng lúc chỉ xếp một job
+        jid = db.pending_job("proxy", str(d)) or db.create("proxy", f"project:{job_id}", {}, out_dir=str(d),
+                                                           parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+_RANGE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
+
+
+def _range_ok(header: str, size: int) -> bool:
+    """Chỉ nhận đúng MỘT khoảng `bytes=a-b`, `a-` hoặc `-n` có phần giao với file."""
+    m = _RANGE.fullmatch(header.strip())
+    if not m:
+        return False
+    start, end = m.groups()
+    if start:
+        return int(start) < size and (not end or int(end) >= int(start))
+    return bool(end) and int(end) > 0 and size > 0
+
+
+@app.get("/api/projects/{job_id}/proxy.mp4")
+def proxy_file(job_id: int, request: Request):
+    """Đường dẫn suy ra từ plan.json của dự án; client không truyền được đường dẫn."""
+    plan, store, fp = _project_source(_project_dir(job_id))
+    missing = HTTPException(404, "Chưa có proxy xem thử, hãy dựng trước")
+    found = proxy.find(Path(plan.source_path), store, fp)
+    if found is None:
+        raise missing
+    real = found.resolve()
+    if store.root.resolve() not in real.parents:
+        raise missing
+    try:
+        st = real.stat()
+    except OSError as e:
+        raise missing from e
+    rng = request.headers.get("range")
+    if rng is not None and not _range_ok(rng, st.st_size):
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{st.st_size}"})
+    return FileResponse(real, media_type="video/mp4", stat_result=st, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/files/{job_id}/{name}")

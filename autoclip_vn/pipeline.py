@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,7 +20,7 @@ from . import editing, qa, trace
 from .analysis.faces import FaceSampler, plan_crop
 from .analysis.lyrics import transcribe_words, words_from_json3
 from .analysis.shots import detect_shots
-from .cachefs import dir_lock, plan_lock
+from .cachefs import atomic_replace, dir_lock, plan_lock
 from .media import extract_wav
 from .models import Clip, EditPlan, MediaIndex, Window, Word
 from .overlay import frame_overlay, hook_card, stack_mask
@@ -240,31 +242,96 @@ def output_lock(out_dir: Path) -> Iterator[None]:
         yield
 
 
+EXPORTS_FILE = "exports.json"  # {tỉ lệ: {file, plan_hash, built_at}}
+
+
+def ratio_file(ratio: str) -> str:
+    return "video.mp4" if ratio == "9:16" else f"video_{ratio.replace(':', 'x')}.mp4"
+
+
+def source_signature(out_dir: Path) -> str:
+    """Dấu của thứ bản xuất được dựng từ đó: băm plan.json; dự án không có plan thì kích thước + mtime video.mp4."""
+    out_dir = Path(out_dir)
+    try:
+        return hashlib.sha1((out_dir / "plan.json").read_bytes()).hexdigest()[:16]
+    except OSError:
+        pass
+    try:
+        st = (out_dir / "video.mp4").stat()
+    except OSError:
+        return ""
+    return f"video:{st.st_size}:{st.st_mtime_ns}"
+
+
+def read_exports(out_dir: Path) -> dict:
+    """exports.json; thiếu hoặc hỏng thì rỗng (plan cũ chưa có file này)."""
+    try:
+        data = json.loads((Path(out_dir) / EXPORTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def record_export(out_dir: Path, ratio: str, signature: str) -> None:
+    """Gọi trong `output_lock`, sau khi file xuất đã được ghi xong."""
+    data = read_exports(out_dir)
+    data[ratio] = {"file": ratio_file(ratio), "plan_hash": signature, "built_at": time.time()}
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    atomic_replace(Path(out_dir) / EXPORTS_FILE, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+
+def aspect_status(out_dir: Path) -> list[dict]:
+    """Trạng thái 4 tỉ lệ: `stale` = bản xuất được dựng từ plan (video) khác hiện tại hoặc không rõ nguồn gốc.
+    9:16 là video.mp4, luôn đi cùng plan."""
+    from . import aspects
+
+    out_dir = Path(out_dir)
+    exports, current = read_exports(out_dir), source_signature(out_dir)
+    rows = []
+    for a in aspects.ASPECTS.values():
+        name = ratio_file(a.ratio)
+        exists = (out_dir / name).is_file()
+        entry = exports.get(a.ratio)
+        stale = a.ratio != "9:16" and (entry.get("plan_hash") != current if entry else exists)
+        row = {"ratio": a.ratio, "w": a.w, "h": a.h, "exists": exists, "stale": stale, "layouts": list(a.layouts)}
+        if exists:
+            row["file"] = name
+        rows.append(row)
+    return rows
+
+
 def export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
     """Dựng thêm `video_<tỉ lệ>.mp4` từ plan.json (khối đã cache thì không encode lại)."""
     with output_lock(out_dir):
-        return _export_aspects(out_dir, ratios)
+        return export_plan_locked(out_dir, ratios)
 
 
-def _export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
+def export_plan_locked(out_dir: Path, ratios: list[str]) -> list[dict]:
+    """Như `export_aspects`, cho người gọi đã giữ `output_lock`."""
     from . import aspects, render_chunks
     from .media import video_info
 
     out_dir = Path(out_dir)
     tr = trace.current()
-    plan = EditPlan.model_validate_json((out_dir / "plan.json").read_text(encoding="utf-8"))
-    store, fp = render_chunks.store_for(plan)
+    data = (out_dir / "plan.json").read_bytes()
+    plan = EditPlan.model_validate_json(data)
+    signature = hashlib.sha1(data).hexdigest()[:16]
+    store, fp = render_chunks.store_for(plan)  # nguồn đã dọn -> EditError
     info = video_info(Path(plan.source_path))
     done = []
     for ratio in ratios:
-        out = out_dir / f"video_{ratio.replace(':', 'x')}.mp4"
+        a = aspects.get(ratio)
+        out = out_dir / ratio_file(ratio)
         # gfx theo tỉ lệ vẽ vào thư mục tạm: gfx/ của bản 9:16 không được dùng lẫn cho khung khác.
         with tempfile.TemporaryDirectory(prefix=".gfx-", dir=out_dir) as gdir:
             rep = render_chunks.render_incremental(aspects.plan_for(plan, ratio), info["width"], info["height"], out,
                                                    store=store, source_fp=fp, gfx_dir=Path(gdir), ratio=ratio,
                                                    tracer=tr)
-        done.append({"ratio": ratio, "file": out.name,
-                     "chunks": {"total": len(rep.chunks), "encoded": sum(1 for c in rep.chunks if not c["cached"])}})
+        report = qa.check(out, plan.duration, plan.loudness_lufs, size=(a.w, a.h))
+        record_export(out_dir, ratio, signature)
+        encoded = sum(1 for c in rep.chunks if not c["cached"])
+        done.append({"ratio": ratio, "file": out.name, "cached": encoded == 0,
+                     "chunks": {"total": len(rep.chunks), "encoded": encoded}, "qa": report})
     return done
 
 
@@ -283,7 +350,6 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
     An toàn: kiểm biên theo độ dài nguồn; video/plan chỉ được thay SAU khi render thành công.
     """
     from . import aspects, render_chunks
-    from .cachefs import atomic_replace
     from .media import video_info
 
     tr = trace.current()
@@ -308,16 +374,16 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
         gdir = out_dir / "gfx"
         gdir.mkdir(exist_ok=True)
         card = plan.hook_card
+        aspect = aspects.for_size(plan.width, plan.height)
         if card:
-            hook_card(card, plan.brand, gdir / "hook_card.png")
+            hook_card(card, plan.brand, gdir / "hook_card.png", aspect=aspect)
         else:
             (gdir / "hook_card.png").unlink(missing_ok=True)
-        frame_overlay(plan.brand, gdir / "frame.png")
-        stack_mask(gdir / "mask.png")
+        frame_overlay(plan.brand, gdir / "frame.png", aspect=aspect)
+        stack_mask(gdir / "mask.png", aspect=aspect)
 
-    ratio = aspects.for_size(plan.width, plan.height).ratio
     rep = render_chunks.render_incremental(plan, src_w, src_h, out_dir / "video.mp4", store=store, source_fp=fp,
-                                           gfx_dir=gdir, ratio=ratio, tracer=tr)  # ghi nguyên tử
+                                           gfx_dir=gdir, ratio=aspect.ratio, tracer=tr)  # ghi nguyên tử
     video = out_dir / "video.mp4"
     with tr.stage("6_qa"):
         # Chỉ khi render thành công mới cập nhật plan và xoá các bản xuất tỉ lệ khác (đã cũ).

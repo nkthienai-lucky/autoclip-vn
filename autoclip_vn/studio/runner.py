@@ -23,6 +23,7 @@ STAGES: dict[str, list[str]] = {
     **{c.kind: list(c.stages) for c in registry.all_concepts()},
     "rerender": ["1_ap_chinh_sua", "2_do_hoa_sub", "3_khoi_video", "4_am_thanh", "5_ghep", "6_qa"],
     "export": ["1_xuat"],
+    "proxy": ["1_proxy"],
 }
 ENGINE_KINDS = tuple(c.kind for c in registry.all_concepts())
 
@@ -35,23 +36,51 @@ def _emit(tag: str, payload) -> None:
     print(f"@@{tag} {json.dumps(payload, ensure_ascii=False)}", flush=True)
 
 
-def run_export(out_dir: Path, ratio: str) -> dict:
+BLUR_WARNING = "bố cục nền mờ — concept này chưa có bố cục riêng"
+
+
+def run_export(out_dir: Path, ratios: list[str]) -> dict:
+    """Xuất thêm tỉ lệ. Có plan.json: bố cục riêng từng tỉ lệ, render lũy tiến; không có: đặt video.mp4 lên nền mờ."""
+    from .. import pipeline as P
+    from .validate import clean_ratios
+
+    ratios = clean_ratios(ratios)
+    out_dir = Path(out_dir)
+    with P.output_lock(out_dir):
+        blur = not (out_dir / "plan.json").is_file()
+        files = _export_blur(out_dir, ratios) if blur else P.export_plan_locked(out_dir, ratios)
+    res = {"out_dir": str(out_dir), "files": files, "file": files[0]["file"], "ratio": files[0]["ratio"]}
+    if blur:
+        res.update(layout="blur", warnings=[BLUR_WARNING])
+    return res
+
+
+def _export_blur(out_dir: Path, ratios: list[str]) -> list[dict]:
+    """Đường cũ cho concept không có EditPlan. Người gọi giữ `output_lock`."""
+    from .. import aspects, qa
+    from .. import pipeline as P
     from ..config import run_with_encoder_fallback
+    from ..editing import EditError
+    from ..media import video_info
 
-    dims = {"1:1": (1080, 1080), "16:9": (1920, 1080), "4:5": (1080, 1350)}
-    if ratio not in dims:
-        raise ValueError(f"Tỉ lệ không hỗ trợ: {ratio}")
-    w, h = dims[ratio]
-    out = out_dir / f"video_{ratio.replace(':', 'x')}.mp4"
-    fc = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-          f"boxblur=30:3,eq=brightness=-0.2:saturation=0.7[bg];[b]scale=-2:{h}:flags=lanczos[fg];"
-          f"[bg][fg]overlay=(W-w)/2:0,format=yuv420p[v]")
     src = out_dir / "video.mp4"
-    from ..pipeline import output_lock
-
-    with output_lock(out_dir):
-        run_with_encoder_fallback(lambda enc, tmp: export_command(src, fc, enc, tmp), out)
-    return {"file": out.name, "ratio": ratio}
+    if not src.is_file():
+        raise EditError("Không còn video.mp4 để xuất; hãy tạo lại video từ nguồn")
+    signature = P.source_signature(out_dir)
+    duration = video_info(src)["duration"]
+    done = []
+    for ratio in ratios:
+        a = aspects.get(ratio)
+        w, h = a.w, a.h
+        out = out_dir / P.ratio_file(ratio)
+        fc = (f"[0:v]split[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+              f"boxblur=30:3,eq=brightness=-0.2:saturation=0.7[bg];[b]scale=-2:{h}:flags=lanczos[fg];"
+              f"[bg][fg]overlay=(W-w)/2:0,format=yuv420p[v]")
+        run_with_encoder_fallback(lambda enc, tmp, fc=fc: export_command(src, fc, enc, tmp), out)
+        report = qa.check(out, duration, size=(w, h))
+        P.record_export(out_dir, ratio, signature)
+        done.append({"ratio": ratio, "file": out.name, "cached": False, "qa": report})
+    return done
 
 
 def export_command(src, fc: str, enc: list[str], tmp) -> list[str]:
@@ -96,7 +125,10 @@ def main(job_id: int) -> int:
     if job is None:
         return 2
     kind, source, o = job["kind"], job["source"], dict(job["options"])
-    tracer = trace.Tracer(plan=STAGES.get(kind))
+    plan = STAGES.get(kind)
+    if kind == "rerender" and o.get("aspects"):
+        plan = [*plan, "1_xuat"]
+    tracer = trace.Tracer(plan=plan)
     tracer.sink = lambda ev: _emit_stage(ev, tracer)
     trace.use(tracer)
     try:
@@ -116,10 +148,23 @@ def main(job_id: int) -> int:
                     drafts.mark_plan(project, drafts.plan_fp(data))
 
             res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})), on_plan=mark)
+            if o.get("aspects"):  # xuất các tỉ lệ khác ngay sau bản 9:16, cùng tiến trình
+                try:
+                    with tracer.stage("1_xuat"):
+                        res["exports"] = run_export(Path(job["out_dir"]), o["aspects"])["files"]
+                except Exception as e:  # noqa: BLE001
+                    raise RuntimeError(f"Đã render xong bản 9:16 nhưng xuất tỉ lệ lỗi: {e}") from e
             title = Path(job["out_dir"]).name
         elif kind == "export":
             with tracer.stage("1_xuat"):
-                res = run_export(Path(job["out_dir"]), o.get("ratio", "1:1"))
+                res = run_export(Path(job["out_dir"]), o.get("ratios") or [o.get("ratio", "1:1")])
+            title = Path(job["out_dir"]).name
+        elif kind == "proxy":
+            from ..proxy import proxy_for_project
+
+            with tracer.stage("1_proxy"):
+                proxy_for_project(Path(job["out_dir"]))
+            res = {"out_dir": job["out_dir"], "ready": True}
             title = Path(job["out_dir"]).name
         else:
             raise ValueError(f"Loại job không hỗ trợ: {kind}")
