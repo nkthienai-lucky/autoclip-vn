@@ -28,7 +28,7 @@ def _fit(font, text: str, width: float) -> str:
         return text
     while font.getlength(text + "…") > width and len(text) > 4:
         text = text[:-1]
-    return text.rstrip(" ·-") + "…"
+    return text.rstrip(" ·-(") + "…"
 
 
 class ComparePanel:
@@ -40,7 +40,7 @@ class ComparePanel:
         self.y_hi = max(a.y_hi, b.y_hi)
         self.duration = a.duration
         self.f_note = F_XB(88)
-        self.f_val = F_XB(54)
+        self.f_val = F_XB(42)
         self.f_cap = F_B(21)
         self.f_tag = F_XB(22)
         self.bg = self._static()
@@ -95,14 +95,14 @@ class ComparePanel:
                 d.text((43, y - 12), nm, font=fl, fill=TEXT if is_c else MUTED)
 
         for i in (0, 1):
-            y0 = 1440 + i * 150
-            d.rounded_rectangle([(50, y0), (W - 50, y0 + 132)], radius=20, fill=PANEL,
+            y0 = 1436 + i * 150
+            d.rounded_rectangle([(50, y0), (W - 50, y0 + 136)], radius=20, fill=PANEL,
                                 outline=mix(LINE, COLORS[i], 0.30), width=2)
-            d.rounded_rectangle([(72, y0 + 20), (104, y0 + 52)], radius=10, fill=COLORS[i])
-            d.text((80, y0 + 21), "AB"[i], font=F_XB(22), fill=BG)
-            d.text((118, y0 + 23), _fit(F_B(24), self.labels[i], 340), font=F_B(24), fill=MUTED)
+            d.rounded_rectangle([(72, y0 + 16), (104, y0 + 48)], radius=10, fill=COLORS[i])
+            d.text((80, y0 + 17), "AB"[i], font=F_XB(22), fill=BG)
+            d.text((118, y0 + 19), _fit(F_B(24), self.labels[i], 340), font=F_B(24), fill=MUTED)
             for j, t in enumerate(("THẤP", "CAO NHẤT", "GIỮ HƠI")):
-                d.text((96 + j * 310, y0 + 100), t, font=F_B(18), fill=MUTED)
+                d.text((96 + j * 310, y0 + 105), t, font=F_B(18), fill=MUTED)
         d.rounded_rectangle([(50, 1752), (W - 50, 1760)], radius=4, fill=(28, 31, 56))
         return img
 
@@ -199,7 +199,7 @@ class ComparePanel:
                     (note_name(high.midi) if high else "–", HOT if (pk is not None and now >= pk.start) else TEXT),
                     (f"{hold:.1f}s" if hold else "–", TEXT)]
             for j, (v, c) in enumerate(vals):
-                dr.text((96 + j * 310, 1440 + i * 150 + 50), v, font=self.f_val, fill=c)
+                dr.text((96 + j * 310, 1436 + i * 150 + 54), v, font=self.f_val, fill=c)
 
         k = min(1.0, now / self.duration) if self.duration else 0.0
         if k > 0:
