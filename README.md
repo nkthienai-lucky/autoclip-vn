@@ -12,13 +12,10 @@ uv run autoclip-vn serve                      # http://127.0.0.1:8765 (chạy lo
 AUTOCLIP_TOKEN=matkhau uv run autoclip-vn serve --host 0.0.0.0   # chạy trên server, bắt buộc mã truy cập
 ```
 
-Tab **Tạo mới** (dán nhiều link một lúc, hoặc tải file lên) → **Hàng đợi** (tiến độ từng giai đoạn, log, huỷ/chạy lại)
-→ **Thư viện** (xem video, sửa hook/tiêu đề/lời/caption/thời gian từng đoạn rồi *Render lại*, xuất 1:1 / 4:5 / 16:9)
-→ **Cài đặt** (CPU/GPU, bộ mã hoá, LLM và nhận lời qua API ngoài, thương hiệu, mã truy cập).
-Dữ liệu ở `data/` (SQLite + settings.json, khoá API được che khi gửi ra giao diện). Bản CPU cho server: `Dockerfile`.
+Tab **Tạo mới** (nhiều concept: hai đoạn, một đoạn, đo nốt cao, bảng đỉnh nốt, video lời nhạc, so sánh giọng; nhạc nền/lồng tiếng/dịch phụ đề) → **Tìm nguồn** (tìm metadata YouTube, chấm điểm, luôn chờ duyệt) → **Hàng đợi** (tiến độ từng giai đoạn, log, huỷ/chạy lại) → **Thư viện** (xem video, sửa timeline, tải `.srt` đã dịch, xuất 1:1 / 4:5 / 16:9) → **Đăng & Lịch** (duyệt bản quyền bắt buộc, xuất gói ZIP sẵn sàng đăng, YouTube Shorts / TikTok) → **Cài đặt** (CPU/GPU, bộ mã hoá, LLM, STT, nhạc nền CC0, TTS, thương hiệu, mã truy cập).
+Dữ liệu ở `data/` (SQLite + `settings.json`, khoá API được che khi gửi ra giao diện; OAuth kết nối kênh đăng lưu riêng ở `data/secrets.json` mode `0600`). Bản CPU cho server: `Dockerfile`.
 
-**Chạy CPU thuần:** Cài đặt → Tính toán = *Chỉ CPU*, Quét nốt cao = *Nhanh*. Đo thực tế (bài 9 phút, 16 nhân):
-cache lạnh ~2 phút/video cho "Đo nốt cao"; GPU RTX 5060 ~45 giây.
+**Tối ưu CPU (cài *Chỉ CPU*, Quét nốt cao = *Nhanh*):** làm mờ nền 1/4 độ phân giải (PSNR ~48 dB), mã hoá khối song song tôn trọng giới hạn luồng, tái sử dụng STFT/mel và cache `WhisperModel` LRU-1 trên CPU. Đo lạnh trên CPU 16 luồng (`CUDA_VISIBLE_DEVICES=""`): `chorus` 40s giảm từ `107.0s -> 44.2s` (**2.42×**), sửa caption trên timeline `1.42s` (0 khối encode lại), xuất `4:5` `8.37s`. Chi tiết: `docs/superpowers/bench/final-cpu-results.md`.
 
 ## Cài đặt
 
@@ -94,6 +91,28 @@ uv run autoclip-vn notcao "LINK_VIDEO" --brand "Tên kênh"
 Luồng: tách giọng (Demucs htdemucs) → quét cao độ cả bài (torchcrepe tiny) → tìm nốt cao nhất được giữ
 (≥0,45s, sau ≥15s đầu bài) → chọn đoạn dẫn ~22s tới nốt đó, căn đầu câu hát → đo lại chính xác (crepe full)
 → cắt cảnh, crop → LLM viết hook/callout → vẽ panel (Pillow) → ghép ffmpeg → QA.
+
+## Âm thanh, nhạc nền, lồng tiếng & dịch phụ đề (D4)
+
+- **Chuẩn hoá âm lượng 2-pass `-14 LUFS`** (`audiomix.py`, đạt sai số ≤ ±1 LU và True Peak ≤ `-1.0 dBFS` qua `ebur128`).
+- **Nhạc nền có giấy phép** (`music_dir` trong Cài đặt, bảng `licenses.json` / `licenses.csv`): tự khớp vòng lặp, ducking theo giọng/tiếng clip gốc, tắt nhỏ cuối clip. Xem nhanh: `uv run autoclip-vn music list`.
+- **Lồng tiếng AI (TTS)**: chọn `espeak-ng`, `piper` (local) hoặc API tương thích OpenAI `/audio/speech`, tự chèn câu minh bạch giọng AI vào mô tả (`Giọng đọc AI...`). Thử nhanh: `uv run autoclip-vn tts say "Xin chào"`.
+- **Dịch phụ đề (LLM)** giữ nguyên dấu thời gian, xuất sidecar `.srt`/`.ass` với font phù hợp CJK/Thái/Ả Rập/RTL:
+  `uv run autoclip-vn translate out/<dự án> --to en,ja --burn en`.
+
+## Tìm nguồn (`discover`) & Đăng bài (`publish`) (D5 / D6)
+
+```bash
+uv run autoclip-vn discover search "nhạc acoustic việt" --min-views 10000
+uv run autoclip-vn discover approve 1 --kind chorus --ids 1,2 --yes
+
+uv run autoclip-vn publish create 1 --platform export
+uv run autoclip-vn publish approve 1 --copyright-ack
+uv run autoclip-vn publish export-pack 1   # tạo publish_pack_1.zip (video, cover, caption, .srt, metadata)
+```
+
+- Mọi kết quả tìm nguồn chỉ lấy metadata và lưu ở trạng thái chờ duyệt (không tự chạy job).
+- Mọi thao tác đóng gói ZIP hoặc đăng lên YouTube Shorts / TikTok bắt buộc qua bước duyệt + xác nhận bản quyền (`copyright_ack`). Khi bind `serve --host 0.0.0.0`, bắt buộc đặt `AUTOCLIP_TOKEN` / `access_token` (trừ khi truyền rõ `--allow-no-token`).
 
 ## Pipeline
 
