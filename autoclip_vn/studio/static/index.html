@@ -61,7 +61,7 @@ h3{margin:20px 0 10px;font-size:12px;color:var(--mute);text-transform:uppercase;
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:var(--r-md);border:1px solid rgba(251,191,36,.38);background:var(--warn-soft);color:#fde68a;margin-bottom:16px;font-size:13px}
 .grid{display:grid;gap:14px}
 .g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-.g3{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+.g3{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
 .g-stats{grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
 
 /* Concepts */
@@ -126,7 +126,8 @@ details.opt-group .opt-body{padding-bottom:14px}
 .btn.ghost:hover:not(:disabled){background:var(--bg-elevated);color:var(--text)}
 .btn.danger{background:var(--err-soft);color:#fca5a5;border-color:rgba(248,113,113,.32)}
 .btn.danger:hover:not(:disabled){background:#dc2626;color:#fff;border-color:#dc2626}
-.btn.sm{height:var(--h-sm);padding:0 11px;font-size:12.5px}
+.btn.sm{height:var(--h-sm);padding:0 10px;font-size:12.5px}
+.btn.ico-only{padding:0 8px}
 .btn.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .btn:disabled{opacity:.48;cursor:not-allowed;transform:none}
 
@@ -210,7 +211,8 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 /* Timeline Editor */
 .modal.ed{padding:0;background:var(--bg-canvas);backdrop-filter:none}
 .modal.ed .box{max-width:none;min-height:100vh;margin:0;border:0;border-radius:0;padding:0 18px 24px;background:var(--bg-canvas);box-shadow:none}
-.ed-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:10;background:rgba(9,10,15,.92);backdrop-filter:blur(10px);padding:10px 0;border-bottom:1px solid var(--border);margin:0 -2px}
+.ed-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:10;background:rgba(17,19,27,.94);backdrop-filter:blur(10px);padding:8px 0 12px;border-bottom:1px solid var(--border);margin:0}
+.modal.ed .ed-top{background:rgba(9,10,15,.92);padding:10px 0}
 .ed-title{margin:0;flex:1 1 200px;font-size:16px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ed-status{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.ed-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .revbox{display:inline-flex;gap:6px;align-items:center;padding:0 9px;height:var(--h-sm);border-radius:var(--r-pill);background:var(--bg-elevated);border:1px solid var(--border)}
@@ -433,11 +435,11 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div>
           <label for="pub_at">Hẹn giờ đăng (giờ địa phương)</label>
           <input id="pub_at" type="datetime-local">
-          <div class="row-inline" id="pub_at_chips" style="margin-top:6px">
-            <button type="button" class="pill" data-sched="1h">+1 giờ</button>
-            <button type="button" class="pill" data-sched="19h">19:00 hôm nay</button>
-            <button type="button" class="pill" data-sched="tmr">12:00 ngày mai</button>
-            <button type="button" class="pill" data-sched="clr">Xoá giờ</button>
+          <div class="row-inline" id="pub_at_chips" style="margin-top:6px;gap:5px">
+            <button type="button" class="pill" style="cursor:pointer" data-sched="1h">+1 giờ</button>
+            <button type="button" class="pill" style="cursor:pointer" data-sched="19h">19:00</button>
+            <button type="button" class="pill" style="cursor:pointer" data-sched="tmr">Ngày mai 12h</button>
+            <button type="button" class="pill" style="cursor:pointer" data-sched="clr">Xoá</button>
           </div>
         </div>
       </div>
@@ -1218,7 +1220,7 @@ function renderLib(){
     return `<div class="card lib-card"><div class="thumb" data-open="${p.id}" style="background-image:url('/files/${p.id}/cover.jpg?v=${p.version}')">${qaPill}<span class="thumb-play">${ico('play')}</span></div>
      <div class="meta"><div class="t" title="${esc(p.title)}">${esc(p.title)}</div><div class="hint" style="margin:0">${esc(KIND[p.kind]||p.kind)}${badges.length?' · '+badges.join(' · '):''}</div>
      ${srts?`<div class="row-inline">${srts}</div>`:''}
-     <div class="lib-actions"><button class="btn sm" data-open="${p.id}">${ico('edit')}Mở sửa</button><button class="btn sec sm" data-pub="${p.id}">${ico('calendar')}Đăng</button><button class="btn sec sm" data-cp="${p.id}" title="Sao chép caption">${ico('copy')}</button><a class="btn sec sm" href="/files/${p.id}/video.mp4" download title="Tải video MP4">${ico('download')}</a><button class="btn danger sm" data-del="${p.id}" title="Xoá vĩnh viễn">${ico('trash')}</button></div></div></div>`;
+     <div class="lib-actions"><button class="btn sm" data-open="${p.id}">${ico('edit')}Mở sửa</button><button class="btn sec sm" data-pub="${p.id}">${ico('calendar')}Đăng</button><button class="btn sec sm ico-only" data-cp="${p.id}" title="Sao chép caption">${ico('copy')}</button><a class="btn sec sm ico-only" href="/files/${p.id}/video.mp4" download title="Tải video MP4">${ico('download')}</a><button class="btn danger sm ico-only" data-del="${p.id}" title="Xoá vĩnh viễn">${ico('trash')}</button></div></div></div>`;
   }).join('');
 }
 async function loadLib(){
