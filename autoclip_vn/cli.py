@@ -354,6 +354,33 @@ def migrate(
 bench_app = typer.Typer(help="Đo chuẩn hiệu năng (ghi JSON vào docs/superpowers/bench/).")
 app.add_typer(bench_app, name="bench")
 
+tts_app = typer.Typer(help="Thử lồng tiếng AI (espeak-ng / piper / API).")
+app.add_typer(tts_app, name="tts")
+
+
+@tts_app.command("say")
+def tts_say(
+    text: str = typer.Argument(..., help="Văn bản cần đọc"),
+    lang: str = typer.Option("vi", "--lang", help="Mã ngôn ngữ (vi, en, …)"),
+    out: Path = typer.Option(Path("out/tts_say.wav"), "--out", help="Đường dẫn file WAV đầu ra"),
+) -> None:
+    """Tạo file WAV lồng tiếng theo cài đặt TTS hiện tại và in ghi chú giọng AI."""
+    import shutil
+    import tempfile
+
+    from . import settings, tts
+
+    cfg = settings.load()["tts"]
+    with tempfile.TemporaryDirectory(prefix=".tts-") as td:
+        res = tts.synthesize(text, lang, Path(td), cfg)
+        if res.wav is None:
+            typer.echo(f"Lỗi: {'; '.join(res.warnings) or 'không tổng hợp được giọng nói'}", err=True)
+            raise typer.Exit(1)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(res.wav, out)
+    console.print(f"Đã ghi [bold]{out}[/] (provider={res.provider}, {res.seconds}s)")
+    console.print(tts.AI_VOICE_NOTE)
+
 
 def _bench_guard(force: bool) -> None:
     from . import bench

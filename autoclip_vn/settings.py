@@ -28,11 +28,13 @@ DEFAULTS: dict[str, Any] = {
     "pitch_scan": "vocals",  # vocals (chính xác) | mix (nhanh, hợp CPU: bỏ Demucs khi quét)
     "llm": {"base_url": "", "api_key": "", "model": ""},
     "stt": {"provider": "local", "local_model": "medium", "base_url": "", "api_key": "", "model": "whisper-1"},
+    "tts": {"provider": "off", "voice": "", "model": "", "base_url": "", "api_key": "", "piper_model": "",
+            "fallback": "espeak"},
     "music": {"dir": "", "volume_db": -18},
     "brand": {"name": "TÊN KÊNH", "tagline": "ÂM NHẠC • SHOWBIZ • CONCERT"},
     "access_token": "",  # đặt khi mở ra mạng/server
 }
-SECRET_PATHS = ("llm.api_key", "stt.api_key", "access_token")
+SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token")
 WHISPER = {"tiny", "base", "small", "medium", "large-v2", "large-v3"}
 
 # (kiểu, ràng buộc) cho từng khoá
@@ -48,6 +50,9 @@ SPEC: dict[str, Any] = {
     "llm": {"base_url": ("url", 300), "api_key": ("str", 512), "model": ("str", 200)},
     "stt": {"provider": ("enum", {"local", "api"}), "local_model": ("enum", WHISPER), "base_url": ("url", 300),
             "api_key": ("str", 512), "model": ("str", 200)},
+    "tts": {"provider": ("enum", {"off", "espeak", "piper", "api"}), "voice": ("str", 200), "model": ("str", 200),
+            "base_url": ("url", 300), "api_key": ("str", 512), "piper_model": ("str", 200),
+            "fallback": ("enum", {"none", "espeak"})},
     "music": {"dir": ("str", 1000), "volume_db": ("int", (-40, -6))},
     "brand": {"name": ("str", 80), "tagline": ("str", 120)},
     "access_token": ("str", 128),
@@ -188,7 +193,7 @@ def save(patch: dict) -> dict:
                 sent = None
             if sent in (None, "", "***"):
                 _set(new, path, _get(cur, path))
-        for sect in ("llm", "stt"):
+        for sect in ("llm", "stt", "tts"):
             if new[sect]["base_url"].rstrip("/") != cur[sect]["base_url"].rstrip("/"):
                 sent = (patch.get(sect) or {}).get("api_key") if isinstance(patch.get(sect), dict) else None
                 if sent in (None, "", "***"):

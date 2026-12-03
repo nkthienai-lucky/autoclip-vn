@@ -165,6 +165,20 @@ def test_llm():
     return {"ok": True, "reply": text.strip()[:80], "seconds": round(time.time() - t0, 2)}
 
 
+@app.post("/api/tts/test")
+def test_tts():
+    import tempfile
+    from .. import tts
+
+    cfg = settings.load()["tts"]
+    with tempfile.TemporaryDirectory(prefix=".tts-test-") as td:
+        res = tts.synthesize("Xin chào", "vi", Path(td), cfg)
+    if res.wav is None:
+        return {"ok": False, "provider": res.provider, "seconds": 0.0,
+                "error": "; ".join(res.warnings) or "Lồng tiếng thất bại"}
+    return {"ok": True, "provider": res.provider, "seconds": res.seconds}
+
+
 @app.get("/api/system")
 def system():
     from ..config import torch_device

@@ -240,6 +240,51 @@ def _mix_music(voice_wav: Path, music_pick: MusicPick, music_db: float, clip_dur
     return musiclib.manifest_entry(track, clip_dur, looped or music_pick.looped)
 
 
+def _mix_voiceover(orig_wav: Path, voice_wav: Path, voice_at: float, voice_max_s: float, clip_dur: float,
+                   out_wav: Path, warnings: list[str]) -> dict:
+    """Trộn giọng lồng tiếng vào âm thanh gốc: delay `voice_at`, rút gọn tối đa `atempo<=1.25` (quá thì cắt),
+    hạ giọng gốc ~-12 dB khi TTS nói."""
+    tts_dur = _audio_duration(voice_wav)
+    avail = max(0.5, min(voice_max_s, clip_dur - voice_at))
+    tempo = 1.0
+    if tts_dur > avail + 0.05:
+        ratio = tts_dur / avail
+        if ratio <= 1.25:
+            tempo = ratio
+        else:
+            tempo = 1.25
+            warnings.append(f"Lời lồng tiếng dài ({tts_dur:.1f}s > {avail:.1f}s), đã tăng tốc 1.25x và cắt gọn")
+    delay_ms = max(0, int(round(voice_at * 1000)))
+    tts_chain = "aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS"
+    if tempo > 1.001:
+        tts_chain += f",atempo={tempo:.4f}"
+    tts_chain += f",atrim=0:{avail:.3f}"
+    if delay_ms > 0:
+        tts_chain += f",adelay={delay_ms}|{delay_ms}"
+    tts_chain += f",apad,atrim=0:{clip_dur:.3f}"
+
+    if media.has_filter("sidechaincompress"):
+        fc = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo[orig];"
+            f"[1:a]{tts_chain},asplit=2[tts][tsc];"
+            f"[orig][tsc]sidechaincompress=threshold=0.015:ratio=14:attack=10:release=250:makeup=1[duck];"
+            f"[duck][tts]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=false[aout]"
+        )
+    else:
+        end_t = min(clip_dur, voice_at + min(avail, tts_dur / tempo))
+        fc = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"volume=enable='between(t,{voice_at:.3f},{end_t:.3f})':volume=-12dB[duck];"
+            f"[1:a]{tts_chain}[tts];"
+            f"[duck][tts]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=false[aout]"
+        )
+    _run_ffmpeg([
+        "ffmpeg", "-y", "-v", "error", "-i", str(orig_wav), "-i", str(voice_wav),
+        "-filter_complex", fc, "-map", "[aout]", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out_wav),
+    ])
+    return {"seconds": round(min(avail, tts_dur / tempo), 2), "at": round(voice_at, 2)}
+
+
 def finalize(video: Path, out: Path, *, target: float = -14.0, tol: float = 1.0,
              mix: MixSpec | None = None) -> FinalReport:
     """Hậu kỳ âm thanh: trích audio -> (trộn TTS + nhạc nền ducking) -> loudnorm 2 lượt -> ghép lại (-c:v copy)."""
@@ -257,6 +302,11 @@ def finalize(video: Path, out: Path, *, target: float = -14.0, tol: float = 1.0,
         ])
         clip_dur = _audio_duration(orig_wav) or float(media.video_info(video)["duration"])
         mixed_wav = orig_wav
+        if mix and mix.voice_wav is not None and Path(mix.voice_wav).is_file():
+            v_out = td_p / "with_voice.wav"
+            voice_meta = _mix_voiceover(mixed_wav, Path(mix.voice_wav), mix.voice_at, mix.voice_max_s,
+                                        clip_dur, v_out, warnings)
+            mixed_wav = v_out
         if mix and mix.music is not None:
             mus_out = td_p / "with_music.wav"
             music_meta = _mix_music(mixed_wav, mix.music, mix.music_db, clip_dur, mus_out, td_p, warnings)
