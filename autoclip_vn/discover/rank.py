@@ -129,6 +129,30 @@ def apply_filters(videos: list[Video], f: Filters) -> tuple[list[Video], list[Re
     return kept, rejected
 
 
+def _near_title_dup(nt: str, prev_entries: list[tuple[str, int, frozenset[str]]], sim: float) -> bool:
+    la = len(nt)
+    if la == 0 or not prev_entries:
+        return False
+    chars_a = set(nt)
+    long_a = la >= 16
+    sm: difflib.SequenceMatcher | None = None
+    for prev, lb, chars_b in prev_entries:
+        if long_a and lb >= 16 and (nt in prev or prev in nt):
+            return True
+        # Cận trên chính xác: SequenceMatcher.ratio() <= 2*min(la,lb)/(la+lb)
+        if 2 * (la if la < lb else lb) < sim * (la + lb):
+            continue
+        # Nếu hai tiêu đề hoàn toàn khác ký tự đáng kể thì không thể khớp; kiểm tra nhanh trước
+        if not (chars_a & chars_b):
+            continue
+        if sm is None:
+            sm = difflib.SequenceMatcher(None, "", nt)
+        sm.set_seq1(prev)
+        if sm.quick_ratio() >= sim and sm.ratio() >= sim:
+            return True
+    return False
+
+
 def dedupe(videos: list[Video], seen_ids: set[str] | frozenset[str],
            seen_titles: set[str] | frozenset[str],
            sim: float = TITLE_SIM_DUP) -> tuple[list[Video], list[Rejection]]:
@@ -137,7 +161,7 @@ def dedupe(videos: list[Video], seen_ids: set[str] | frozenset[str],
     kept: list[Video] = []
     rejected: list[Rejection] = []
     ids = set(seen_ids)
-    norm_list = list(seen_titles)
+    norm_entries = [(t, len(t), frozenset(t)) for t in seen_titles if t]
     norm_set = set(seen_titles)
 
     for v in ordered:
@@ -148,17 +172,13 @@ def dedupe(videos: list[Video], seen_ids: set[str] | frozenset[str],
         if nt and nt in norm_set:
             rejected.append(Rejection(v.id, "duplicate", "trùng tiêu đề"))
             continue
-        if nt and any(
-            difflib.SequenceMatcher(None, nt, prev).ratio() >= sim
-            or (len(nt) >= 16 and len(prev) >= 16 and (nt in prev or prev in nt))
-            for prev in norm_list
-        ):
+        if _near_title_dup(nt, norm_entries, sim):
             rejected.append(Rejection(v.id, "duplicate", "tiêu đề gần trùng"))
             continue
         ids.add(v.id)
         if nt:
             norm_set.add(nt)
-            norm_list.append(nt)
+            norm_entries.append((nt, len(nt), frozenset(nt)))
         kept.append(v)
     return kept, rejected
 
