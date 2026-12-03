@@ -3,6 +3,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+*.egg-info/
+build/
+dist/
+.DS_Store
 work/
 out/
 assets/models/*
@@ -11,5 +15,4 @@ assets/models/*
 # Studio
 data/
 !tests/data/
-out/
 .superpowers/

@@ -29,7 +29,7 @@ from tests.engine_stubs import bump, budget, count, install
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="cần ffmpeg")
 OLD_MSG = "dự án này tạo trước D3"
 # (bắt đầu, kết thúc, midi) trong nguồn 200 s; nốt đỉnh A4 (69) tại 50–52 s -> cửa sổ concept 28–60 s.
-NOTES = [(5.0, 6.0, 57), (30.0, 31.0, 60), (45.0, 46.5, 64), (50.0, 52.0, 69), (55.0, 56.0, 62), (70.0, 71.0, 59)]
+NOTES = [(5.0, 6.0, 57), (30.0, 31.0, 60), (45.0, 46.5, 64), (50.0, 52.0, 69), (55.0, 56.5, 62), (70.0, 71.0, 59)]
 
 
 def melody(vocals, model="tiny", start=0.0, duration=None):
