@@ -147,7 +147,9 @@ def test_previewat_hook_fade_and_cue_lookup():
     assert by[2]["alpha"] == pytest.approx(1) and by[2]["dark"] == "a:"
     assert by[5.325]["alpha"] == pytest.approx(0.5)
     assert by[6]["alpha"] is None
-    assert by[2]["cue"] == "một" and by[3.5]["cue"] is None and by[12]["cue"] == "hai"
+    # như bản render (subtitles.build_ass): lời và tiêu đề không hiện dưới thẻ hook
+    assert by[2]["cue"] is None and by[2]["title"] == "" and by[6]["title"] == "T1"
+    assert by[3.5]["cue"] is None and by[12]["cue"] == "hai"
     assert by[12]["seg"] == 1 and by[12]["src"] == pytest.approx(42) and by[12]["title"] == "T2"
     assert by[2]["seg"] == 0 and by[2]["src"] == pytest.approx(12)
     assert by[2]["cx"] == pytest.approx(0.3)  # trước keyframe thứ hai: giữ yên
@@ -247,3 +249,24 @@ def test_serial_queue_orders_and_isolates_errors():
         "OUT={log,size,after:Q.size(),r:r.map(x=>x.status)}})()", None)
     assert out["log"] == ["a0", "a1", "b0", "c0", "c1"]
     assert out["size"] == 3 and out["after"] == 0 and out["r"] == ["fulfilled", "rejected", "fulfilled"]
+
+
+@needs_node
+def test_previewat_hides_title_and_cue_under_hook_like_render():
+    """Cue vắt qua cuối thẻ hook hiện từ lúc thẻ tắt nếu còn ≥0,3 s; còn ít hơn thì bỏ (cùng luật build_ass)."""
+    doc = make_doc([(10, 20), (40, 52)], [(4.0, 6.0, "vắt"), (8, 9, "sau")])
+    plan = {"hook": {"start": 0, "end": 5.5}, "segments": []}
+    aspect = {"ratio": "9:16", "w": 1080, "h": 1920, "layouts": ["fill"], "video_h": 1020,
+              "title_y": {"fill": 1250}, "lyric_y": {"fill": 835}, "title_align": "center", "title_fs": 58,
+              "sub_fs": 52, "lyric_fs": 39, "margin_x": 70, "card_y": 1300, "card_w": 744, "card_x": "center",
+              "frame_style": "full"}
+    at = "const [d,p,a]=DATA;OUT=[4.5,5.6,8.5].map(t=>{const r=TL.previewAt(d,p,a,t);" \
+         "return [r.cue?r.cue.text:null,r.title,!!r.hook]})"
+    out = run_node(at, [doc, plan, aspect])
+    assert out == [[None, "", True], ["vắt", "T1", False], ["sau", "T1", False]]
+    short = {**doc, "cues": [{"start": 5.0, "end": 5.7, "text": "ngắn"}]}  # chỉ còn 0,2 s sau thẻ: render bỏ
+    assert run_node(at, [short, plan, aspect])[1] == [None, "T1", False]
+    doc["hook"] = {"dark": "", "highlight": ""}  # không có thẻ: hiện ngay từ đầu
+    out = run_node("const [d,p,a]=DATA;const r=TL.previewAt(d,p,a,4.5);OUT=[r.cue&&r.cue.text,r.title]",
+                   [doc, plan, aspect])
+    assert out == ["vắt", "T1"]

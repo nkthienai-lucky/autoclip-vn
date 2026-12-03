@@ -553,17 +553,23 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
         }
         break;
       }
-      var h = doc.hook || {};
+      var h = doc.hook || {}, hookEnd = 0;
       if (plan.hook && (h.dark || h.highlight)) {
         var end = Math.min(plan.hook.end, tot * 0.4);
+        hookEnd = end;
         if (t >= 0 && t < end) {
           var a = Math.max(0, Math.min(1, t / FADE, (end - t) / FADE));
           hook = {dark: h.dark || '', highlight: h.highlight || '', alpha: a};
         }
       }
+      // như subtitles.build_ass: tiêu đề và lời chỉ hiện sau thẻ hook; phần còn lại quá ngắn thì bỏ hẳn
+      var segEnd = acc + segDur(seg);
+      if (t < hookEnd || segEnd - Math.max(acc, hookEnd) < 0.5) { title = ''; subtitle = ''; }
     }
+    var cue = cueAt(doc[cueKey(doc)] || [], t);
+    if (cue && doc.kind !== 'notcao' && (t < hookEnd || cue.end - Math.max(cue.start, hookEnd) < 0.3)) cue = null;
     return {segIndex: segIndex, srcTime: srcTime, cx: cx, hook: hook, title: title, subtitle: subtitle,
-      cue: cueAt(doc[cueKey(doc)] || [], t), geometry: geo, total: tot};
+      cue: cue, geometry: geo, total: tot};
   }
 
   var TL = {LIMITS: LIMITS, TEXT: TEXT, NOTE: NOTE, checkNotes: checkNotes, num: num, makeQueue: makeQueue, applyOp: applyOp, layout: layout, snap: snap, previewAt: previewAt,
@@ -826,7 +832,7 @@ function buildEditor(){
   u.video.addEventListener('loadedmetadata',()=>{E.srcDur=u.video.duration;layoutStage();seekVideo()});
   u.video.addEventListener('error',()=>{if(E.proxy==='ready'){E.proxy='none';drawProxyBox()}});
   u.drafts.onchange=()=>{};
-  for(const a of ASPECTS)u.ratios.append(el('button',{class:'btn sec sm','data-r':a.ratio,text:a.ratio,onclick:()=>{E.ratio=a.ratio;layoutStage();drawProps();drawPreview(true)}}));
+  for(const a of ASPECTS)u.ratios.append(el('button',{class:'btn sec sm','data-r':a.ratio,text:a.ratio,onclick:()=>{E.ratio=a.ratio;drawStatus();layoutStage();drawProps();drawPreview(true)}}));
   timelineEvents();
   new ResizeObserver(()=>{if(ED===E)layoutStage()}).observe(u.wrap);
 }

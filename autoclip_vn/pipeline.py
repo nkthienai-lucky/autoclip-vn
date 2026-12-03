@@ -404,4 +404,5 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
     return {"out_dir": str(out_dir), "video": str(video), "qa": report, "replanned": bool(applied.changed),
             "warnings": applied.warnings, "timings": dict(tr.timings),
             "chunks": {"total": len(rep.chunks), "encoded": sum(1 for c in rep.chunks if not c["cached"]),
+                       "encoded_idx": [c["index"] for c in rep.chunks if not c["cached"]],
                        "audio_cached": rep.audio_cached}}

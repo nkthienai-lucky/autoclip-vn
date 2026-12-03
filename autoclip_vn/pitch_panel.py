@@ -307,6 +307,8 @@ def _render_parallel(d: PanelData, out: Path, n: int, fps: int, workers: int, nt
         jobs = [(d, bounds[i], bounds[i + 1], fps, str(Path(tmp) / f"seg{i}.mp4"), per) for i in range(workers)]
         with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:  # spawn: engine chạy nhiều luồng, fork có thể kẹt khoá; __exit__ terminate -> không còn tiến trình con
             segs = pool.map(_encode_segment, jobs, chunksize=1)
+            pool.close()  # thành công: cho worker thoát êm (terminate của __exit__ làm worker rảnh in "SystemExit: 143")
+            pool.join()
         lst = Path(tmp) / "list.txt"
         lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),

@@ -407,5 +407,34 @@ def bench_models(
     console.print(f"Đã ghi {p}")
 
 
+@bench_app.command("d3")
+def bench_d3(
+    source: str = typer.Argument(..., help="File video nguồn (hoặc link)"),
+    out: Optional[Path] = typer.Option(None, "--out", help="File JSON kết quả (mặc định bench/d3-<tên nguồn>.json)"),
+    kind: str = typer.Option("chorus", "--kind", help="chorus | single | notcao"),
+    ratio: list[str] = typer.Option([], "--ratio", help="Tỉ lệ xuất thêm (mặc định 4:5, 1:1, 16:9)"),
+    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+) -> None:
+    """Nghiệm thu D3: job gốc, chuỗi chỉnh + hoàn tác/làm lại, xuất lạnh/ấm, proxy, API nháp, gc (render thật)."""
+    import json
+
+    from . import bench
+
+    if kind not in ("chorus", "single", "notcao"):
+        raise typer.BadParameter("--kind phải là chorus | single | notcao")
+    ratios = tuple(ratio) or ("4:5", "1:1", "16:9")
+    log = lambda m: console.print(m, markup=False)  # noqa: E731
+    if kind == "notcao":
+        data = bench.run_d3_notcao_bench(source, work_dir, out_dir, ratios=ratios, log=log)
+    else:
+        data = bench.run_d3_bench(source, work_dir, out_dir, ratios=ratios, kind=kind, log=log)
+    if out is None:
+        out = bench.BENCH_DIR / f"d3-{kind}-{Path(source).parent.name or Path(source).stem}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    console.print(f"Đã ghi {out}")
+
+
 if __name__ == "__main__":
     app()

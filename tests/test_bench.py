@@ -61,3 +61,38 @@ def test_yunet_uses_ensure_model_and_never_globs(monkeypatch, tmp_path):
     except Exception:
         pass
     assert used == [fake]
+
+
+def test_d3_helpers_pick_cue_window_p95():
+    from autoclip_vn.models import Brand, Clip, Crop, EditPlan, HookCard, LyricLine, Segment, Window
+    from autoclip_vn.render_chunks import plan_chunks
+
+    seg = Segment(id="s1", window=Window(start=10, end=40, score=1), title="T", start=0,
+                  clips=[Clip(id="c1", src_in=10, src_out=40, start=0, crop=Crop(mode="center"))])
+    plan = EditPlan(source_path="x.mp4", segments=[seg], hook_card=HookCard(dark="a", highlight="b", end=3),
+                    brand=Brand(), lines=[LyricLine(text="đầu", start=0.5, end=2.5),
+                                          LyricLine(text="vắt", start=9.0, end=12.0),
+                                          LyricLine(text="giữa", start=14.0, end=16.0)])
+    chunks = plan_chunks(plan)
+    i = bench._pick_cue(plan, chunks)
+    assert plan.lines[i].text == "giữa"  # trọn một khối, không phải khối đầu (thẻ hook)
+    assert bench._overlapping(chunks, 9.0, 12.0) and len(bench._overlapping(chunks, 9.0, 12.0)) >= 1
+    doc = {"timeline": [{"start": 10.0, "end": 40.0}, {"start": 60.0, "end": 90.0}]}
+    a, b = bench._free_window(doc, 120.0, 8.0)
+    assert b - a == 8.0 and (b <= 10 or a >= 40) and (b <= 60 or a >= 90) and b <= 119.5
+    assert bench._p95([float(x) for x in range(1, 101)]) == 95.0
+
+
+def test_d3_api_bench_measures_push_and_undo(tmp_path):
+    from autoclip_vn import settings
+    from autoclip_vn.models import Brand, Clip, Crop, EditPlan, Segment, Window
+
+    before = settings.DATA
+    seg = Segment(id="s1", window=Window(start=0, end=10, score=1), title="T", start=0,
+                  clips=[Clip(id="c1", src_in=0, src_out=10, start=0, crop=Crop(mode="center"))])
+    plan = EditPlan(source_path=str(tmp_path / "missing.mp4"), segments=[seg], brand=Brand(), caption="c")
+    r = bench._api_bench(plan.model_dump_json().encode(), n=5)
+    assert r["snapshots"] == 5 and r["undos"] == 5
+    assert r["push_p95_ms"] > 0 and r["undo_p95_ms"] > 0
+    assert r["stale_undo_status"] == 409
+    assert settings.DATA == before  # vá tạm được trả lại
