@@ -102,7 +102,7 @@ def test_karaoke_empty_words_only_title(tmp_path):
 def test_registered_stages_match_and_options():
     c = registry.get("lyricvideo")
     assert list(c.stages) == STAGES["lyricvideo"] and not c.needs_second_source
-    assert [o.name for o in c.options] == ["duration", "start", "palette", "lyrics", "whisper_model"]
+    assert [o.name for o in c.options][:5] == ["duration", "start", "palette", "lyrics", "whisper_model"]
     with pytest.raises(ValueError, match="Tuỳ chọn không hợp lệ"):
         registry.validate_options("lyricvideo", {"count": 3})
     with pytest.raises(ValueError):

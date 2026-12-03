@@ -150,6 +150,19 @@ video{width:100%;border-radius:12px;background:#000;max-height:70vh}
     <label>Mã truy cập (đặt khi mở ra mạng/server)</label><input id="s_access_token" type="password" autocomplete="off">
     <div class="hint">Để trống = giữ nguyên. Khi đặt, mọi trình duyệt phải nhập mã này.</div>
     <button class="btn danger sm" id="cleartoken" style="margin-top:8px">Tắt mã truy cập</button>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Nhạc nền (có giấy phép)</h3>
+    <label>Thư mục nhạc nền</label><input id="s_music_dir" placeholder="/duong/dan/nhac_cc0">
+    <label>Âm lượng mặc định (dB, -40..-6)</label><input id="s_music_volume_db" type="number" min="-40" max="-6">
+    <div style="margin-top:10px"><button class="btn sec sm" id="checkmusic">Kiểm tra thư mục</button> <span class="hint" id="musicres"></span></div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Lồng tiếng AI (TTS)</h3>
+    <label>Nhà cung cấp</label><select id="s_tts_provider"><option value="off">Tắt</option><option value="espeak">Local — espeak-ng</option><option value="piper">Local — Piper</option><option value="api">API ngoài (/audio/speech)</option></select>
+    <div class="row"><div><label>Giọng (voice)</label><input id="s_tts_voice" placeholder="alloy / vi"></div><div><label>Dự phòng</label><select id="s_tts_fallback"><option value="espeak">espeak-ng</option><option value="none">Không</option></select></div></div>
+    <label>API Base URL</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1">
+    <label>API key</label><input id="s_tts_api_key" type="password" autocomplete="off">
+    <div class="row"><div><label>Model API</label><input id="s_tts_model" placeholder="tts-1"></div><div><label>Model Piper (.onnx)</label><input id="s_tts_piper_model"></div></div>
+    <div style="margin-top:10px"><button class="btn sec sm" id="testtts">Thử giọng</button> <span class="hint" id="ttsres"></span></div>
   </div></div>
   <div style="margin-top:16px"><button class="btn" id="savesettings">Lưu cài đặt</button></div>
 </section>
@@ -690,9 +703,15 @@ $('#qbody').onclick=async e=>{const b=e.target.closest('button');if(!b)return;co
 let lib=[];
 async function loadLib(){
   lib=await api('/api/library');$('#libempty').textContent=lib.length?'':'Chưa có video nào. Tạo ở tab "Tạo mới".';
-  $('#lib').innerHTML=lib.map(p=>`<div class="card" style="padding:10px"><div class="thumb" data-open="${p.id}" style="background-image:url('/files/${p.id}/cover.jpg?v=${p.version}')"></div>
-   <div class="meta"><div class="t">${esc(p.title)}</div><div class="hint">${esc(KIND[p.kind]||p.kind)} · ${p.qa?(p.qa.ok?'QA ✓':'QA ⚠'):''}</div>
-   <div style="margin-top:8px;display:flex;gap:6px"><button class="btn sm" data-open="${p.id}">Mở</button><a class="btn sec sm" style="text-decoration:none" href="/files/${p.id}/video.mp4" download>Tải</a><button class="btn danger sm" data-del="${p.id}">Xoá</button></div></div></div>`).join('');
+  $('#lib').innerHTML=lib.map(p=>{
+    const badges=[];
+    if(p.music)badges.push(`Nhạc: ${esc(p.music.title)} (${esc(p.music.license)})`);
+    if(p.disclosure)badges.push('Giọng AI');
+    const srts=(p.subtitle_tracks||[]).map(f=>`<a class="pill" style="text-decoration:none" href="/files/${p.id}/${encodeURIComponent(f)}" download>${esc(f)}</a>`).join(' ');
+    return `<div class="card" style="padding:10px"><div class="thumb" data-open="${p.id}" style="background-image:url('/files/${p.id}/cover.jpg?v=${p.version}')"></div>
+   <div class="meta"><div class="t">${esc(p.title)}</div><div class="hint">${esc(KIND[p.kind]||p.kind)} · ${p.qa?(p.qa.ok?'QA ✓':'QA ⚠'):''}${badges.length?' · '+badges.join(' · '):''}</div>
+   ${srts?`<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">${srts}</div>`:''}
+   <div style="margin-top:8px;display:flex;gap:6px"><button class="btn sm" data-open="${p.id}">Mở</button><a class="btn sec sm" style="text-decoration:none" href="/files/${p.id}/video.mp4" download>Tải</a><button class="btn danger sm" data-del="${p.id}">Xoá</button></div></div></div>`;}).join('');
 }
 $('#lib').onclick=async e=>{
   const o=e.target.closest('[data-open]');if(o)return openEditor(+o.dataset.open);
@@ -1340,21 +1359,25 @@ window.addEventListener('resize',()=>{if(ED)drawTimeline()});
 $('#modal').onclick=e=>{if(e.target.id==='modal'&&!ED){$('#modal').classList.remove('on')}};
 
 // ----- Cài đặt -----
-const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['brand','name'],['brand','tagline'],['access_token']];
+const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token']];
 const sid=p=>'#s_'+p.join('_');
 async function loadSettings(){
   settings=await api('/api/settings');
-  for(const p of SF){let v=settings;for(const k of p)v=v[k];$(sid(p)).value=v}
+  for(const p of SF){let v=settings;for(const k of p)v=v?.[k];const el=$(sid(p));if(el)el.value=v??''}
   $('#o_brand').value=settings.brand.name;
   const s=await api('/api/system');
   $('#sys').innerHTML=[['CPU',s.cpu_cores+' luồng'],['GPU',s.cuda?s.gpu:'Không có CUDA'],['Đang tính bằng',s.device_active.toUpperCase()],['NVENC',s.nvenc?'Có':'Không'],['ffmpeg',s.ffmpeg?'Có':'Thiếu'],['Demucs',s.demucs?'Đã cài':'Chưa'],['torchcrepe',s.crepe?'Đã cài':'Chưa'],['Ổ đĩa trống',s.disk_free_gb+' GB']].map(([a,b])=>`<div><small>${a}</small><b>${esc(b)}</b></div>`).join('');
 }
 $('#savesettings').onclick=async()=>{
-  const patch={};for(const p of SF){let n=patch;p.slice(0,-1).forEach(k=>n=n[k]??={});let v=$(sid(p)).value;if(['cpu_threads','max_jobs'].includes(p[0]))v=Number.isFinite(+v)&&v!==''?+v:0;n[p[p.length-1]]=v}
+  const patch={};for(const p of SF){let n=patch;p.slice(0,-1).forEach(k=>n=n[k]??={});const el=$(sid(p));if(!el)continue;let v=el.value;if(['cpu_threads','max_jobs'].includes(p[0]))v=Number.isFinite(+v)&&v!==''?+v:0;else if(p[0]==='music'&&p[1]==='volume_db')v=Number.isFinite(+v)&&v!==''?+v:-18;n[p[p.length-1]]=v}
   try{settings=await api('/api/settings',{method:'PUT',body:patch});toast('Đã lưu cài đặt');loadSettings()}catch(e){toast(e.message)}};
 $('#cleartoken').onclick=async()=>{if(!confirm('Tắt mã truy cập? Ai truy cập được server sẽ dùng được app.'))return;try{await api('/api/settings',{method:'PUT',body:{_clear:['access_token']}});toast('Đã tắt mã truy cập');loadSettings()}catch(e){toast(e.message)}};
 $('#testllm').onclick=async()=>{$('#llmres').textContent='Đang thử…';
   try{await $('#savesettings').onclick();const r=await api('/api/settings/test-llm',{method:'POST'});$('#llmres').textContent=`OK (${r.seconds}s): ${r.reply}`}catch(e){$('#llmres').textContent='Lỗi: '+e.message}};
+$('#checkmusic').onclick=async()=>{$('#musicres').textContent='Đang quét…';
+  try{await $('#savesettings').onclick();const r=await api('/api/music');const ok=(r.tracks||[]).map(t=>`${t.file} (${t.license})`).join(', ');const bad=(r.rejected||[]).map(x=>`${x.file}: ${x.reason}`).join('; ');$('#musicres').textContent=`${r.tracks.length} hợp lệ${ok?': '+ok:''}${bad?' · Loại: '+bad:''}`}catch(e){$('#musicres').textContent='Lỗi: '+e.message}};
+$('#testtts').onclick=async()=>{$('#ttsres').textContent='Đang thử…';
+  try{await $('#savesettings').onclick();const r=await api('/api/tts/test',{method:'POST'});$('#ttsres').textContent=r.ok?`OK (${r.provider}, ${r.seconds}s)`:`Lỗi: ${r.error}`}catch(e){$('#ttsres').textContent='Lỗi: '+e.message}};
 
 api('/api/settings').then(s=>{settings=s}).catch(()=>{}).then(loadConcepts).then(()=>{CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});const b=$('#o_brand');if(b&&settings.brand)b.value=settings.brand.name});
 // ----- Tài nguyên -----

@@ -14,14 +14,14 @@ from pathlib import Path
 
 from rich.console import Console
 
-from .. import audiomix, countdown, engine, qa, trace
+from .. import audiomix, countdown, engine, qa, trace, tts
 from ..analysis.notes import NoteEvent, sustained_notes
 from ..graph import Ctx, Graph, Stage
 from ..models import Window
 from ..pipeline import slug
 from ..render import _in_threads, _thread_args, crop_box, extract_cover, x_expr
 from ..res import Res
-from . import notcao
+from . import _audio_opts, notcao
 
 console = Console()
 CARD_S = 1.2  # thời lượng thẻ đếm ngược trước mỗi đoạn
@@ -34,7 +34,7 @@ GAP_RANGE = (4.0, 60.0)
 
 
 @dataclass
-class Opts:
+class Opts(_audio_opts.AudioFields):
     count: int = 3
     clip_seconds: float = 8.0
     min_gap: float = 12.0
@@ -245,22 +245,28 @@ def concat_stage(ctx: Ctx) -> dict:
     return {"video": out, "duration": total}
 
 
+def voiceover_stage(ctx: Ctx) -> dict:
+    return _audio_opts.run_voiceover(ctx, max_s=12.0, out_dir=_out_dir(ctx))
+
+
 def audio_final_stage(ctx: Ctx) -> dict:
+    src = ctx.results["audio_analysis"].source
     video = ctx.results["concat"]["video"]
-    with trace.current().stage("audio_final"):
-        rep = audiomix.finalize(video, video)
-    return {"video": video, "report": asdict(rep)}
+    return _audio_opts.run_audio_final(ctx, video, seed=src.fp or src.title)
 
 
 def qa_stage(ctx: Ctx) -> dict:
     cc, rk = ctx.results["concat"], ctx.results["rank_peaks"]
-    out, out_dir = ctx.results["audio_final"]["video"], _out_dir(ctx)
+    af = ctx.results["audio_final"]
+    out, out_dir = af["video"], _out_dir(ctx)
     tr = trace.current()
     with tr.stage("11_qa_bia"):
         last = sum(ctx.results[f"seg_{i}"]["duration"] for i in range(len(rk["peaks"]), 1, -1))
         extract_cover(out, min(cc["duration"] - 0.5, last + CARD_S + 1.0), out_dir / "cover.jpg")
         report = qa.check(out, cc["duration"])
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if af.get("disclosure"):
+        tts.append_disclosure(out_dir / "caption.txt")
     (out_dir / "debug.json").write_text(json.dumps({
         "peaks": [{"rank": i + 1, "note": p.name, "start": round(p.start, 2), "hold": round(p.hold, 2)}
                   for i, p in enumerate(rk["peaks"])],
@@ -279,22 +285,24 @@ def build_graph(opts: Opts) -> Graph:
         Stage("pitch_scan", pitch_stage, deps=("vocals",), res=notcao.pitch_scan_res,
               cpu_fallback=engine.cpu_variant(pitch_stage), cpu_res=c4),
         Stage("rank_peaks", rank_stage, deps=("audio_analysis", "pitch_scan")),
+        Stage("voiceover", voiceover_stage, deps=("rank_peaks",), res=Res(net=1)),
     ]
     for i in range(1, n + 1):
         stages += [Stage(f"clip_{i}", _clip_stage(i), deps=("rank_peaks",), res=c4),
                    Stage(f"seg_{i}", _seg_stage(i), deps=(f"clip_{i}",), res=engine.render_res(parallel=min(n, 3)))]
     stages += [Stage("concat", concat_stage, deps=tuple(f"seg_{i}" for i in range(1, n + 1)), res=c4),
-               Stage("audio_final", audio_final_stage, deps=("concat",), res=engine.cpu(2)),
+               Stage("audio_final", audio_final_stage, deps=("concat", "voiceover"), res=engine.cpu(2)),
                Stage("qa", qa_stage, deps=("audio_final",))]
     return Graph(stages)
 
 
 def result(ctx: Ctx, tracer) -> dict:
     rk = ctx.results["rank_peaks"]
-    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
-            "timings": dict(tracer.timings),
-            "peaks": [{"rank": i + 1, "note": p.name, "start": round(p.start, 2)} for i, p in enumerate(rk["peaks"])],
-            "warnings": list(rk["warnings"])}
+    res = {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
+           "timings": dict(tracer.timings),
+           "peaks": [{"rank": i + 1, "note": p.name, "start": round(p.start, 2)} for i, p in enumerate(rk["peaks"])],
+           "warnings": list(rk["warnings"])}
+    return _audio_opts.apply_audio_result(res, ctx)
 
 
 def job_title(res: dict) -> str:

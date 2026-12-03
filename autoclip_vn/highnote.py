@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 from rich.console import Console
 
 from . import aspects
+from .concepts._audio_opts import AudioFields, TransFields
 from .analysis.lyrics import nfc
 from .analysis.notes import NoteEvent
 from .config import FONTS_DIR, llm_config
@@ -31,7 +32,7 @@ _LINE_FONT = FONTS_DIR / "BeVietnamPro-Bold.ttf"
 
 
 @dataclass
-class HNOptions:
+class HNOptions(TransFields, AudioFields):
     duration: float = 32.0
     pre_roll: float = 22.0
     brand: str = "TÊN KÊNH"

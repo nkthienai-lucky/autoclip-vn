@@ -39,9 +39,21 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     from autoclip_vn.concepts import chorus, compare, notcao, toppeaks
     from autoclip_vn import media
 
-    mp.setattr(audiomix, "finalize",
-               lambda video, out, **kw: (Path(out).write_bytes(b"video"),
-                                         audiomix.FinalReport(lufs=-14.0, true_peak=-1.5, passes=2))[1])
+    def fake_finalize(video, out, **kw):
+        Path(out).write_bytes(b"video")
+        mix = kw.get("mix")
+        mus = None
+        voc = None
+        if mix is not None:
+            if mix.music is not None:
+                from autoclip_vn import musiclib
+
+                mus = musiclib.manifest_entry(mix.music.track, 30.0, mix.music.looped)
+            if mix.voice_wav is not None:
+                voc = {"seconds": 1.5, "at": mix.voice_at}
+        return audiomix.FinalReport(lufs=-14.0, true_peak=-1.5, passes=2, music=mus, voice=voc)
+
+    mp.setattr(audiomix, "finalize", fake_finalize)
 
     cdir = Path(cdir)
     cdir.mkdir(parents=True, exist_ok=True)
@@ -110,7 +122,7 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
     mp.setattr(chorus, "hook_card", lambda card, brand, p: (Path(p).write_bytes(b"p") or Path(p), 100))
     mp.setattr(chorus, "frame_overlay", lambda brand, p: Path(p).write_bytes(b"p") or Path(p))
     mp.setattr(chorus, "stack_mask", lambda p: Path(p).write_bytes(b"p") or Path(p))
-    mp.setattr(chorus, "write_ass", lambda plan, p: Path(p).write_text("ass") or Path(p))
+    mp.setattr(chorus, "write_ass", lambda plan, p, *a, **kw: Path(p).write_text("ass") or Path(p))
 
     def fake_render(plan, w, h, ass, out, gfx=None):
         bump(cdir, "render")

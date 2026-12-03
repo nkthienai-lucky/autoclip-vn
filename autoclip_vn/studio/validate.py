@@ -61,6 +61,23 @@ def clean_options(kind: str, raw: dict, sources: list[str] | None = None) -> dic
         out["source_b"] = check_source(out["source_b"])
         if any(s == out["source_b"] for s in sources or []):
             raise ValueError("source_b: hai nguồn phải khác nhau")
+    langs: list[str] = []
+    if "translate_to" in out and out["translate_to"]:
+        from .. import subtrans
+
+        langs = subtrans.parse_langs(out["translate_to"])
+        out["translate_to"] = ",".join(langs)
+    if "burn_lang" in out and out["burn_lang"]:
+        bl = str(out["burn_lang"]).strip().lower()
+        if bl not in set(langs) | {"", "vi"}:
+            raise ValueError(f"burn_lang: '{bl}' phải thuộc danh sách dịch ({', '.join(langs) or 'trống'}) hoặc 'vi'")
+        out["burn_lang"] = bl
+    if "music_track" in out and out["music_track"]:
+        mt = str(out["music_track"])
+        if "/" in mt or "\\" in mt or ".." in mt or "\x00" in mt:
+            raise ValueError("music_track: chỉ nhận tên file, không kèm đường dẫn")
+    if out.get("voiceover") == "text" and not str(out.get("voiceover_text") or "").strip():
+        raise ValueError("voiceover_text: bắt buộc nhập văn bản khi chọn lồng tiếng từ văn bản")
     return out
 
 

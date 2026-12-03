@@ -17,7 +17,7 @@ import numpy as np
 import pysubs2
 from rich.console import Console
 
-from .. import audiomix, engine, qa, trace
+from .. import audiomix, engine, qa, trace, tts
 from ..analysis.lyrics import nfc, words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, sustained_notes, voice_stats
 from ..compare_panel import render_compare
@@ -30,7 +30,7 @@ from ..pitch_panel import PanelData
 from ..render import _q, _thread_args, extract_cover
 from ..res import Res
 from ..subtitles import _esc, sentence_groups, words_to_lines
-from . import notcao
+from . import _audio_opts, notcao
 
 console = Console()
 CORR_MIN = 0.3  # dưới ngưỡng này: hai bản có thể không cùng bài
@@ -41,7 +41,7 @@ TURN_S = 6.0  # mỗi giọng nghe liên tục bao lâu trước khi nhường g
 
 
 @dataclass
-class Opts:
+class Opts(_audio_opts.AudioFields):
     source_b: str = ""
     duration: float = 30.0
     pre_roll: float = 20.0
@@ -299,22 +299,28 @@ def _fonts_dir():
     return FONTS_DIR
 
 
+def voiceover_stage(ctx: Ctx) -> dict:
+    return _audio_opts.run_voiceover(ctx, max_s=12.0, out_dir=_out_dir(ctx))
+
+
 def audio_final_stage(ctx: Ctx) -> dict:
+    sa = ctx.results["audio_a"].source
     video = ctx.results["render"]["video"]
-    with trace.current().stage("audio_final"):
-        rep = audiomix.finalize(video, video)
-    return {"video": video, "report": asdict(rep)}
+    return _audio_opts.run_audio_final(ctx, video, seed=sa.fp or sa.title)
 
 
 def qa_stage(ctx: Ctx) -> dict:
     pw, g = ctx.results["pick_window"], ctx.results["subtitles_gfx"]
-    out, D, out_dir = ctx.results["audio_final"]["video"], pw["D"], g["out_dir"]
+    af = ctx.results["audio_final"]
+    out, D, out_dir = af["video"], pw["D"], g["out_dir"]
     tr = trace.current()
     with tr.stage("12_qa_bia"):
         pk = pw["a"].peak
         extract_cover(out, min(D - 0.5, (pk.start if pk else D / 2) + 0.4), out_dir / "cover.jpg")
         report = qa.check(out, D)
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if af.get("disclosure"):
+        tts.append_disclosure(out_dir / "caption.txt")
     (out_dir / "debug.json").write_text(json.dumps({
         "window": [pw["t0"], pw["t1"]], "b_start": pw["tb0"], "align": ctx.results["align"],
         "highest": pw["highest"], "warnings": g["warnings"], "timings": dict(tr.timings)},
@@ -345,19 +351,21 @@ def build_graph(opts: Opts) -> Graph:
         Stage("pick_window", pick_window_stage, deps=("align", "audio_a", "audio_b")),
         Stage("panel_compare", panel_stage, deps=("pick_window",), res=c4),
         Stage("subtitles_gfx", subtitles_gfx_stage, deps=("pick_window",)),
+        Stage("voiceover", voiceover_stage, deps=("pick_window",), res=Res(net=1)),
         Stage("render", render_stage, deps=("subtitles_gfx", "panel_compare"),
               res=engine.render_res()),
-        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("audio_final", audio_final_stage, deps=("render", "voiceover"), res=engine.cpu(2)),
         Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
     pw, g = ctx.results["pick_window"], ctx.results["subtitles_gfx"]
-    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
-            "timings": dict(tracer.timings), "highest": pw["highest"], "window": [pw["t0"], pw["t1"]],
-            "b_start": pw["tb0"], "offset": ctx.results["align"]["offset"], "corr": ctx.results["align"]["corr"],
-            "warnings": g["warnings"]}
+    res = {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
+           "timings": dict(tracer.timings), "highest": pw["highest"], "window": [pw["t0"], pw["t1"]],
+           "b_start": pw["tb0"], "offset": ctx.results["align"]["offset"], "corr": ctx.results["align"]["corr"],
+           "warnings": list(g["warnings"])}
+    return _audio_opts.apply_audio_result(res, ctx)
 
 
 def job_title(res: dict) -> str:

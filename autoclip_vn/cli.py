@@ -354,6 +354,74 @@ def migrate(
 bench_app = typer.Typer(help="Đo chuẩn hiệu năng (ghi JSON vào docs/superpowers/bench/).")
 app.add_typer(bench_app, name="bench")
 
+music_app = typer.Typer(help="Quản lý thư viện nhạc nền có giấy phép.")
+app.add_typer(music_app, name="music")
+
+
+@music_app.command("list")
+def music_list(
+    dir: Optional[Path] = typer.Option(None, "--dir", help="Thư mục nhạc (mặc định theo Cài đặt)"),
+) -> None:
+    """Liệt kê các track nhạc nền hợp lệ (có giấy phép) và các file bị loại."""
+    from . import musiclib, settings
+
+    mdir = str(dir) if dir is not None else str((settings.load().get("music") or {}).get("dir") or "")
+    if not mdir:
+        console.print("[yellow]Chưa cấu hình thư mục nhạc nền (music.dir).[/]")
+        return
+    res = musiclib.scan(mdir)
+    console.print(f"[bold]Thư mục:[/] {mdir} — {len(res.tracks)} hợp lệ, {len(res.rejected)} bị loại")
+    for t in res.tracks:
+        console.print(f"  [green]✓[/] {t.path.name} ({t.duration:.1f}s) · {t.title} · [{t.license}]")
+    for fname, reason in res.rejected:
+        console.print(f"  [yellow]✗[/] {fname} — {reason}")
+
+
+@app.command("translate")
+def translate_cmd(
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json"),
+    to: str = typer.Option(..., "--to", help="Ngôn ngữ đích, cách nhau bằng dấu phẩy (vd en,ja)"),
+    burn: str = typer.Option("", "--burn", help="Ngôn ngữ in lên video (tuỳ chọn)"),
+) -> None:
+    """Dịch phụ đề của dự án đã dựng, ghi sidecar .srt/.ass và tuỳ chọn render lại."""
+    from . import config, pipeline, render_chunks, subtrans
+    from .cachefs import atomic_replace
+    from .models import EditPlan
+
+    plan_p = out_dir / "plan.json"
+    if not plan_p.is_file():
+        typer.echo(f"Lỗi: không có {plan_p}", err=True)
+        raise typer.Exit(2)
+    try:
+        langs = subtrans.parse_langs(to)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    burn_clean = burn.strip().lower()
+    if burn_clean and burn_clean not in set(langs) | {"vi"}:
+        raise typer.BadParameter(f"--burn '{burn_clean}' phải thuộc {langs} hoặc 'vi'")
+
+    plan = EditPlan.model_validate_json(plan_p.read_text(encoding="utf-8"))
+    try:
+        store, _ = render_chunks.store_for(plan)
+    except Exception:  # noqa: BLE001
+        store = None
+    res_map = subtrans.translate_plan(plan, langs, "vi", config.llm_config(), cache=store)
+    for lang, tr in res_map.items():
+        for w in tr.warnings:
+            console.print(f"[yellow]•[/] {w}")
+        if tr.lines is not None:
+            plan.tracks[lang] = tr.lines
+    if burn_clean:
+        plan.burn_lang = "" if burn_clean == "vi" else burn_clean
+    atomic_replace(plan_p, lambda tmp: tmp.write_bytes(plan.model_dump_json(indent=2).encode("utf-8")))
+    tracks = subtrans.write_sidecars(plan, out_dir)
+    for t in tracks:
+        console.print(f"  [green]✓[/] {t['lang']}: {t['file']}")
+    if burn_clean:
+        pipeline.rerender(out_dir, {})
+        console.print(f"Đã render lại video với phụ đề '{burn_clean}'.")
+
+
 tts_app = typer.Typer(help="Thử lồng tiếng AI (espeak-ng / piper / API).")
 app.add_typer(tts_app, name="tts")
 

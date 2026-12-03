@@ -6,8 +6,8 @@ from autoclip_vn.concepts import registry
 from autoclip_vn.studio import db, runner, validate
 
 OLD_NOTCAO = ["1_nap_nguon", "2_phan_tich_nhac", "3_bo_vien_den", "4_lap_chi_muc_loi", "5_tach_giong", "6_do_cao_do",
-              "7_chon_doan", "7b_do_lai_chinh_xac", "8_cat_canh_tim_mat", "9_llm", "10_ve_panel", "11_render",
-              "audio_final", "12_qa_bia"]
+              "7_chon_doan", "7b_do_lai_chinh_xac", "8_cat_canh_tim_mat", "9_llm", "10_ve_panel",
+              "translate_subs", "voiceover", "11_render", "audio_final", "12_qa_bia"]
 
 
 def test_stages_match_runner():

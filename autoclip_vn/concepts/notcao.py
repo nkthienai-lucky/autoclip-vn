@@ -17,13 +17,13 @@ import numpy as np
 from rich.console import Console
 from rich.markup import escape
 
-from .. import aspects, audiomix, editing, engine, notcao_edit, qa, settings, trace
+from .. import aspects, audiomix, editing, engine, notcao_edit, qa, settings, subtitles, trace, tts
 from ..analysis.lyrics import words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, hz_to_midi, median_smooth, note_name, sustained_notes, voice_stats
 from ..analysis.vocals import _pitch_cache_name, compute_pitch, mix_wav, separate_vocals
 from ..config import FONTS_DIR, torch_device
 from ..graph import Ctx, Graph, Stage
-from ..highnote import (HNOptions, _copy, _input_args, build_ass, pick_window, top_overlay)
+from ..highnote import (HNOptions, TOP_H, _copy, _input_args, build_ass, pick_window, top_overlay)
 from ..llm import parse_title
 from ..media import extract_wav
 from ..pipeline import slug
@@ -31,6 +31,7 @@ from ..pitch_panel import PH, PW, PanelData, render_panel
 from ..render import _q, _thread_args, crop_box, extract_cover, x_expr
 from ..res import Res
 from ..subtitles import _CONTROL, sentence_groups, words_to_lines
+from . import _audio_opts
 
 console = Console()
 VOCALS_VERSION = 1
@@ -365,17 +366,46 @@ def copy_stage(ctx: Ctx) -> dict:
     return {"copy": copy, "facts": facts}
 
 
+def translate_subs_stage(ctx: Ctx) -> dict:
+    return _audio_opts.run_translate(ctx, ctx.results["lyrics"]["lines"])
+
+
+def voiceover_stage(ctx: Ctx) -> dict:
+    copy = ctx.results["copy_llm"]["copy"]
+    return _audio_opts.run_voiceover(ctx, (copy["hook"], ""), max_s=12.0, out_dir=_out_dir(ctx))
+
+
 def subtitles_gfx_stage(ctx: Ctx) -> dict:
     opts: HNOptions = ctx.opts
     pw = ctx.results["pick_window"]
     pk_out = _window_data(ctx)["pk_out"]
     copy = ctx.results["copy_llm"]["copy"]
+    tr_sub = ctx.results["translate_subs"]
+    lines = ctx.results["lyrics"]["lines"]
+    tracks = tr_sub.get("tracks") or {}
+    burn_lang = tr_sub.get("burn_lang") or ""
+    warns = list(tr_sub.get("warnings") or [])
+    if burn_lang and burn_lang in tracks:
+        use_lines = tracks[burn_lang]
+    else:
+        if burn_lang:
+            warns.append(f"Không có track phụ đề '{burn_lang}', dùng ngôn ngữ gốc")
+        use_lines = lines
     with trace.current().stage("11_render"):
         out_dir = _out_dir(ctx)
         ov = top_overlay(opts.brand, out_dir / "top.png")
-        ass = build_ass(copy["hook"], pw["pk"].name, copy["callout"], pk_out.start, ctx.results["lyrics"]["lines"],
-                        out_dir / "subs.ass")
-    return {"ov": ov, "ass": ass, "out_dir": out_dir}
+        ass = build_ass(copy["hook"], pw["pk"].name, copy["callout"], pk_out.start, use_lines, out_dir / "subs.ass")
+        sub_tracks: list[dict] = []
+        if tracks:
+            if lines:
+                subtitles.write_srt(lines, out_dir / "subs.vi.srt")
+            modes = tr_sub.get("modes") or {}
+            for lang, tlines in tracks.items():
+                srt = out_dir / f"subs.{lang}.srt"
+                subtitles.write_srt(tlines, srt)
+                sub_tracks.append({"lang": lang, "file": srt.name, "burned": burn_lang == lang,
+                                   "mode": modes.get(lang, "batch")})
+    return {"ov": ov, "ass": ass, "out_dir": out_dir, "subtitle_tracks": sub_tracks, "warnings": warns}
 
 
 @dataclass
@@ -508,10 +538,9 @@ def _write_edit_artifact(ctx: Ctx, out_dir: Path) -> None:
 
 
 def audio_final_stage(ctx: Ctx) -> dict:
+    src = ctx.results["audio_analysis"].source
     video = ctx.results["render"]["video"]
-    with trace.current().stage("audio_final"):
-        rep = audiomix.finalize(video, video)
-    return {"video": video, "report": asdict(rep)}
+    return _audio_opts.run_audio_final(ctx, video, seed=src.fp or src.title)
 
 
 def qa_stage(ctx: Ctx) -> dict:
@@ -519,14 +548,18 @@ def qa_stage(ctx: Ctx) -> dict:
     win, pk = pw["win"], pw["pk"]
     pk_out = _window_data(ctx)["pk_out"]
     out_dir = ctx.results["subtitles_gfx"]["out_dir"]
-    out, D = ctx.results["audio_final"]["video"], win.duration
+    af = ctx.results["audio_final"]
+    out, D = af["video"], win.duration
     copy, facts = ctx.results["copy_llm"]["copy"], ctx.results["copy_llm"]["facts"]
     tr = trace.current()
     with tr.stage("12_qa_bia"):
         extract_cover(out, min(D - 0.5, pk_out.start + 0.4), out_dir / "cover.jpg")
         report = qa.check(out, D)
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out_dir / "caption.txt").write_text(f"{copy['caption']} {' '.join(copy['hashtags'])}\n", encoding="utf-8")
+    cap_path = out_dir / "caption.txt"
+    cap_path.write_text(f"{copy['caption']} {' '.join(copy['hashtags'])}\n", encoding="utf-8")
+    if af.get("disclosure"):
+        tts.append_disclosure(cap_path)
     (out_dir / "debug.json").write_text(json.dumps({
         "window": win.model_dump(), "peak": {"name": pk.name, "start": pk.start, "hold": pk.hold},
         "facts": facts, "copy": copy, "shots": ctx.results["shots_faces"]["debug"], "timings": dict(tr.timings),
@@ -548,20 +581,25 @@ def build_graph(opts: HNOptions) -> Graph:
         Stage("shots_faces", shots_faces_stage, deps=("pick_window",), res=c4),
         Stage("lyrics", lyrics_stage, deps=("pick_window",), res=lyrics_res,
               cpu_fallback=engine.cpu_variant(lyrics_stage), cpu_res=c4),
+        Stage("translate_subs", translate_subs_stage, deps=("lyrics",), res=Res(net=1)),
         Stage("panel", panel_stage, deps=("pick_window",), res=c4),
         Stage("copy_llm", copy_stage, deps=("lyrics",), res=Res(net=1)),
-        Stage("subtitles_gfx", subtitles_gfx_stage, deps=("copy_llm",)),
+        Stage("voiceover", voiceover_stage, deps=("copy_llm",), res=Res(net=1)),
+        Stage("subtitles_gfx", subtitles_gfx_stage, deps=("copy_llm", "translate_subs")),
         Stage("render", render_stage, deps=("subtitles_gfx", "shots_faces", "panel"),
               res=engine.render_res()),
-        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("audio_final", audio_final_stage, deps=("render", "voiceover"), res=engine.cpu(2)),
         Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
-    return {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
-            "timings": dict(tracer.timings), "peak": ctx.results["pick_window"]["pk"].name,
-            "hook": ctx.results["copy_llm"]["copy"]["hook"]}
+    g = ctx.results["subtitles_gfx"]
+    res = {"video": str(ctx.results["audio_final"]["video"]), "qa": ctx.results["qa"]["report"],
+           "timings": dict(tracer.timings), "peak": ctx.results["pick_window"]["pk"].name,
+           "hook": ctx.results["copy_llm"]["copy"]["hook"]}
+    return _audio_opts.apply_audio_result(res, ctx, subtitle_tracks=g.get("subtitle_tracks"),
+                                          extra_warnings=g.get("warnings"))
 
 
 def job_title(res: dict) -> str:

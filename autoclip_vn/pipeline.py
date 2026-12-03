@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from . import editing, qa, trace
+from .concepts._audio_opts import AudioFields, TransFields
 from .analysis.faces import FaceSampler, plan_crop
 from .analysis.lyrics import transcribe_words, words_from_json3
 from .analysis.shots import detect_shots
@@ -32,7 +33,7 @@ INDEX_VERSION = 2
 
 
 @dataclass
-class Options:
+class Options(TransFields, AudioFields):
     duration: float = 50.0
     segments: int = 2
     start: float | None = None

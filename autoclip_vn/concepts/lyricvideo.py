@@ -16,7 +16,7 @@ from pathlib import Path
 import pysubs2
 from rich.console import Console
 
-from .. import audiomix, beatbg, engine, qa, trace
+from .. import audiomix, beatbg, engine, qa, trace, tts
 from ..analysis.lyrics import words_from_json3
 from ..config import FONTS_DIR
 from ..graph import Ctx, Graph, Stage
@@ -26,7 +26,7 @@ from ..render import _q, _thread_args, extract_cover
 from ..res import Res
 from ..select import select_window
 from ..subtitles import _esc, sentence_groups
-from . import chorus
+from . import _audio_opts, chorus
 
 console = Console()
 OUT_W, OUT_H = 1080, 1920
@@ -39,7 +39,7 @@ NO_LYRICS = "không có lời — dựng nền động + tiêu đề"
 
 
 @dataclass
-class Opts:
+class Opts(_audio_opts.AudioFields):
     duration: float = 45.0
     palette: str = "auto"
     start: float | None = None
@@ -226,22 +226,28 @@ def render_stage(ctx: Ctx) -> dict:
     return {"video": out}
 
 
+def voiceover_stage(ctx: Ctx) -> dict:
+    return _audio_opts.run_voiceover(ctx, max_s=12.0, out_dir=_out_dir(ctx))
+
+
 def audio_final_stage(ctx: Ctx) -> dict:
+    src = ctx.results["audio_analysis"].source
     video = ctx.results["render"]["video"]
-    with trace.current().stage("audio_final"):
-        rep = audiomix.finalize(video, video)
-    return {"video": video, "report": asdict(rep)}
+    return _audio_opts.run_audio_final(ctx, video, seed=src.fp or src.title)
 
 
 def qa_stage(ctx: Ctx) -> dict:
     win = ctx.results["pick_window"]
-    out = ctx.results["audio_final"]["video"]
+    af = ctx.results["audio_final"]
+    out = af["video"]
     out_dir = ctx.results["subtitles"]["out_dir"]
     tr = trace.current()
     with tr.stage("10_qa_bia"):
         extract_cover(out, min(win.duration - 0.5, 3.0), out_dir / "cover.jpg")
         report = qa.check(out, win.duration)
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if af.get("disclosure"):
+        tts.append_disclosure(out_dir / "caption.txt")
     (out_dir / "debug.json").write_text(json.dumps({
         "window": win.model_dump(), "lyrics_source": ctx.results["lyrics"]["source"],
         "warnings": _warnings(ctx), "timings": dict(tr.timings)}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -265,19 +271,21 @@ def build_graph(opts: Opts) -> Graph:
               cpu_fallback=engine.cpu_variant(lyrics_stage), cpu_res=c4),
         Stage("background", background_stage, deps=("pick_window",), res=engine.cpu(2)),
         Stage("subtitles", subtitles_stage, deps=("pick_window", "lyrics")),
+        Stage("voiceover", voiceover_stage, deps=("pick_window",), res=Res(net=1)),
         Stage("render", render_stage, deps=("subtitles", "background"), res=engine.render_res()),
-        Stage("audio_final", audio_final_stage, deps=("render",), res=engine.cpu(2)),
+        Stage("audio_final", audio_final_stage, deps=("render", "voiceover"), res=engine.cpu(2)),
         Stage("qa", qa_stage, deps=("audio_final",)),
     ])
 
 
 def result(ctx: Ctx, tracer) -> dict:
     win = ctx.results["pick_window"]
-    return {"out_dir": str(ctx.results["subtitles"]["out_dir"]), "video": str(ctx.results["audio_final"]["video"]),
-            "qa": ctx.results["qa"]["report"], "timings": dict(tracer.timings),
-            "segments": [win.model_dump()], "lyrics_source": ctx.results["lyrics"]["source"],
-            "palette": list(beatbg.pick_palette(ctx.opts.palette, ctx.results["audio_analysis"].source.title)),
-            "warnings": _warnings(ctx)}
+    res = {"out_dir": str(ctx.results["subtitles"]["out_dir"]), "video": str(ctx.results["audio_final"]["video"]),
+           "qa": ctx.results["qa"]["report"], "timings": dict(tracer.timings),
+           "segments": [win.model_dump()], "lyrics_source": ctx.results["lyrics"]["source"],
+           "palette": list(beatbg.pick_palette(ctx.opts.palette, ctx.results["audio_analysis"].source.title)),
+           "warnings": _warnings(ctx)}
+    return _audio_opts.apply_audio_result(res, ctx)
 
 
 def job_title(res: dict) -> str:

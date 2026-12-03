@@ -179,6 +179,25 @@ def test_tts():
     return {"ok": True, "provider": res.provider, "seconds": res.seconds}
 
 
+@app.get("/api/music")
+def list_music():
+    from .. import musiclib
+
+    mdir = str((settings.load().get("music") or {}).get("dir") or "").strip()
+    if not mdir:
+        return {"dir": "", "tracks": [], "rejected": []}
+    res = musiclib.scan(mdir)
+    return {
+        "dir": mdir,
+        "tracks": [
+            {"file": t.path.name, "title": t.title, "artist": t.artist, "license": t.license,
+             "source_url": t.source_url, "attribution": t.attribution, "duration": t.duration}
+            for t in res.tracks
+        ],
+        "rejected": [{"file": f, "reason": r} for f, r in res.rejected],
+    }
+
+
 @app.get("/api/system")
 def system():
     from ..config import torch_device
@@ -400,11 +419,68 @@ def library():
         except ValueError:
             qa = None
         ver = int((d / "video.mp4").stat().st_mtime)
+        srts = sorted(p.name for p in d.glob("subs.*.srt"))
+        res_meta = j.get("result") or {}
         out.append({"id": j["id"], "kind": j["kind"], "title": j["title"], "source": j["source"], "caption": cap,
                     "created": j["finished"], "version": ver, "editable": (d / "plan.json").exists(),
                     "notcao": _is_notcao(d),
-                    "exports": sorted(p.name for p in d.glob("video_*.mp4")), "qa": qa})
+                    "exports": sorted(p.name for p in d.glob("video_*.mp4")), "qa": qa,
+                    "subtitle_tracks": srts, "music": res_meta.get("music"),
+                    "disclosure": res_meta.get("disclosure")})
     return out
+
+
+class TranslateIn(BaseModel):
+    langs: str = ""
+    burn: str = ""
+
+
+@app.post("/api/jobs/{job_id}/translate")
+def translate_job(job_id: int, body: TranslateIn):
+    from .. import config, pipeline, render_chunks, subtrans
+
+    d = _project_dir(job_id)
+    plan_p = d / "plan.json"
+    if not plan_p.is_file():
+        raise HTTPException(409, "Dự án không có plan.json để dịch phụ đề")
+    try:
+        langs = subtrans.parse_langs(body.langs)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    burn = body.burn.strip().lower()
+    if burn and burn not in set(langs) | {"vi"}:
+        # Cho phép burn ngôn ngữ đã có sẵn trong plan.tracks
+        existing = EditPlan.model_validate_json(plan_p.read_text(encoding="utf-8")).tracks
+        if burn not in existing:
+            raise HTTPException(422, f"Ngôn ngữ burn '{burn}' chưa nằm trong danh sách dịch")
+
+    with pipeline.output_lock(d):
+        plan = EditPlan.model_validate_json(plan_p.read_text(encoding="utf-8"))
+        try:
+            store, _ = render_chunks.store_for(plan)
+        except Exception:  # noqa: BLE001
+            store = None
+        warnings: list[str] = []
+        if langs:
+            res_map = subtrans.translate_plan(plan, langs, "vi", config.llm_config(), cache=store)
+            for lang, tr in res_map.items():
+                warnings.extend(tr.warnings)
+                if tr.lines is not None:
+                    plan.tracks[lang] = tr.lines
+        plan.burn_lang = "" if burn in ("", "vi") else burn
+        with pipeline.plan_lock(d):
+            from ..cachefs import atomic_replace
+
+            data = plan.model_dump_json(indent=2).encode("utf-8")
+            atomic_replace(plan_p, lambda tmp: tmp.write_bytes(data))
+        tracks = subtrans.write_sidecars(plan, d)
+
+    if burn:
+        try:
+            pipeline.rerender(d, {})
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"Render lại với ngôn ngữ '{burn}' lỗi: {e}")
+    return {"subtitle_tracks": tracks, "burn_lang": plan.burn_lang, "warnings": warnings}
 
 
 def _project_dir(job_id: int) -> Path:
