@@ -125,6 +125,66 @@ def notcao(
 
 
 @app.command()
+def edit(
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json"),
+    edits: Optional[Path] = typer.Option(None, "--edits", help="File JSON chỉnh sửa (cùng định dạng API)"),
+    aspect: list[str] = typer.Option([], "--aspect", help="Xuất thêm tỉ lệ 4:5 | 1:1 | 16:9 sau khi render, lặp được"),
+    print_doc: bool = typer.Option(False, "--print-doc", help="In tài liệu chỉnh sửa hiện tại (để viết edits.json)"),
+) -> None:
+    """Chỉnh dự án đã dựng (timeline, lời, chữ) rồi render lại chỉ phần đổi."""
+    import json
+
+    from . import aspects, pipeline
+    from .editing import plan_to_doc
+    from .models import EditPlan
+    from .studio.validate import clean_edits
+
+    def fail(msg: str) -> None:
+        typer.echo(f"Lỗi: {msg}", err=True)
+        raise typer.Exit(2)
+
+    if print_doc == (edits is not None):
+        fail("cần đúng một trong --edits FILE.json hoặc --print-doc")
+    extra = list(dict.fromkeys(aspect))
+    allowed = [r for r in aspects.RATIOS if r != "9:16"]
+    if bad := [r for r in extra if r not in allowed]:
+        fail(f"--aspect phải thuộc {allowed} (9:16 luôn được render): {bad}")
+    plan_path = out_dir / "plan.json"
+    if not plan_path.is_file():
+        fail(f"không có {plan_path}")
+    try:
+        if print_doc:
+            notes: list[str] = []
+            doc = plan_to_doc(EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8")), warnings=notes)
+            for n in notes:
+                typer.echo(f"Cảnh báo: {n}", err=True)
+            typer.echo(json.dumps(doc, ensure_ascii=False, indent=2))
+            return
+        cleaned = clean_edits(json.loads(edits.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as e:
+        fail(str(e))
+
+    def show(ev: trace.StageEvent) -> None:
+        if ev.status != "start":
+            label = {"done": "xong", "cached": "dùng cache", "error": "lỗi"}[ev.status]
+            typer.echo(f"  {ev.name}: {label} ({ev.seconds:.2f}s)")
+
+    def chunks(c: dict) -> str:
+        return f"khối: encode {c['encoded']}/{c['total']}, còn lại dùng cache"
+
+    try:
+        with trace.installed(trace.Tracer(sink=show)):
+            res = pipeline.rerender(out_dir, cleaned)
+            console.print(f"Video: {res['video']}", markup=False)
+            typer.echo(f"  {chunks(res['chunks'])}; tiếng: {'cache' if res['chunks']['audio_cached'] else 'dựng mới'}")
+            for ratio in extra:
+                item = pipeline.export_aspects(out_dir, [ratio])[0]
+                typer.echo(f"{ratio}: {item['file']} ({chunks(item['chunks'])})")
+    except (OSError, ValueError, RuntimeError) as e:
+        fail(str(e))
+
+
+@app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", help="0.0.0.0 để mở ra mạng/server (nên đặt access_token)"),
     port: int = typer.Option(8765),

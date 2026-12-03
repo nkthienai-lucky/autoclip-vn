@@ -179,3 +179,27 @@ def clean_edits(e: dict) -> dict:
         out["lines"] = [{"index": _num(l.get("index"), 0, 100000, "lines.index", True),
                          "text": _str(l.get("text", ""), editing.MAX_CUE_CHARS, "lines.text")} for l in e["lines"] if isinstance(l, dict)]
     return out
+
+
+_DOC_KEYS = ("timeline", "cues", "hook", "brand", "layout", "caption", "hashtags")
+
+
+def clean_state(state) -> dict:
+    """Trạng thái bản nháp: TÀI LIỆU ĐẦY ĐỦ (như `editing.plan_to_doc`) đã qua `clean_edits`, để mỗi snapshot
+    tự đủ, không phụ thuộc plan.json lúc render."""
+    if not isinstance(state, dict):
+        raise ValueError("Trạng thái nháp phải là đối tượng")
+    if missing := [k for k in _DOC_KEYS if k not in state]:
+        raise ValueError(f"Trạng thái nháp thiếu khoá: {missing}")
+    out = clean_edits(state)
+    if set(out["brand"]) != {"name", "tagline", "collection"}:
+        raise ValueError("brand: trạng thái nháp cần đủ name/tagline/collection")
+    if out["hook"] and set(out["hook"]) != {"dark", "highlight"}:
+        raise ValueError("hook: trạng thái nháp cần đủ dark/highlight (hoặc rỗng)")
+    ids = [s["id"] for s in out["timeline"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("timeline: id đoạn bị lặp")
+    for s in out["timeline"]:
+        if s["end"] <= s["start"]:
+            raise ValueError(f"Đoạn {s['id']}: kết thúc phải sau bắt đầu")
+    return out

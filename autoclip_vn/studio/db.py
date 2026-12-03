@@ -7,6 +7,8 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,13 @@ CREATE TABLE IF NOT EXISTS jobs (
   fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS edit_head (project TEXT PRIMARY KEY, rev INTEGER NOT NULL, head INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS edit_log (
+  project TEXT, seq INTEGER, state TEXT NOT NULL, label TEXT DEFAULT '', ts REAL, PRIMARY KEY(project,seq)
+);
+CREATE TABLE IF NOT EXISTS drafts (
+  project TEXT, name TEXT, state TEXT NOT NULL, updated REAL, PRIMARY KEY(project,name)
+);
 """
 
 
@@ -52,6 +61,22 @@ def conn() -> sqlite3.Connection:
                             raise
             os.chmod(settings.DATA / "studio.db", 0o600)
         return _conn
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """Giao dịch ghi `BEGIN IMMEDIATE`: đọc-so-ghi nguyên tử giữa các luồng và tiến trình (WAL + busy_timeout)."""
+    with _lock:
+        c = conn()
+        if c.in_transaction:  # lần ghi trước hỏng giữa chừng
+            c.rollback()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
 
 
 def _row(r: sqlite3.Row | None) -> dict | None:

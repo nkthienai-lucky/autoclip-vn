@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from dataclasses import dataclass
 import numpy as np
 from pathlib import Path
@@ -222,6 +223,29 @@ def _regen_words(video_path: Path, out_dir: Path, json3: list[Path], w: Window) 
     except Exception as e:  # noqa: BLE001
         console.print(f"[yellow]Bỏ qua lời:[/] {e}")
         return []
+
+
+def export_aspects(out_dir: Path, ratios: list[str]) -> list[dict]:
+    """Dựng thêm `video_<tỉ lệ>.mp4` từ plan.json (khối đã cache thì không encode lại)."""
+    from . import aspects, render_chunks
+    from .media import video_info
+
+    out_dir = Path(out_dir)
+    tr = trace.current()
+    plan = EditPlan.model_validate_json((out_dir / "plan.json").read_text(encoding="utf-8"))
+    store, fp = render_chunks.store_for(plan)
+    info = video_info(Path(plan.source_path))
+    done = []
+    for ratio in ratios:
+        out = out_dir / f"video_{ratio.replace(':', 'x')}.mp4"
+        # gfx theo tỉ lệ vẽ vào thư mục tạm: gfx/ của bản 9:16 không được dùng lẫn cho khung khác.
+        with tempfile.TemporaryDirectory(prefix=".gfx-", dir=out_dir) as gdir:
+            rep = render_chunks.render_incremental(aspects.plan_for(plan, ratio), info["width"], info["height"], out,
+                                                   store=store, source_fp=fp, gfx_dir=Path(gdir), ratio=ratio,
+                                                   tracer=tr)
+        done.append({"ratio": ratio, "file": out.name,
+                     "chunks": {"total": len(rep.chunks), "encoded": sum(1 for c in rep.chunks if not c["cached"])}})
+    return done
 
 
 def rerender(out_dir: Path, edits: dict) -> dict:

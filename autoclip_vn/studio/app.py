@@ -17,6 +17,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -26,10 +27,11 @@ from pydantic import BaseModel
 
 from .. import settings
 from ..config import ROOT
+from ..editing import plan_to_doc
 from ..models import EditPlan
-from . import db
+from . import db, drafts
 from ..concepts import registry
-from .validate import check_source, clean_edits, clean_options
+from .validate import check_source, clean_edits, clean_options, clean_state
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -355,6 +357,7 @@ def delete_job(job_id: int, files: bool = False):
         d = Path(j["out_dir"]).resolve()
         if (ROOT / "out").resolve() in d.parents:
             shutil.rmtree(d, ignore_errors=True)
+            drafts.purge(str(d))
     db.log_path(job_id).unlink(missing_ok=True)
     db.delete(job_id)
     return {"ok": True}
@@ -422,6 +425,142 @@ def rerender(job_id: int, edits: dict):
         raise HTTPException(422, str(e)) from e
     jid = db.create("rerender", f"project:{job_id}", {"edits": edits}, out_dir=str(d), parent=job_id, title=d.name)
     return {"id": jid}
+
+
+# ---------- Bản nháp, hoàn tác/làm lại ----------
+MAX_LABEL = 120
+
+
+def _fields(body: dict, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    if missing := [k for k in required if k not in body]:
+        raise HTTPException(422, f"Thiếu trường: {missing}")
+    if extra := sorted(set(body) - set(required) - set(optional)):
+        raise HTTPException(422, f"Trường không hợp lệ: {extra}")
+    if "expect_rev" in body:
+        rev = body["expect_rev"]
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+            raise HTTPException(422, "expect_rev phải là số nguyên không âm")
+    return body
+
+
+def _checked_state(state) -> dict:
+    try:
+        return clean_state(state)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _view(project: Path) -> drafts.DraftView:
+    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json."""
+
+    def base() -> dict:
+        p = project / "plan.json"
+        if not p.exists():
+            raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (không có plan.json)")
+        try:
+            return plan_to_doc(EditPlan.model_validate_json(p.read_text(encoding="utf-8")))
+        except ValueError as e:
+            raise HTTPException(409, "plan.json hỏng, không đọc được") from e
+
+    try:
+        return drafts.get_view(str(project), base)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+def _conflict(e: drafts.Conflict) -> JSONResponse:
+    return JSONResponse({"detail": str(e), "current": asdict(e.current)}, status_code=409)
+
+
+def _apply(op):
+    """Chạy thao tác bản nháp, đổi lỗi thư viện thành mã HTTP."""
+    try:
+        return op()
+    except drafts.Conflict as e:
+        return _conflict(e)
+    except drafts.NothingToDo as e:
+        raise HTTPException(400, str(e)) from e
+    except KeyError as e:
+        raise HTTPException(404, "Không có bản nháp tên này") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/projects/{job_id}/draft")
+def get_draft(job_id: int):
+    d = _project_dir(job_id)
+    return {**asdict(_view(d)), "named": drafts.list_named(str(d))}
+
+
+@app.put("/api/projects/{job_id}/draft")
+def put_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("state", "expect_rev"), ("label",))
+    label = body.get("label", "")
+    if not isinstance(label, str) or len(label) > MAX_LABEL or (label and not label.isprintable()):
+        raise HTTPException(422, f"label phải là chuỗi một dòng, tối đa {MAX_LABEL} ký tự")
+    state = _checked_state(body["state"])
+    _view(d)  # snapshot 0 = plan hiện tại, để hoàn tác được về bản gốc
+    return _apply(lambda: asdict(drafts.push(str(d), state, body["expect_rev"], label)))
+
+
+def _step(job_id: int, body: dict, move):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    _view(d)
+    return _apply(lambda: asdict(move(str(d), body["expect_rev"])))
+
+
+@app.post("/api/projects/{job_id}/draft/undo")
+def undo_draft(job_id: int, body: dict):
+    return _step(job_id, body, drafts.undo)
+
+
+@app.post("/api/projects/{job_id}/draft/redo")
+def redo_draft(job_id: int, body: dict):
+    return _step(job_id, body, drafts.redo)
+
+
+@app.post("/api/projects/{job_id}/draft/render")
+def render_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    if not (d / "plan.json").exists():
+        raise HTTPException(409, "Không có plan.json")
+    view = _view(d)
+    if view.rev != body["expect_rev"]:
+        return _conflict(drafts.Conflict(view))
+    state = _checked_state(view.state)
+    jid = db.create("rerender", f"project:{job_id}", {"edits": state, "draft_rev": view.rev}, out_dir=str(d),
+                    parent=job_id, title=d.name)
+    return {"id": jid}
+
+
+@app.get("/api/projects/{job_id}/drafts")
+def list_drafts(job_id: int):
+    return drafts.list_named(str(_project_dir(job_id)))
+
+
+@app.post("/api/projects/{job_id}/drafts")
+def save_draft(job_id: int, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("name", "state"))
+    state = _checked_state(body["state"])
+    return _apply(lambda: (drafts.save_named(str(d), body["name"], state), {"ok": True})[1])
+
+
+@app.delete("/api/projects/{job_id}/drafts")
+def delete_draft(job_id: int, name: str):
+    d = _project_dir(job_id)
+    return _apply(lambda: (drafts.delete_named(str(d), name), {"ok": True})[1])
+
+
+@app.post("/api/projects/{job_id}/drafts/{name}/load")
+def load_draft(job_id: int, name: str, body: dict):
+    d = _project_dir(job_id)
+    _fields(body, ("expect_rev",))
+    _view(d)
+    return _apply(lambda: asdict(drafts.load_named(str(d), name, body["expect_rev"])))
 
 
 class ExportIn(BaseModel):
