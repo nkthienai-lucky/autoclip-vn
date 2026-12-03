@@ -254,7 +254,7 @@ class CompareBattleBar:
             y = self.y_of(m)
             is_c = m % 12 == 0
             d.line([(self.BX0, y), (self.BX1, y)], fill=mix(LINE, TEXT, 0.25) if is_c else LINE, width=2 if is_c else 1)
-            if m % 12 in (0, 5, 7):
+            if m % 12 in (0, 7):
                 d.text((34, y - 10), note_name(m), font=fl, fill=TEXT if is_c else MUTED)
         d.rounded_rectangle([(32, 428), (W - 32, 434)], radius=3, fill=(28, 31, 56))
         return img

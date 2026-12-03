@@ -420,7 +420,8 @@ def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricL
         s = ln.start
         if ln.end - s < 0.3:
             continue
-        w_slice = [w for w in plan.words if s - 0.12 <= w.start <= ln.end + 0.12] if (not use_lang and plan.words) else []
+        w_slice = ([w for w in plan.words if s - 0.04 <= w.start < ln.end - 0.04]
+                   if (not use_lang and plan.words) else [])
         anim = r"\fad(80,80)\fscx93\fscy93\t(0,120,\fscx103\fscy103)\t(120,230,\fscx100\fscy100)"
         if len(w_slice) >= 2:
             body = _karaoke_wrapped(w_slice, s, ly_font, lyric_w)

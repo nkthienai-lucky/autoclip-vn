@@ -505,7 +505,8 @@ def compose(job: Composition, aspect: aspects.Aspect | None = None) -> Path:
     parts.append(f"[st][{ov_idx}:v]overlay=0:0:shortest=1[so]")
     parts.append(f"[so]ass={_q(job.ass)}:fontsdir={_q(FONTS_DIR)}[vout]")
     parts.append(f"[{a_idx}:a]asetpts=PTS-STARTPTS,atrim=duration={D:.3f},afade=t=in:d=0.15,"
-                 f"afade=t=out:st={D - 0.8:.3f}:d=0.8,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
+                 f"afade=t=out:st={D - 0.8:.3f}:d=0.8,loudnorm=I=-14:TP=-1.5:LRA=11,"
+                 f"alimiter=limit=0.85:attack=3:release=50,aresample=48000[aout]")
     cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
 
     def full_cmd(enc, tmp_out):
