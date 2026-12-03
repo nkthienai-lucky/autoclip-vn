@@ -159,12 +159,95 @@ def normalize_audio_file(audio: Path, out: Path, *, target: float = -14.0, tol: 
                        warnings=warnings, music=None, voice=None)
 
 
+def prepare_music(cfg: dict, opts: dict, need: float, seed: str) -> tuple[MusicPick | None, list[str]]:
+    """Chọn track nhạc nền từ thư mục cấu hình khi `opts['music']` bật. Không ném lỗi."""
+    if not opts.get("music"):
+        return None, []
+    from . import musiclib
+
+    mdir = str((cfg.get("music") or {}).get("dir") or "").strip()
+    if not mdir:
+        return None, ["Chưa chọn thư mục nhạc nền trong Cài đặt"]
+    res = musiclib.scan(mdir)
+    name = str(opts.get("music_track") or "").strip()
+    track = musiclib.pick(res.tracks, need, name=name, seed=seed)
+    if track is None:
+        if name:
+            return None, [f"Không tìm thấy track nhạc hợp lệ '{name}'"]
+        return None, ["Không có nhạc nền hợp lệ trong thư mục đã chọn"]
+    return MusicPick(track=track, looped=track.duration < need), []
+
+
+def _prepare_music_wav(track, clip_dur: float, out_wav: Path) -> bool:
+    """Giải mã track thành WAV 48kHz stereo, lặp bằng acrossfade 1s nếu ngắn hơn clip. Trả looped."""
+    if track.duration >= clip_dur:
+        _run_ffmpeg([
+            "ffmpeg", "-y", "-v", "error", "-i", str(track.path),
+            "-vn", "-t", f"{clip_dur:.3f}", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out_wav),
+        ])
+        return False
+    xf = min(1.0, max(0.2, track.duration / 4.0))
+    step = max(0.5, track.duration - xf)
+    copies = max(2, math.ceil((clip_dur + xf) / step))
+    copies = min(copies, 32)
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    for _ in range(copies):
+        cmd += ["-i", str(track.path)]
+    fmt = "aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS"
+    parts = [f"[{i}:a]{fmt}[m{i}]" for i in range(copies)]
+    cur = "m0"
+    for i in range(1, copies):
+        nxt = f"x{i}" if i < copies - 1 else "mout"
+        parts.append(f"[{cur}][m{i}]acrossfade=d={xf:.2f}:c1=tri:c2=tri[{nxt}]")
+        cur = nxt
+    cmd += ["-filter_complex", ";".join(parts), "-map", f"[{cur}]",
+            "-t", f"{clip_dur:.3f}", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out_wav)]
+    _run_ffmpeg(cmd)
+    return True
+
+
+def _mix_music(voice_wav: Path, music_pick: MusicPick, music_db: float, clip_dur: float,
+               out_wav: Path, td_p: Path, warnings: list[str]) -> dict:
+    from . import musiclib
+
+    track = music_pick.track
+    mus_wav = td_p / "mus.wav"
+    looped = _prepare_music_wav(track, clip_dur, mus_wav)
+    fi = min(1.5, clip_dur / 3.0)
+    fo = min(2.5, clip_dur / 3.0)
+    fo_st = max(0.0, clip_dur - fo)
+    if media.has_filter("sidechaincompress"):
+        fc = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[voice][sc];"
+            f"[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{clip_dur:.3f},"
+            f"afade=t=in:st=0:d={fi:.3f},afade=t=out:st={fo_st:.3f}:d={fo:.3f},volume={music_db}dB[mus];"
+            f"[mus][sc]sidechaincompress=threshold={DUCK['threshold']}:ratio={DUCK['ratio']}:"
+            f"attack={DUCK['attack']}:release={DUCK['release']}:makeup={DUCK['makeup']}[duck];"
+            f"[voice][duck]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=false[aout]"
+        )
+    else:
+        warnings.append("ffmpeg thiếu filter sidechaincompress, hạ nhạc nền cố định -24 dB")
+        fc = (
+            f"[0:a]aresample=48000,aformat=channel_layouts=stereo[voice];"
+            f"[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{clip_dur:.3f},"
+            f"afade=t=in:st=0:d={fi:.3f},afade=t=out:st={fo_st:.3f}:d={fo:.3f},volume=-24dB[mus];"
+            f"[voice][mus]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.84:level=false[aout]"
+        )
+    _run_ffmpeg([
+        "ffmpeg", "-y", "-v", "error", "-i", str(voice_wav), "-i", str(mus_wav),
+        "-filter_complex", fc, "-map", "[aout]", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out_wav),
+    ])
+    return musiclib.manifest_entry(track, clip_dur, looped or music_pick.looped)
+
+
 def finalize(video: Path, out: Path, *, target: float = -14.0, tol: float = 1.0,
              mix: MixSpec | None = None) -> FinalReport:
     """Hậu kỳ âm thanh: trích audio -> (trộn TTS + nhạc nền ducking) -> loudnorm 2 lượt -> ghép lại (-c:v copy)."""
     video, out = Path(video), Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = []
+    music_meta: dict | None = None
+    voice_meta: dict | None = None
     with tempfile.TemporaryDirectory(prefix=".afinal-", dir=out.parent) as td:
         td_p = Path(td)
         orig_wav = td_p / "orig.wav"
@@ -172,7 +255,12 @@ def finalize(video: Path, out: Path, *, target: float = -14.0, tol: float = 1.0,
             "ffmpeg", "-y", "-v", "error", "-i", str(video), "-vn",
             "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(orig_wav),
         ])
+        clip_dur = _audio_duration(orig_wav) or float(media.video_info(video)["duration"])
         mixed_wav = orig_wav
+        if mix and mix.music is not None:
+            mus_out = td_p / "with_music.wav"
+            music_meta = _mix_music(mixed_wav, mix.music, mix.music_db, clip_dur, mus_out, td_p, warnings)
+            mixed_wav = mus_out
         norm_wav = td_p / "norm.wav"
         lufs, tp, passes = normalize_wav(mixed_wav, norm_wav, target=target, tol=tol, warnings=warnings)
         tmp = out.with_name(f".{out.stem}.part{out.suffix}")
@@ -187,4 +275,4 @@ def finalize(video: Path, out: Path, *, target: float = -14.0, tol: float = 1.0,
         finally:
             tmp.unlink(missing_ok=True)
     return FinalReport(lufs=round(lufs, 2), true_peak=round(tp, 2), passes=passes,
-                       warnings=warnings, music=None, voice=None)
+                       warnings=warnings, music=music_meta, voice=voice_meta)
