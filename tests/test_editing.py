@@ -239,10 +239,13 @@ def test_exclusive_keys():
 
 
 # ---- trạng thái đầy đủ ----------------------------------------------------------------------------
-def test_doc_roundtrip():
+@pytest.mark.parametrize("hook_end", [3.25, 5.5, 8.0])
+def test_doc_roundtrip(hook_end):
     plan = make_plan(brand=Brand(name="K", collection=3), caption="c", hashtags=["#a"])
-    plan.hook_card.end = 5.5
-    doc = plan_to_doc(plan)
+    plan.hook_card.end = hook_end  # độ dài thẻ hook tuỳ chọn được giữ qua render lại
+    notes = []
+    doc = plan_to_doc(plan, warnings=notes)
+    assert notes == []
     assert set(doc) == {"timeline", "cues", "hook", "brand", "layout", "caption", "hashtags"}
     res, f = run(plan, clean_edits(json.loads(json.dumps(doc))))
     assert res.plan == plan and f.replans == [] and f.regens == [] and res.changed == [] and res.warnings == []
@@ -253,7 +256,11 @@ def test_doc_of_degraded_plan_is_still_accepted():
     plan = make_plan(cues=((1, 5, "x" * 400), (4, 6, "b"), (6, 6.1, "ngắn"), (21, 30, "cuối"), (40, 41, "ngoài")),
                      hook_card=None, caption="c" * 3000, hashtags=["#" + "h" * 80] * 50)
     plan.segments[0].title = "t\x00" * 300
-    res, f = run(plan, clean_edits(plan_to_doc(plan)))
+    notes = []
+    res, f = run(plan, clean_edits(plan_to_doc(plan, warnings=notes)))
+    text = "\n".join(notes)
+    for word in ("Lời #1", "chồng", "ngắn hơn", "Bỏ lời #5", "caption", "hashtags", "hashtag #1", "Đoạn s1: tiêu đề"):
+        assert word in text, word
     assert [(l.start, l.end) for l in res.plan.lines] == [(1, 4), (4, 6), (21, 22)] and f.replans == []
 
 
@@ -276,7 +283,7 @@ def test_legacy_edits_payload_still_works():
     res, f = run(make_plan(), {"hook": {"dark": "x:"}, "hashtags": [" a ", "#b", ""], "layout": "stack",
                                "brand": {"name": "N"}, "caption": "mới", "segments": [{"id": "lạ", "title": "?"}]})
     p = res.plan
-    assert p.hook_card.dark == "x:" and p.hook_card.end == pytest.approx(5.5) and p.hashtags == ["#a", "#b"]
+    assert p.hook_card.dark == "x:" and p.hook_card.end == pytest.approx(5.5)  # mặc định giữ nguyên and p.hashtags == ["#a", "#b"]
     assert (p.layout, p.brand.name, p.caption) == ("stack", "N", "mới") and f.replans == [] and res.changed == []
     assert cue_list(p) == cue_list(make_plan()) and [s.title for s in p.segments] == ["T1", "T2"]
 
@@ -284,3 +291,80 @@ def test_legacy_edits_payload_still_works():
 def test_constants():
     assert (editing.MIN_SEG_S, editing.MAX_SEG_S, editing.MAX_SEGS, editing.MAX_TOTAL_S) == (3.0, 120.0, 8, 300.0)
     assert (editing.MIN_CUE_S, editing.MAX_CUES, editing.MAX_CUE_CHARS) == (0.3, 500, 300)
+
+
+# ---- fix round 1 ----------------------------------------------------------------------------------
+@pytest.mark.parametrize("timeline,expected", [
+    # "vắt" (9–12.5) thuộc s2 (bắt đầu ở 10), "đuôi" (8–11) thuộc s1 (dài 10 s)
+    ([seg("s2", 40, 52), seg("s1", 10, 20)], [[0, 2.5, "vắt"], [20, 22, "đuôi"]]),
+    ([seg("s2", 40, 52)], [[0, 2.5, "vắt"]]),
+    ([seg("s1", 10, 20)], [[8, 10, "đuôi"]]),
+])
+def test_straddling_lines_are_clamped_not_lost(timeline, expected):
+    plan = make_plan(cues=((8, 11, "đuôi"), (9, 12.5, "vắt")))
+    res, _ = run(plan, {"timeline": timeline})
+    assert cue_list(res.plan) == expected
+
+
+def test_carried_line_warnings_are_reported():
+    plan = make_plan(cues=((1, 4, "A"), (3, 6, "B"), (12, 15, "C")))
+    res, _ = run(plan, {"timeline": [seg("s2", 40, 52), seg("s1", 10, 20)]})
+    assert cue_list(res.plan) == [[2, 5, "C"], [13, 15, "A"], [15, 18, "B"]]
+    assert any("chồng" in w for w in res.warnings)
+
+
+def test_regenerated_lines_stay_inside_their_segment():
+    res, _ = run(make_plan(), {"timeline": [seg("new:a", 60, 70), seg("s2", 40, 52)]},
+                 fakes=Fakes([Word(w="Cuối", start=9, end=10)]))  # hold 0.9 s vượt cuối đoạn
+    assert cue_list(res.plan)[0] == [9, 10, "Cuối"]
+
+
+def test_length_checked_after_clamping_to_source():
+    with pytest.raises(EditError, match=LEN):
+        run(make_plan(), {"timeline": [seg("s1", 97.01, 100.04)]})  # 3.03 s trước khi kẹp, 2.99 s sau
+    res, _ = run(make_plan(), {"timeline": [seg("s1", 97, 100.04)]})
+    assert spans(res.plan) == [[97, 100]]
+
+
+@pytest.mark.parametrize("edits", [
+    {"timeline": [seg("s1", 10 ** 400, 20)]}, {"timeline": [seg("s1", 1, 10 ** 400)]},
+    {"timeline": [seg("s1", -10 ** 400, 20)]}, {"cues": [cue(1, 10 ** 400)]},
+    {"segments": [seg("s1", 1, 10 ** 400)]}, {"lines": [{"index": 10 ** 400, "text": "a"}]},
+    {"brand": {"collection": 10 ** 400}},
+])
+def test_huge_ints_are_value_errors(edits):
+    with pytest.raises(ValueError):
+        clean_edits(edits)
+
+
+def test_huge_ints_in_pure_model_and_options():
+    from autoclip_vn.concepts import registry
+
+    for bad in ({"timeline": [seg("s1", 1, 10 ** 400)]}, {"segments": [seg("s1", 10 ** 400, 20)]}):
+        with pytest.raises(EditError, match=TIME):
+            run(make_plan(), bad)
+    with pytest.raises(EditError, match=TIME):
+        normalize_cues([cue(1, 10 ** 400)], 20.0)
+    with pytest.raises(ValueError):
+        registry.validate_options("chorus", {"duration": 10 ** 400})
+
+
+SEPARATORS = ["\r", "\n", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\x01", "\t",
+              "\x7f", "\x9f"]
+
+
+@pytest.mark.parametrize("sep", SEPARATORS)
+def test_ass_control_characters_cannot_inject_lines(tmp_path, sep):
+    import pysubs2
+
+    from autoclip_vn.subtitles import write_ass
+
+    evil = f"a{sep}Dialogue: 0,0:00:00.00,0:00:09.00,Lyric,,0,0,0,,CHEN"
+    plan = make_plan(cues=((1, 3, evil),), hook_card=None)
+    plan.segments[0].title = plan.segments[0].subtitle = evil
+    path = write_ass(plan, tmp_path / "s.ass")
+    raw = path.read_bytes().decode("utf-8")
+    assert len([l for l in raw.splitlines() if l.startswith("Dialogue:")]) == 3  # 2 tiêu đề + 1 lời
+    assert len(pysubs2.load(str(path)).events) == 3
+    for ch in sep.replace("\n", ""):
+        assert ch not in raw

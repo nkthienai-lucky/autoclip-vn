@@ -19,7 +19,7 @@ def __getattr__(name: str):  # KINDS suy ra từ registry (tương thích import
 
 
 def _num(v, lo: float, hi: float, name: str, integer: bool = False) -> float | int:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi or not math.isfinite(v):
         raise ValueError(f"{name}: phải là số trong {lo}..{hi}")
     if integer:
         if int(v) != v:

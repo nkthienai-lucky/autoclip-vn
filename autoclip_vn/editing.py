@@ -51,7 +51,12 @@ class Applied:
 
 
 def _finite(v) -> bool:
-    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # int quá lớn để đổi sang float
+        return False
 
 
 def _fit_cues(cues: list, total: float, strict: bool) -> tuple[list[LyricLine], list[str]]:
@@ -103,31 +108,49 @@ def normalize_cues(cues: list[dict], total: float) -> tuple[list[LyricLine], lis
     return _fit_cues(cues, total, strict=True)
 
 
-def _cut(s: str, n: int) -> str:
-    return s.replace("\x00", "")[:n]
-
-
-def plan_to_doc(plan: EditPlan) -> dict:
+def plan_to_doc(plan: EditPlan, warnings: list[str] | None = None) -> dict:
     """Trạng thái chỉnh sửa đầy đủ của plan, cùng định dạng `clean_edits` nhận lại.
 
-    Plan hợp lệ đi vòng không mất gì; dữ liệu cũ vượt giới hạn (chữ quá dài, lời chồng/ngoài video) được cắt gọn.
+    Plan hợp lệ đi vòng không mất gì; dữ liệu cũ vượt giới hạn (chữ quá dài, lời chồng/ngoài video) được cắt gọn,
+    mỗi chỗ cắt/bỏ ghi một cảnh báo vào `warnings` (nếu người gọi truyền vào).
     """
-    lines, _ = _fit_cues([l.model_dump() | {"text": _cut(l.text, MAX_CUE_CHARS)} for l in plan.lines],
-                         min(plan.duration, MAX_TOTAL_S), strict=False)
+    notes: list[str] = []
+
+    def cut(s: str, n: int, what: str) -> str:
+        out = s.replace("\x00", "")[:n]
+        if out != s:
+            notes.append(f"{what}: cắt gọn (tối đa {n} ký tự, bỏ ký tự rỗng)")
+        return out
+
+    def capped(items: list, n: int, what: str) -> list:
+        if len(items) > n:
+            notes.append(f"{what}: chỉ giữ {n}/{len(items)} mục đầu")
+        return items[:n]
+
+    raw = [l.model_dump() | {"text": cut(l.text, MAX_CUE_CHARS, f"Lời #{i}")} for i, l in enumerate(plan.lines, 1)]
+    lines, cue_notes = _fit_cues(raw, min(plan.duration, MAX_TOTAL_S), strict=False)
+    notes += cue_notes
     b, card = plan.brand, plan.hook_card
-    return {
+    collection = b.collection if b.collection is not None and 1 <= b.collection <= 9999 else None
+    if collection != b.collection:
+        notes.append("brand.collection ngoài 1..9999: bỏ")
+    doc = {
         "timeline": [{"id": s.id, "start": s.window.start, "end": s.window.end,
-                      "title": _cut(s.title, MAX_TITLE_CHARS), "subtitle": _cut(s.subtitle, MAX_TITLE_CHARS)}
-                     for s in plan.segments],
-        "cues": [{"start": l.start, "end": l.end, "text": l.text} for l in lines[:MAX_CUES]],
-        "hook": {"dark": _cut(card.dark, MAX_HOOK_CHARS), "highlight": _cut(card.highlight, MAX_HOOK_CHARS)}
-        if card else {},
-        "brand": {"name": _cut(b.name, MAX_BRAND_CHARS), "tagline": _cut(b.tagline, MAX_BRAND_CHARS),
-                  "collection": b.collection if b.collection and 1 <= b.collection <= 9999 else None},
+                      "title": cut(s.title, MAX_TITLE_CHARS, f"Đoạn {s.id}: tiêu đề"),
+                      "subtitle": cut(s.subtitle, MAX_TITLE_CHARS, f"Đoạn {s.id}: phụ đề")} for s in plan.segments],
+        "cues": [{"start": l.start, "end": l.end, "text": l.text} for l in capped(lines, MAX_CUES, "lời")],
+        "hook": {"dark": cut(card.dark, MAX_HOOK_CHARS, "hook.dark"),
+                 "highlight": cut(card.highlight, MAX_HOOK_CHARS, "hook.highlight")} if card else {},
+        "brand": {"name": cut(b.name, MAX_BRAND_CHARS, "brand.name"),
+                  "tagline": cut(b.tagline, MAX_BRAND_CHARS, "brand.tagline"), "collection": collection},
         "layout": plan.layout,
-        "caption": _cut(plan.caption, MAX_CAPTION_CHARS),
-        "hashtags": [_cut(h, MAX_HASHTAG_CHARS) for h in plan.hashtags[:MAX_HASHTAGS]],
+        "caption": cut(plan.caption, MAX_CAPTION_CHARS, "caption"),
+        "hashtags": [cut(h, MAX_HASHTAG_CHARS, f"hashtag #{i}")
+                     for i, h in enumerate(capped(plan.hashtags, MAX_HASHTAGS, "hashtags"), 1)],
     }
+    if warnings is not None:
+        warnings += notes
+    return doc
 
 
 @dataclass
@@ -185,9 +208,10 @@ def _check_windows(targets: list[_Target], src_dur: float) -> None:
         if t.changed:
             if t.start < 0 or t.end > src_dur + 0.05:
                 raise EditError(f"Đoạn {t.id}: ngoài độ dài nguồn (0–{src_dur:.1f}s)")
-            if not MIN_SEG_S - _TOL <= t.end - t.start <= MAX_SEG_S + _TOL:
+            end = min(t.end, src_dur)  # kiểm độ dài SAU khi kẹp về cuối nguồn
+            if not MIN_SEG_S - _TOL <= end - t.start <= MAX_SEG_S + _TOL:
                 raise EditError(f"Đoạn {t.id}: độ dài phải từ {MIN_SEG_S:g} đến {MAX_SEG_S:g} giây")
-            t.start, t.end = round(t.start, 3), round(min(t.end, src_dur), 3)
+            t.start, t.end = round(t.start, 3), round(end, 3)
         else:
             t.start, t.end = t.old.window.start, t.old.window.end
         total += t.end - t.start
@@ -229,19 +253,27 @@ def _build_segments(targets: list[_Target], replan: Callable[[Window, float, str
 
 
 def _carry_lines(old_lines: list[LyricLine], targets: list[_Target], segments: list[Segment], source: str,
-                 regen_words: Callable[[Window], list[Word]]) -> list[LyricLine]:
-    """Đoạn giữ nguyên thì giữ lời (kể cả lời đã sửa) và dời theo timeline mới; chỉ đoạn đổi mới nhận lời lại."""
+                 regen_words: Callable[[Window], list[Word]], warnings: list[str]) -> list[LyricLine]:
+    """Đoạn giữ nguyên thì giữ lời (kể cả lời đã sửa) và dời theo timeline mới; chỉ đoạn đổi mới nhận lời lại.
+
+    Câu vắt qua ranh giới đoạn được kẹp vào đúng đoạn của nó (sau đổi thứ tự/xoá không thành âm hay đè đoạn khác).
+    """
     out: list[LyricLine] = []
     for x, seg in zip(targets, segments):
+        lines: list[LyricLine] = []
         if not x.changed:
             o_start, o_dur = x.old.start, x.old.window.duration
-            for ln in old_lines:
-                if o_start <= (ln.start + ln.end) / 2 < o_start + o_dur:
-                    out.append(ln.model_copy(update={"start": round(ln.start + seg.start - o_start, 3),
-                                                     "end": round(ln.end + seg.start - o_start, 3)}))
+            lines = [ln.model_copy(update={"start": ln.start + seg.start - o_start, "end": ln.end + seg.start - o_start})
+                     for ln in old_lines if o_start <= (ln.start + ln.end) / 2 < o_start + o_dur]
         elif source != "none":
-            out += words_to_lines([Word(w=w.w, start=round(w.start + seg.start, 3), end=round(w.end + seg.start, 3))
-                                   for w in regen_words(seg.window)])
+            lines = words_to_lines([Word(w=w.w, start=round(w.start + seg.start, 3), end=round(w.end + seg.start, 3))
+                                    for w in regen_words(seg.window)])
+        for ln in lines:
+            start, end = round(max(ln.start, seg.start), 3), round(min(ln.end, seg.end), 3)
+            if end > start:
+                out.append(ln.model_copy(update={"start": start, "end": end}))
+            else:
+                warnings.append(f"Đoạn {seg.id}: bỏ câu lời nằm ngoài đoạn ({ln.text[:40]})")
     return out
 
 
@@ -290,10 +322,12 @@ def apply_edits(plan: EditPlan, edits: dict, *, src_dur: float,
         plan.lines, cue_warnings = normalize_cues(edits["cues"], plan.duration)
         warnings += cue_warnings
     elif moved:
-        lines = _carry_lines(plan.lines, targets, plan.segments, plan.lyrics_source, regen_words)
-        if "timeline" in edits:  # đổi thứ tự có thể khiến đuôi lời đè sang đoạn kế
-            lines, _ = _fit_cues([l.model_dump() for l in lines], plan.duration, strict=False)
+        lines = _carry_lines(plan.lines, targets, plan.segments, plan.lyrics_source, regen_words, warnings)
+        if "timeline" in edits:  # lời cũ có thể chồng nhau/quá ngắn sau khi kẹp: dọn và báo lại
+            lines, fit_warnings = _fit_cues([l.model_dump() for l in lines], plan.duration, strict=False)
+            warnings += fit_warnings
         plan.lines = lines
     if plan.hook_card:
-        plan.hook_card.end = round(min(5.5, plan.duration * 0.4), 3)  # tính lại, không chỉ co lại
+        # Giữ độ dài thẻ hook người dùng đã chọn, chỉ co lại khi video quá ngắn.
+        plan.hook_card.end = round(min(plan.hook_card.end, plan.duration * 0.4), 3)
     return Applied(EditPlan.model_validate(plan.model_dump()), changed, warnings)  # kiểm lại tính liên tục

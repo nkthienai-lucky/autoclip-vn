@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pysubs2
@@ -24,8 +25,12 @@ LAYOUT_Y = {
 }
 
 
+# Mọi ký tự điều khiển (C0, DEL, C1) và dấu ngắt dòng Unicode: để lọt là chèn được dòng Dialogue mới vào ASS.
+_CONTROL = re.compile(r"\r\n|[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _esc(s: str) -> str:
-    return nfc(s).replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
+    return _CONTROL.sub(" ", nfc(s)).replace("\\", "\\\\").replace("{", "(").replace("}", ")")
 
 
 def sentence_groups(words: list[Word], max_words: int = 9, max_chars: int = 38,
