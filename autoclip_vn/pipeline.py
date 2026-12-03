@@ -372,7 +372,13 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
             console.print(f"[yellow]Cảnh báo:[/] {escape(msg)}")
 
     with tr.stage("2_do_hoa_sub"):
-        write_ass(plan, out_dir / "subs.ass")  # bản đầy đủ để tham khảo/xuất; khối dùng ASS cắt theo khối
+        from . import subtrans
+
+        lang_warn: list[str] = []
+        write_ass(plan, out_dir / "subs.ass", lang=plan.burn_lang or None, warnings=lang_warn)
+        applied.warnings.extend(lang_warn)
+        if plan.tracks:
+            subtrans.write_sidecars(plan, out_dir)
         gdir = out_dir / "gfx"
         gdir.mkdir(exist_ok=True)
         card = plan.hook_card

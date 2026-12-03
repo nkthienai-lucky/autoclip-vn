@@ -9,7 +9,9 @@ from __future__ import annotations
 import functools
 import math
 import re
+import subprocess
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 import pysubs2
@@ -31,6 +33,51 @@ LAYOUT_Y = {k: {"lyric": _PORTRAIT.lyric_y[k], "title": _PORTRAIT.title_y[k]} fo
 _TITLE_FONT = FONTS_DIR / "DejaVuSerif-Bold.ttf"
 _LYRIC_FONT = FONTS_DIR / "DejaVuSerif.ttf"
 _TITLE_SPACING = 0.5
+
+_LANG_FONT: dict[str, tuple[str, bool]] = {
+    "ja": ("Noto Sans CJK JP", False),
+    "ko": ("Noto Sans CJK KR", False),
+    "zh": ("Noto Sans CJK SC", False),
+    "ar": ("Noto Naskh Arabic", True),
+    "he": ("Noto Sans Hebrew", True),
+    "th": ("Noto Sans Thai", False),
+}
+
+
+@dataclass(frozen=True)
+class FontChoice:
+    name: str
+    available: bool
+    rtl: bool
+
+
+@functools.lru_cache(maxsize=1)
+def _fc_families() -> frozenset[str]:
+    try:
+        proc = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=5)
+        if proc.returncode != 0:
+            return frozenset()
+        fams: set[str] = set()
+        for line in proc.stdout.splitlines():
+            for item in line.split(","):
+                name = item.strip()
+                if name:
+                    fams.add(name)
+        return frozenset(fams)
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def font_for(lang: str | None) -> FontChoice:
+    """Chọn font phù hợp cho mã ngôn ngữ; thiếu font hệ thống thì trả `available=False` + fallback DejaVu Sans."""
+    code = (lang or "").strip().lower()
+    if code not in _LANG_FONT:
+        return FontChoice(name="DejaVu Serif", available=True, rtl=False)
+    want, rtl = _LANG_FONT[code]
+    fams = _fc_families()
+    if want in fams or any(want.lower() in f.lower() for f in fams):
+        return FontChoice(name=want, available=True, rtl=rtl)
+    return FontChoice(name="DejaVu Sans", available=False, rtl=rtl)
 
 
 # Mọi ký tự điều khiển (C0, DEL, C1) và dấu ngắt dòng Unicode: để lọt là chèn được dòng Dialogue mới vào ASS.
@@ -271,17 +318,22 @@ def _cut_span(subs: pysubs2.SSAFile, span: tuple[float, float], fps: int) -> Non
     subs.events = kept
 
 
-def build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None,
-              span: tuple[float, float] | None = None) -> pysubs2.SSAFile:
+def build_ass(plan: EditPlan, aspect: aspects.Aspect | str | None = None,
+              span: tuple[float, float] | None = None, lang: str | None = None,
+              warnings: list[str] | None = None) -> pysubs2.SSAFile:
     """ASS cho cả video; có `span=(t0, t1)` thì chỉ các sự kiện giao khoảng đó, thời gian dời về gốc t0
-    (dùng cho từng khối khi render lũy tiến)."""
-    subs = _build_ass(plan, aspect)
+    (dùng cho từng khối khi render lũy tiến). `lang`: dùng track dịch `plan.tracks[lang]` nếu có."""
+    if isinstance(aspect, str):
+        lang = aspect
+        aspect = None
+    subs = _build_ass(plan, aspect, lang=lang, warnings=warnings)
     if span is not None:
         _cut_span(subs, span, plan.fps)
     return subs
 
 
-def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.SSAFile:
+def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: str | None = None,
+               warnings: list[str] | None = None) -> pysubs2.SSAFile:
     a = aspect or aspects.for_size(plan.width, plan.height)
     layout = aspects.resolve_layout(a, plan.layout)
     title_y, lyric_y = a.title_y[layout], a.lyric_y[layout]
@@ -301,6 +353,18 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.
     native = a.ratio == "9:16"
     title_w = plan.width - 2 * a.margin_x
     lyric_w = plan.width - 2 * lyric_margin
+
+    use_lang = (lang or "").strip().lower()
+    fc = font_for(use_lang or None)
+    if use_lang and not fc.available and warnings is not None:
+        warnings.append(f"Thiếu font hệ thống cho '{use_lang}', dùng tạm {fc.name}")
+    if use_lang and use_lang in plan.tracks:
+        lyric_list = plan.tracks[use_lang]
+    else:
+        if use_lang and warnings is not None:
+            warnings.append(f"Không có track phụ đề '{use_lang}', dùng ngôn ngữ gốc")
+        lyric_list = plan.lines
+
     subs = pysubs2.SSAFile()
     subs.info["PlayResX"] = str(plan.width)
     subs.info["PlayResY"] = str(plan.height)
@@ -314,7 +378,7 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.
         marginl=a.margin_x, marginr=a.margin_x, spacing=_TITLE_SPACING,
     )
     subs.styles["Lyric"] = pysubs2.SSAStyle(
-        fontname="DejaVu Serif", fontsize=a.lyric_fs, bold=False, primarycolor=WHITE, outlinecolor=SHADOW,
+        fontname=fc.name, fontsize=a.lyric_fs, bold=False, primarycolor=WHITE, outlinecolor=SHADOW,
         backcolor=pysubs2.Color(0, 0, 0, 60), outline=0.8, shadow=2, alignment=pysubs2.Alignment.MIDDLE_CENTER,
         marginl=lyric_margin, marginr=lyric_margin,
     )
@@ -336,17 +400,40 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.
             text += rf"\N{{\c&HFFFFFF&\fs{sub_fs}}}{subtitle}"
         subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(seg.end * 1000), style="Title", text=text))
 
-    for ln in plan.lines:
+    rtl_tag = r"\an5" if fc.rtl and not lyric_below else ""
+    for ln in lyric_list:
         s = max(ln.start, hook_end)
         if ln.end - s < 0.3:
             continue
         fs, line, _ = _place(_esc(ln.text), _LYRIC_FONT, lyric_w, a.lyric_fs, lyric_lines, native=native)
         size = "" if fs == a.lyric_fs else rf"\fs{fs}"
         subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
-                                     text=rf"{{{lyric_pos}\fad(120,120){size}}}{line}"))
+                                     text=rf"{{{lyric_pos}{rtl_tag}\fad(120,120){size}}}{line}"))
     return subs
 
 
-def write_ass(plan: EditPlan, path: Path, aspect: aspects.Aspect | None = None) -> Path:
-    build_ass(plan, aspect).save(str(path), encoding="utf-8")
+def write_ass(plan: EditPlan, path: Path, aspect: aspects.Aspect | None = None,
+              *, lang: str | None = None, warnings: list[str] | None = None) -> Path:
+    build_ass(plan, aspect, lang=lang, warnings=warnings).save(str(path), encoding="utf-8")
+    return path
+
+
+def _srt_ts(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    h, rem = divmod(ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(lines: list[LyricLine], path: Path) -> Path:
+    """Xuất file phụ đề .srt chuẩn (UTF-8, mốc HH:MM:SS,mmm)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blocks = [
+        f"{i}\n{_srt_ts(ln.start)} --> {_srt_ts(ln.end)}\n{nfc(ln.text).strip()}"
+        for i, ln in enumerate(lines, 1)
+        if ln.text.strip()
+    ]
+    path.write_text("\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8")
     return path

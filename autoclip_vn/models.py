@@ -135,6 +135,8 @@ class EditPlan(BaseModel):
     brand: Brand = Brand()
     lines: list[LyricLine] = Field(default=[], description="Lời theo câu, thời gian theo timeline đầu ra")
     lyrics_source: Literal["youtube", "whisper", "none"] = "none"
+    tracks: dict[str, list[LyricLine]] = {}
+    burn_lang: str = ""
     caption: str = ""
     hashtags: list[str] = []
     loudness_lufs: float = -14.0

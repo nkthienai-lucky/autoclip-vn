@@ -355,7 +355,8 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
     layout = aspects.resolve_layout(a, plan.layout)
     gfx, gfx_hash = _ensure_gfx(plan, a, layout, Path(gfx_dir))
     chunks = plan_chunks(plan, max_s)
-    asses = [build_ass(plan, a, span=(c.t0, c.t1)).to_string("ass") for c in chunks]
+    lang = plan.burn_lang or None
+    asses = [build_ass(plan, a, span=(c.t0, c.t1), lang=lang).to_string("ass") for c in chunks]
     total = sum(c.frames for c in chunks)
 
     def specs(venc: list[str]) -> list[dict]:
