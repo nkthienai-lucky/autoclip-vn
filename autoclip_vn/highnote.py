@@ -112,9 +112,9 @@ def top_overlay(brand: str, out: Path, aspect: aspects.Aspect | None = None) -> 
     a = Image.new("L", (1, v.h), 0)
     for y in range(v.h):
         if y < top:
-            val = int(170 * (1 - y / top) ** 1.5)
+            val = int(175 * (1 - y / top) ** 1.5)
         elif y >= v.h - bottom:
-            val = int(235 * ((y - (v.h - bottom)) / bottom) ** 1.7)
+            val = int(255 * ((y - (v.h - bottom)) / bottom) ** 1.45)
         else:
             val = 0
         a.putpixel((0, y), val)

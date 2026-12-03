@@ -136,14 +136,10 @@ def segment_label(w: Window, total: float) -> str:
 
 
 def choose_layout(clips: list[Clip], src_aspect: float, forced: str = "auto") -> str:
-    """fill khi hầu hết shot có mặt rõ (crop dọc đẹp), ngược lại stack (video trên + nền mờ dưới)."""
+    """Ưu tiên 'fill' (toàn màn hình dọc, bám chủ thể) ở chế độ auto; giữ 'stack' khi được yêu cầu."""
     if forced in ("fill", "stack"):
         return forced
-    if src_aspect <= 0.6:
-        return "fill"
-    total = sum(c.duration for c in clips) or 1.0
-    face_t = sum(c.duration for c in clips if c.crop.mode in ("face", "center"))
-    return "fill" if face_t / total >= 0.7 else "stack"
+    return "fill"
 
 
 def snap_to_lyrics(w: Window, groups: list[list[Word]], total: float,

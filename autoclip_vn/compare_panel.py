@@ -1,9 +1,4 @@
-"""Panel "SO SÁNH GIỌNG" 1080x1920: hai đường cao độ chồng trên CÙNG trục nốt, mỗi giọng một màu.
-
-Vẽ từng khung bằng Pillow -> ffmpeg (cùng cách với pitch_panel; chia đoạn chạy song song khi đủ nhân).
-Bố cục: đầu (nhãn, tên bài, nốt hiện tại của A và B) / đồ thị lớn / hai hàng số liệu / thanh tiến độ.
-Vùng cuối (y > 1780) để trống cho phụ đề lời bài hát.
-"""
+"""Panel "SO SÁNH GIỌNG" 1080x1920: hai đường cao độ neon mượt chồng trên cùng trục nốt."""
 
 from __future__ import annotations
 
@@ -17,8 +12,9 @@ from PIL import Image, ImageDraw
 
 from .analysis.lyrics import nfc
 from .analysis.notes import midi_to_hz, note_name
-from .pitch_panel import (BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S, PanelData, heat, mix,
-                          panel_workers, _encode, _worker_init)
+from .pitch_panel import (BAND_ALT, BG, F_B, F_XB, HOT, LINE, MUTED, PANEL, PLAYHEAD, TEXT, WINDOW_S,
+                          PanelData, _encode, _worker_init, draw_neon_curves, heat, mix, panel_workers,
+                          smooth_midi_curve)
 
 W, H = 1080, 1920
 GX0, GX1, GY0, GY1 = 112, 1032, 360, 1380
@@ -38,6 +34,7 @@ def _fit(font, text: str, width: float) -> str:
 class ComparePanel:
     def __init__(self, a: PanelData, b: PanelData, labels: tuple[str, str]):
         self.d = (a, b)
+        self.smooth = (smooth_midi_curve(a.midi), smooth_midi_curve(b.midi))
         self.labels = labels
         self.y_lo = min(a.y_lo, b.y_lo)
         self.y_hi = max(a.y_hi, b.y_hi)
@@ -49,7 +46,8 @@ class ComparePanel:
         self.bg = self._static()
 
     def y_of(self, m: float) -> float:
-        k = (m - self.y_lo) / (self.y_hi - self.y_lo)
+        span = max(1e-6, self.y_hi - self.y_lo)
+        k = (m - self.y_lo) / span
         return GY1 - k * (GY1 - GY0)
 
     def x_of(self, t: float, now: float) -> float:
@@ -59,66 +57,101 @@ class ComparePanel:
     def _static(self) -> Image.Image:
         img = Image.new("RGB", (W, H), BG)
         d = ImageDraw.Draw(img)
-        for x in range(W):
-            d.line([(x, 0), (x, 5)], fill=heat(x / W))
-        f = F_XB(30)
+        for x in range(0, W, 4):
+            d.line([(x, 0), (x, 4)], fill=heat(x / W), width=4)
+        f = F_XB(28)
         label = "SO SÁNH GIỌNG"
         w = f.getlength(label)
-        d.rounded_rectangle([(50, 34), (50 + w + 44, 90)], radius=28, fill=COLORS[1])
-        d.text((72, 40), label, font=f, fill=TEXT)
-        song = _fit(F_B(26), self.d[0].song, 560)
-        d.text((52, 108), song, font=F_B(26), fill=MUTED)
+        d.rounded_rectangle([(50, 32), (50 + w + 42, 84)], radius=26, fill=COLORS[1])
+        d.text((71, 38), label, font=f, fill=TEXT)
+        song = _fit(F_B(25), self.d[0].song, 560)
+        d.text((52, 102), song, font=F_B(25), fill=MUTED)
         for i, lbl in enumerate(self.labels):  # chú giải: A / B
-            y = 168 + i * 62
+            y = 160 + i * 62
             d.rounded_rectangle([(50, y), (96, y + 46)], radius=14, fill=COLORS[i])
             d.text((62, y + 3), "AB"[i], font=F_XB(30), fill=BG)
-            d.text((110, y + 8), _fit(F_B(26), lbl, 420), font=F_B(26), fill=TEXT)
-        d.rounded_rectangle([(GX0 - 16, GY0 - 18), (GX1 + 16, GY1 + 18)], radius=22, fill=PANEL)
-        fl = F_XB(24)
-        for m in range(int(np.ceil(self.y_lo)), int(np.floor(self.y_hi)) + 1):
+            d.text((112, y + 8), _fit(F_B(26), lbl, 420), font=F_B(26), fill=TEXT)
+
+        d.rounded_rectangle([(GX0 - 16, GY0 - 24), (GX1 + 16, GY1 + 24)], radius=24, fill=PANEL,
+                            outline=mix(LINE, TEXT, 0.08), width=1)
+        fl = F_XB(22)
+        notes_m = [m for m in range(int(np.ceil(self.y_lo)), int(np.floor(self.y_hi)) + 1)
+                   if m % 12 in (0, 2, 4, 5, 7, 9, 11)]
+        ys_grid = [self.y_of(m) for m in notes_m]
+        for idx in range(len(notes_m) - 1):
+            if idx % 2 == 0:
+                d.rectangle([(GX0, max(GY0, int(ys_grid[idx + 1]))),
+                             (GX1, min(GY1, int(ys_grid[idx])))], fill=BAND_ALT)
+
+        for m in notes_m:
             y = self.y_of(m)
             is_c = m % 12 == 0
-            d.line([(GX0, y), (GX1, y)], fill=LINE if is_c else mix(PANEL, LINE, 0.35), width=2 if is_c else 1)
-            if is_c or m == int(np.floor(self.y_hi)) - 1:
-                d.text((30, y - 16), note_name(m), font=fl, fill=MUTED)
-        for i in range(2):  # hai hàng thẻ số liệu
-            y = 1440 + i * 150
-            d.rounded_rectangle([(50, y), (W - 50, y + 126)], radius=22, fill=PANEL, outline=LINE, width=2)
-            d.rounded_rectangle([(50, y), (64, y + 126)], radius=7, fill=COLORS[i])
-            for j, cap in enumerate(("THẤP NHẤT", "CAO NHẤT", "GIỮ LÂU NHẤT")):
-                d.text((96 + j * 310, y + 16), f"{'AB'[i]} · {cap}", font=self.f_cap, fill=MUTED)
+            d.line([(GX0, y), (GX1, y)], fill=mix(LINE, TEXT, 0.25) if is_c else LINE, width=2 if is_c else 1)
+            if m % 12 in (0, 4, 7):
+                nm = note_name(m)
+                nw = fl.getlength(nm)
+                d.rounded_rectangle([(34, y - 15), (42 + nw + 18, y + 15)], radius=9,
+                                    fill=(28, 30, 56) if is_c else (21, 23, 42))
+                d.text((43, y - 12), nm, font=fl, fill=TEXT if is_c else MUTED)
+
+        for i in (0, 1):
+            y0 = 1440 + i * 150
+            d.rounded_rectangle([(50, y0), (W - 50, y0 + 132)], radius=20, fill=PANEL,
+                                outline=mix(LINE, COLORS[i], 0.30), width=2)
+            d.rounded_rectangle([(72, y0 + 20), (104, y0 + 52)], radius=10, fill=COLORS[i])
+            d.text((80, y0 + 21), "AB"[i], font=F_XB(22), fill=BG)
+            d.text((118, y0 + 23), _fit(F_B(24), self.labels[i], 340), font=F_B(24), fill=MUTED)
+            for j, t in enumerate(("THẤP", "CAO NHẤT", "GIỮ HƠI")):
+                d.text((96 + j * 310, y0 + 100), t, font=F_B(18), fill=MUTED)
+        d.rounded_rectangle([(50, 1752), (W - 50, 1760)], radius=4, fill=(28, 31, 56))
         return img
 
     def _current(self, i: int, now: float) -> float | None:
         d = self.d[i]
-        k = int(np.searchsorted(d.times, now))
-        w = d.midi[max(0, k - 3): k + 1]
+        a, b = np.searchsorted(d.times, [now - 0.10, now + 0.02])
+        w = self.smooth[i][a:b]
         w = w[~np.isnan(w)]
         return float(np.median(w)) if len(w) else None
 
-    def _line(self, dr: ImageDraw.ImageDraw, i: int, now: float) -> None:
+    def _collect_runs(self, i: int, now: float) -> list[list[tuple[int, int, tuple[int, int, int]]]]:
         d = self.d[i]
         col = COLORS[i]
         t0 = now - WINDOW_S * PLAYHEAD
         a, b = np.searchsorted(d.times, [t0, now])
-        prev, pm = None, None
-        for t, m in zip(d.times[a:b:3], d.midi[a:b:3]):
-            if np.isnan(m) or (pm is not None and abs(m - pm) > 3):
-                prev, pm = (None, None) if np.isnan(m) else ((self.x_of(t, now), self.y_of(m)), m)
-                continue
-            p = (self.x_of(t, now), self.y_of(m))
+        if b - a < 2:
+            return []
+        ts = d.times[a:b]
+        ms = self.smooth[i][a:b]
+        runs: list[list[tuple[int, int, tuple[int, int, int]]]] = []
+        cur: list[tuple[int, int, tuple[int, int, int]]] = []
+        pm: float | None = None
+        for k in range(0, len(ts), 2):
+            m = float(ms[k])
+            if np.isnan(m) or (pm is not None and abs(m - pm) > 3.0):
+                if len(cur) >= 2:
+                    runs.append(cur)
+                cur = []
+                if np.isnan(m):
+                    pm = None
+                    continue
+            px = int(round(self.x_of(float(ts[k]), now)))
+            py = int(round(max(GY0 - 10, min(GY1 + 10, self.y_of(m)))))
+            if not cur or (px, py) != (cur[-1][0], cur[-1][1]):
+                cur.append((px, py, col))
             pm = m
-            if prev is not None:
-                dr.line([prev, p], fill=mix(col, PANEL, 0.6), width=14)
-                dr.line([prev, p], fill=col, width=6)
-            prev = p
+        if len(cur) >= 2:
+            runs.append(cur)
+        return runs
 
     def frame(self, now: float) -> Image.Image:
         img = self.bg.copy()
-        dr = ImageDraw.Draw(img)
+        arr = np.asarray(img).copy()
         for i in (0, 1):
-            self._line(dr, i, now)
-        # Nhãn nốt cao nhất của từng giọng (tránh đè nhau khi hai nốt gần nhau).
+            draw_neon_curves(arr, self._collect_runs(i, now), GX0, GY0, GX1, GY1,
+                             fill_alpha=0.14, bloom_strength=0.60, width=6)
+        img = Image.fromarray(arr, "RGB")
+        dr = ImageDraw.Draw(img, "RGBA")
+
         last_y = None
         for i in (0, 1):
             pk = self.d[i].peak
@@ -127,7 +160,7 @@ class ComparePanel:
             x, y = self.x_of(pk.start, now), self.y_of(pk.midi)
             if not GX0 - 40 <= x <= GX1:
                 continue
-            dr.line([(max(GX0, x), y), (min(GX1, self.x_of(min(now, pk.end), now)), y)], fill=COLORS[i], width=3)
+            dr.line([(max(GX0, x), y), (min(GX1, self.x_of(min(now, pk.end), now)), y)], fill=(*COLORS[i], 235), width=4)
             tag = f"{'AB'[i]} · NỐT CAO NHẤT · {pk.name}"
             tw = self.f_tag.getlength(tag)
             tx = min(max(GX0, x - 10), GX1 - tw - 24)
@@ -135,22 +168,26 @@ class ComparePanel:
             if last_y is not None and abs(ty - last_y) < 46:
                 ty = ty + 46 if ty + 46 + 38 < GY1 else ty - 46
             last_y = ty
-            dr.rounded_rectangle([(tx, ty), (tx + tw + 24, ty + 38)], radius=12, fill=COLORS[i])
-            dr.text((tx + 12, ty + 4), tag, font=self.f_tag, fill=BG)
+            dr.rounded_rectangle([(tx, ty), (tx + tw + 24, ty + 38)], radius=12,
+                                 fill=(14, 16, 30, 230), outline=(*COLORS[i], 235), width=2)
+            dr.text((tx + 12, ty + 4), tag, font=self.f_tag, fill=COLORS[i])
+
         xh = GX0 + PLAYHEAD * (GX1 - GX0)
-        dr.line([(xh, GY0 - 6), (xh, GY1 + 6)], fill=mix(TEXT, PANEL, 0.75), width=2)
+        dr.line([(xh, GY0 - 10), (xh, GY1 + 10)], fill=(255, 255, 255, 72), width=2)
         for i in (0, 1):
             cur = self._current(i, now)
             col = COLORS[i]
             if cur is not None:
                 y = self.y_of(cur)
-                for r, k in ((22, 0.75), (14, 0.45), (8, 0.0)):
-                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=mix(col, PANEL, k))
+                for r, a in ((24, 52), (15, 130), (9, 240), (5, 255)):
+                    fc = (255, 255, 255, 255) if r == 5 else (*col, a)
+                    dr.ellipse([(xh - r, y - r), (xh + r, y + r)], fill=fc)
                 name = note_name(cur)
                 dr.text((W - 50 - self.f_note.getlength(name), 6 + i * 130), name, font=self.f_note, fill=col)
                 hz = f"{midi_to_hz(round(cur)):.0f} Hz"
                 dr.text((W - 50 - self.f_note.getlength(name) - 18 - F_B(24).getlength(hz), 50 + i * 130 + 30), hz,
                         font=F_B(24), fill=MUTED)
+
         for i in (0, 1):
             d = self.d[i]
             done = [e for e in d.events if e.end <= now]
@@ -163,11 +200,11 @@ class ComparePanel:
                     (f"{hold:.1f}s" if hold else "–", TEXT)]
             for j, (v, c) in enumerate(vals):
                 dr.text((96 + j * 310, 1440 + i * 150 + 50), v, font=self.f_val, fill=c)
-        k = min(1.0, now / self.duration) if self.duration else 0
-        dr.rounded_rectangle([(50, 1752), (W - 50, 1758)], radius=3, fill=PANEL)
+
+        k = min(1.0, now / self.duration) if self.duration else 0.0
         if k > 0:
-            dr.rounded_rectangle([(50, 1752), (50 + (W - 100) * k, 1758)], radius=3, fill=heat(k))
-        return img
+            dr.rounded_rectangle([(50, 1752), (50 + (W - 100) * k, 1760)], radius=4, fill=heat(k))
+        return img.convert("RGB")
 
 
 def _encoder_cmd(fps: int, out: Path | str, nthreads: int) -> list[str]:

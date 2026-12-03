@@ -23,7 +23,7 @@ from ..analysis.notes import NoteEvent, grid_range, hz_to_midi, median_smooth, n
 from ..analysis.vocals import _pitch_cache_name, compute_pitch, mix_wav, separate_vocals
 from ..config import FONTS_DIR, torch_device
 from ..graph import Ctx, Graph, Stage
-from ..highnote import (HNOptions, TOP_H, _copy, _input_args, build_ass, pick_window, top_overlay)
+from ..highnote import (HNOptions, TOP_H, _copy, _in_threads, _input_args, build_ass, pick_window, top_overlay)
 from ..llm import parse_title
 from ..media import extract_wav
 from ..pipeline import slug
@@ -424,8 +424,41 @@ class Composition:
     out: Path
 
 
+def _is_contiguous(clips: list, win_start: float, duration: float) -> bool:
+    """True khi chuỗi clip phủ liên tục cửa sổ trình diễn để decode một mạch mượt mà."""
+    if not clips:
+        return False
+    if abs(clips[0].src_in - win_start) > 0.15:
+        return False
+    if abs(sum(c.duration for c in clips) - duration) > 0.25:
+        return False
+    return all(abs(clips[i].src_in - clips[i - 1].src_out) <= 0.15 for i in range(1, len(clips)))
+
+
+def _smooth_track(clips: list, min_dt: float = 0.45, min_dx: float = 0.015) -> list[tuple[float, float]]:
+    """Gom keyframe bám ca sĩ xuyên suốt các cảnh và lọc rung lắc vi mô để lia máy mượt."""
+    raw: list[tuple[float, float]] = []
+    t0 = clips[0].src_in
+    for c in clips:
+        off = max(0.0, c.src_in - t0)
+        if c.crop.mode == "face" and c.crop.keys:
+            for tk, cx in c.crop.keys:
+                raw.append((off + float(tk), float(cx)))
+        else:
+            cx = float(c.crop.cx) if c.crop.mode in ("face", "multi") else 0.5
+            raw.append((off, cx))
+    if not raw:
+        return [(0.0, 0.5)]
+    out = [raw[0]]
+    for t, cx in raw[1:]:
+        pt, pcx = out[-1]
+        if t - pt >= min_dt and abs(cx - pcx) >= min_dx:
+            out.append((t, cx))
+    return out
+
+
 def compose(job: Composition, aspect: aspects.Aspect | None = None) -> Path:
-    """Ghép: các clip crop theo vùng video -> nối -> đặt panel (co đều) -> lớp phủ -> chữ."""
+    """Ghép: video liên tục (hoặc nối nhiều đoạn khi không liền mạch) + panel (co đều) -> lớp phủ -> chữ."""
     from ..config import run_with_encoder_fallback
 
     a = aspect or aspects.ASPECTS["9:16"]
@@ -433,20 +466,35 @@ def compose(job: Composition, aspect: aspects.Aspect | None = None) -> Path:
     v, p = g.video, g.panel
     clips, D = job.clips, job.duration
     bx, by, bw, bh = job.content_box or (0, 0, job.src_w, job.src_h)
+    pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (job.src_w, job.src_h) else ""
     cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
-    cmd += _input_args(clips, job.video, job.panel, job.overlay, job.win_start, D)
-    n = len(clips)
-    parts = []
-    for i, c in enumerate(clips):
-        cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
-        cw, ch, x, y = crop_box(bw, bh, cx, v.w, v.h)
-        xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, v.w, v.h, x)
-        pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (job.src_w, job.src_h) else ""
-        parts.append(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
-                     f"crop={cw}:{ch}:{xe}:{y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
-    parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[top]")
+    parts: list[str] = []
+
+    if _is_contiguous(clips, job.win_start, D):
+        t = _in_threads()
+        cmd += ["-ss", f"{clips[0].src_in:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", str(job.video),
+                *t, "-i", str(job.panel), "-loop", "1", "-framerate", "30", "-t", f"{D:.3f}", *t, "-i", str(job.overlay),
+                "-ss", f"{job.win_start:.3f}", "-t", f"{D + 0.2:.3f}", *t, "-i", str(job.video)]
+        keys = _smooth_track(clips)
+        cw, ch, x0, y0 = crop_box(bw, bh, keys[0][1], v.w, v.h)
+        xe = x_expr(keys, bw, bh, v.w, v.h, x0, ease=0.85)
+        parts.append(f"[0:v]setpts=PTS-STARTPTS,fps=30,trim=duration={D:.3f},setpts=PTS-STARTPTS{pre},"
+                     f"crop={cw}:{ch}:{xe}:{y0},scale={v.w}:{v.h}:flags=lanczos,setsar=1,format=yuv420p[top]")
+        p_idx, ov_idx, a_idx = 1, 2, 3
+    else:
+        cmd += _input_args(clips, job.video, job.panel, job.overlay, job.win_start, D)
+        n = len(clips)
+        for i, c in enumerate(clips):
+            cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
+            cw, ch, x, y = crop_box(bw, bh, cx, v.w, v.h)
+            xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, v.w, v.h, x, ease=0.75)
+            parts.append(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
+                         f"crop={cw}:{ch}:{xe}:{y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
+        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[top]")
+        p_idx, ov_idx, a_idx = n, n + 1, n + 2
+
     scale = "" if (p.w, p.h) == (PW, PH) else f",scale={p.w}:{p.h}:flags=lanczos,setsar=1"
-    parts.append(f"[{n}:v]setpts=PTS-STARTPTS{scale},format=yuv420p[pn]")
+    parts.append(f"[{p_idx}:v]setpts=PTS-STARTPTS{scale},format=yuv420p[pn]")
     if (v.x, v.y, p.x, p.y) == (0, 0, 0, v.h) and v.w == p.w == a.w and v.h + p.h == a.h:  # video trên, panel dưới
         parts.append("[top][pn]vstack=inputs=2:shortest=1[st]")
     else:
@@ -454,9 +502,9 @@ def compose(job: Composition, aspect: aspects.Aspect | None = None) -> Path:
         parts.append(f"color=c={color}:s={a.w}x{a.h}:r=30:d={D:.3f},format=yuv420p,setsar=1[bg]")
         parts.append(f"[bg][top]overlay={v.x}:{v.y}:shortest=1[bt]")
         parts.append(f"[bt][pn]overlay={p.x}:{p.y}:shortest=1[st]")
-    parts.append(f"[st][{n + 1}:v]overlay=0:0:shortest=1[so]")
+    parts.append(f"[st][{ov_idx}:v]overlay=0:0:shortest=1[so]")
     parts.append(f"[so]ass={_q(job.ass)}:fontsdir={_q(FONTS_DIR)}[vout]")
-    parts.append(f"[{n + 2}:a]asetpts=PTS-STARTPTS,atrim=duration={D:.3f},afade=t=in:d=0.15,"
+    parts.append(f"[{a_idx}:a]asetpts=PTS-STARTPTS,atrim=duration={D:.3f},afade=t=in:d=0.15,"
                  f"afade=t=out:st={D - 0.8:.3f}:d=0.8,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
     cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
 
