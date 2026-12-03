@@ -126,7 +126,7 @@ def notcao(
 
 @app.command()
 def edit(
-    out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json"),
+    out_dir: Path = typer.Argument(..., help="Thư mục kết quả có plan.json hoặc notcao_edit.json"),
     edits: Optional[Path] = typer.Option(None, "--edits", help="File JSON chỉnh sửa (cùng định dạng API)"),
     aspect: list[str] = typer.Option([], "--aspect", help="Xuất thêm tỉ lệ 4:5 | 1:1 | 16:9 sau khi render, lặp được"),
     print_doc: bool = typer.Option(False, "--print-doc", help="In tài liệu chỉnh sửa hiện tại (để viết edits.json)"),
@@ -134,10 +134,10 @@ def edit(
     """Chỉnh dự án đã dựng (timeline, lời, chữ) rồi render lại chỉ phần đổi."""
     import json
 
-    from . import aspects, pipeline
+    from . import aspects, notcao_edit, pipeline
     from .editing import plan_to_doc
     from .models import EditPlan
-    from .studio.validate import clean_edits
+    from .studio.validate import clean_edits, clean_notcao_edits, clean_notcao_state
 
     def fail(msg: str) -> None:
         typer.echo(f"Lỗi: {msg}", err=True)
@@ -150,9 +150,14 @@ def edit(
     if bad := [r for r in extra if r not in allowed]:
         fail(f"--aspect phải thuộc {allowed} (9:16 luôn được render): {bad}")
     plan_path = out_dir / "plan.json"
-    if not plan_path.is_file():
-        fail(f"không có {plan_path}")
+    notcao = not plan_path.is_file() and notcao_edit.path_of(out_dir).is_file()
+    if not notcao and not plan_path.is_file():
+        hint = f"; {notcao_edit.OLD_PROJECT}" if out_dir.resolve().name.startswith("notcao_") else ""
+        fail(f"không có {plan_path}{hint}")
     try:
+        if print_doc and notcao:
+            typer.echo(json.dumps(notcao_edit.notcao_to_doc(notcao_edit.load(out_dir)), ensure_ascii=False, indent=2))
+            return
         if print_doc:
             notes: list[str] = []
             doc = plan_to_doc(EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8")), warnings=notes)
@@ -160,7 +165,14 @@ def edit(
                 typer.echo(f"Cảnh báo: {n}", err=True)
             typer.echo(json.dumps(doc, ensure_ascii=False, indent=2))
             return
-        cleaned = clean_edits(json.loads(edits.read_text(encoding="utf-8")))
+        raw = json.loads(edits.read_text(encoding="utf-8"))
+        if not notcao:
+            cleaned = clean_edits(raw)
+        elif isinstance(raw, dict) and "kind" in raw:  # tài liệu đầy đủ của --print-doc
+            cleaned = clean_notcao_state(raw)
+            del cleaned["kind"]
+        else:
+            cleaned = clean_notcao_edits(raw)
     except (OSError, ValueError) as e:
         fail(str(e))
 
@@ -174,6 +186,14 @@ def edit(
 
     try:
         with trace.installed(trace.Tracer(sink=show)):
+            if notcao:
+                res = notcao_edit.rerender_notcao(out_dir, cleaned, ratios=("9:16", *extra))
+                console.print(f"Video: {res['video']}", markup=False)
+                for msg in res["warnings"]:
+                    typer.echo(f"Cảnh báo: {msg}", err=True)
+                for item in res.get("exports", []):
+                    typer.echo(f"{item['ratio']}: {item['file']}")
+                return
             res = pipeline.rerender(out_dir, cleaned)
             console.print(f"Video: {res['video']}", markup=False)
             typer.echo(f"  {chunks(res['chunks'])}; tiếng: {'cache' if res['chunks']['audio_cached'] else 'dựng mới'}")

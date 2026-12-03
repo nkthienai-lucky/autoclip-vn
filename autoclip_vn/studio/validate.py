@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .. import editing
+from .. import notcao_edit as nc
 from ..concepts import registry
 from ..ingest import ALLOWED_EXT
 
@@ -154,9 +155,7 @@ def clean_edits(e: dict) -> dict:
     if "caption" in e:
         out["caption"] = _str(e["caption"], editing.MAX_CAPTION_CHARS, "caption")
     if "hashtags" in e:
-        if not isinstance(e["hashtags"], list) or len(e["hashtags"]) > editing.MAX_HASHTAGS:
-            raise ValueError(f"hashtags: phải là danh sách (tối đa {editing.MAX_HASHTAGS})")
-        out["hashtags"] = [_str(h, editing.MAX_HASHTAG_CHARS, "hashtag") for h in e["hashtags"]]
+        out["hashtags"] = _clean_hashtags(e["hashtags"])
     if "segments" in e:
         if not isinstance(e["segments"], list) or len(e["segments"]) > editing.MAX_SEGS:
             raise ValueError("segments: phải là danh sách")
@@ -179,6 +178,94 @@ def clean_edits(e: dict) -> dict:
         out["lines"] = [{"index": _num(l.get("index"), 0, 100000, "lines.index", True),
                          "text": _str(l.get("text", ""), editing.MAX_CUE_CHARS, "lines.text")} for l in e["lines"] if isinstance(l, dict)]
     return out
+
+
+def _clean_hashtags(v) -> list[str]:
+    if not isinstance(v, list) or len(v) > editing.MAX_HASHTAGS:
+        raise ValueError(f"hashtags: phải là danh sách (tối đa {editing.MAX_HASHTAGS})")
+    return [_str(h, editing.MAX_HASHTAG_CHARS, "hashtag") for h in v]
+
+
+# ---------- Đo nốt cao ----------
+_NC_TEXT = {"hook": editing.MAX_HOOK_CHARS, "callout": nc.MAX_CALLOUT_CHARS, "song": editing.MAX_TITLE_CHARS,
+            "artist": editing.MAX_TITLE_CHARS, "brand": editing.MAX_BRAND_CHARS, "caption": editing.MAX_CAPTION_CHARS}
+_NC_DOC_KEYS = (*_NC_TEXT, "window", "events", "y_range", "lines", "hashtags")
+_NC_KEYS = (*_NC_DOC_KEYS, "cues")
+MAX_STORED_WINDOW_S = float(editing.MAX_TOTAL_S)  # bản nháp có thể chứa cửa sổ concept đã chọn (dài hơn 90 s)
+
+
+def _clean_window(v, lo: float, hi: float) -> dict:
+    if not isinstance(v, dict) or set(v) != {"start", "end"}:
+        raise ValueError("window: cần đúng start/end")
+    out = {k: _num(v[k], 0, 86400, f"window.{k}") for k in ("start", "end")}
+    if not lo - 1e-6 <= out["end"] - out["start"] <= hi + 1e-6:
+        raise ValueError(f"window: cửa sổ phải dài từ {lo:g} đến {hi:g} giây")
+    return out
+
+
+def _clean_notes(v) -> list[dict]:
+    if not isinstance(v, list) or not 1 <= len(v) <= nc.MAX_EVENTS:
+        raise ValueError(f"events: phải là danh sách 1..{nc.MAX_EVENTS} nốt")
+    out = []
+    for e in v:
+        if not isinstance(e, dict) or set(e) != {"start", "end", "midi"}:
+            raise ValueError("events: mỗi nốt cần đúng start/end/midi")
+        item = {"start": _num(e["start"], 0, 86400, "events.start"), "end": _num(e["end"], 0, 86400, "events.end"),
+                "midi": _num(e["midi"], nc.MIDI_LO, nc.MIDI_HI, "events.midi")}
+        if item["end"] - item["start"] < nc.MIN_EVENT_S - 1e-6:
+            raise ValueError(f"events: mỗi nốt phải dài ít nhất {nc.MIN_EVENT_S:g} giây")
+        out.append(item)
+    return out
+
+
+def _clean_y_range(v) -> dict | None:
+    if v is None:
+        return None
+    if not isinstance(v, dict) or set(v) != {"lo", "hi"}:
+        raise ValueError("y_range: cần đúng lo/hi (hoặc null = tự tính)")
+    out = {k: _num(v[k], 0, 127, f"y_range.{k}") for k in ("lo", "hi")}
+    if not nc.MIN_Y_SPAN <= out["hi"] - out["lo"] <= nc.MAX_Y_SPAN:
+        raise ValueError(f"y_range: hi - lo phải trong {nc.MIN_Y_SPAN:g}..{nc.MAX_Y_SPAN:g}")
+    return out
+
+
+def _clean_notcao(raw, window_lo: float, window_hi: float) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("Chỉnh sửa phải là đối tượng")
+    if set(raw) - set(_NC_KEYS):
+        raise ValueError(f"Khoá không hợp lệ cho Đo nốt cao: {sorted(set(raw) - set(_NC_KEYS))}")
+    if "lines" in raw and "cues" in raw:
+        raise ValueError("lines và cues không dùng cùng lúc")
+    out: dict = {k: _str(raw[k], n, k) for k, n in _NC_TEXT.items() if k in raw}
+    if "window" in raw:
+        out["window"] = _clean_window(raw["window"], window_lo, window_hi)
+    if "events" in raw:
+        out["events"] = _clean_notes(raw["events"])
+    if "y_range" in raw:
+        out["y_range"] = _clean_y_range(raw["y_range"])
+    for key in ("lines", "cues"):
+        if key in raw:
+            out["lines"] = _clean_cues(raw[key])
+    if "hashtags" in raw:
+        out["hashtags"] = _clean_hashtags(raw["hashtags"])
+    return out
+
+
+def clean_notcao_edits(raw: dict) -> dict:
+    """Kiểm chỉnh sửa Đo nốt cao từ client; `cues` được đổi tên thành `lines`. Biên theo chuỗi cao độ/nguồn kiểm
+    trong `notcao_edit.apply_notcao_edits`."""
+    return _clean_notcao(raw, nc.MIN_WINDOW_S, nc.MAX_WINDOW_S)
+
+
+def clean_notcao_state(state) -> dict:
+    """Bản nháp Đo nốt cao: tài liệu đầy đủ (`notcao_edit.notcao_to_doc`, có khoá `kind`). Giới hạn 90 s cho cửa sổ
+    MỚI do `apply_notcao_edits` giữ."""
+    if not isinstance(state, dict) or state.get("kind") != "notcao":
+        raise ValueError("Trạng thái nháp của dự án Đo nốt cao cần kind = notcao")
+    body = {k: v for k, v in state.items() if k != "kind"}
+    if missing := [k for k in _NC_DOC_KEYS if k not in body]:
+        raise ValueError(f"Trạng thái nháp thiếu khoá: {missing}")
+    return {"kind": "notcao", **_clean_notcao(body, 1.0, MAX_STORED_WINDOW_S)}
 
 
 _DOC_KEYS = ("timeline", "cues", "hook", "brand", "layout", "caption", "hashtags")

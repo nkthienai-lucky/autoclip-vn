@@ -26,15 +26,15 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import BaseModel
 
 from .. import settings
-from .. import aspects, pipeline, proxy, render_chunks
+from .. import aspects, notcao_edit, pipeline, proxy, render_chunks
 from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
 from ..editing import EditError, plan_to_doc
 from ..models import EditPlan
 from . import db, drafts
 from ..concepts import registry
-from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_options, clean_ratios,
-                       clean_state)
+from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_notcao_edits,
+                       clean_notcao_state, clean_options, clean_ratios, clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -388,6 +388,7 @@ def library():
         ver = int((d / "video.mp4").stat().st_mtime)
         out.append({"id": j["id"], "kind": j["kind"], "title": j["title"], "source": j["source"], "caption": cap,
                     "created": j["finished"], "version": ver, "editable": (d / "plan.json").exists(),
+                    "notcao": _is_notcao(d),
                     "exports": sorted(p.name for p in d.glob("video_*.mp4")), "qa": qa})
     return out
 
@@ -418,17 +419,64 @@ def get_plan(job_id: int):
     }
 
 
+# ---------- Đo nốt cao ----------
+def _is_notcao(d: Path) -> bool:
+    return notcao_edit.path_of(d).is_file() and not (d / "plan.json").is_file()
+
+
+def _need_notcao(job_id: int, d: Path) -> None:
+    """Dự án Đo nốt cao tạo trước D3 (không có artifact): thông báo rõ thay vì lỗi thiếu plan."""
+    j = db.get(job_id)
+    if j and j["kind"] == "notcao" and not notcao_edit.path_of(d).is_file():
+        raise HTTPException(409, notcao_edit.OLD_PROJECT)
+
+
+def _load_notcao(d: Path) -> notcao_edit.NotcaoEdit:
+    """Artifact đọc được và nguồn còn đó; không thì 409."""
+    try:
+        data = notcao_edit.load(d)
+        notcao_edit.check_source(data)
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+    return data
+
+
+def _check_notcao_edits(d: Path, edits: dict) -> None:
+    """Thử áp chỉnh sửa trước khi xếp job, để lỗi cửa sổ/nốt trả về ngay (job kiểm lại lần nữa)."""
+    data = _load_notcao(d)
+    try:
+        notcao_edit.apply_notcao_edits(data, edits)
+    except EditError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/projects/{job_id}/notcao")
+def get_notcao(job_id: int):
+    d = _project_dir(job_id)
+    _need_notcao(job_id, d)
+    if not notcao_edit.path_of(d).is_file():
+        raise HTTPException(409, "Dự án này không phải Đo nốt cao")
+    try:
+        return notcao_edit.public(notcao_edit.load(d))
+    except EditError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @app.post("/api/projects/{job_id}/render")
 def rerender(job_id: int, edits: dict):
     d = _project_dir(job_id)
-    if not (d / "plan.json").exists():
+    notcao = _is_notcao(d)
+    if not notcao and not (d / "plan.json").exists():
+        _need_notcao(job_id, d)
         raise HTTPException(409, "Không có plan.json")
     try:
         edits = dict(edits)
         extra = clean_ratios(edits.pop("aspects", []), "aspects", allow_empty=True)
-        options = {"edits": clean_edits(edits)}
+        options = {"edits": (clean_notcao_edits if notcao else clean_edits)(edits)}
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    if notcao:
+        _check_notcao_edits(d, options["edits"])
     if extra:
         options["aspects"] = extra
     jid = db.create("rerender", f"project:{job_id}", options, out_dir=str(d), parent=job_id, title=d.name)
@@ -451,16 +499,20 @@ def _fields(body: dict, required: tuple[str, ...], optional: tuple[str, ...] = (
     return body
 
 
-def _checked_state(state) -> dict:
+def _checked_state(project: Path, state) -> dict:
     try:
-        return clean_state(state)
+        return (clean_notcao_state if _is_notcao(project) else clean_state)(state)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
 
-def _view(project: Path) -> drafts.DraftView:
-    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json, plan đổi từ ngoài thì đẩy thành snapshot mới."""
-    p = project / "plan.json"
+def _view(job_id: int, project: Path) -> drafts.DraftView:
+    """Trạng thái nháp hiện tại; lần đầu khởi tạo từ plan.json (Đo nốt cao: notcao_edit.json), file đó đổi từ ngoài
+    thì đẩy thành snapshot mới."""
+    notcao = _is_notcao(project)
+    if not notcao and not (project / "plan.json").exists():
+        _need_notcao(job_id, project)
+    p = notcao_edit.path_of(project) if notcao else project / "plan.json"
 
     def read() -> drafts.DraftView:
         raw = p.read_bytes() if p.exists() else None
@@ -468,6 +520,11 @@ def _view(project: Path) -> drafts.DraftView:
         def base() -> dict:
             if raw is None:
                 raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (không có plan.json)")
+            if notcao:
+                try:
+                    return notcao_edit.notcao_to_doc(notcao_edit.parse(raw))
+                except EditError as e:
+                    raise HTTPException(409, str(e)) from e
             try:
                 return plan_to_doc(EditPlan.model_validate_json(raw))
             except ValueError as e:
@@ -507,7 +564,7 @@ def _apply(op):
 @app.get("/api/projects/{job_id}/draft")
 def get_draft(job_id: int):
     d = _project_dir(job_id)
-    return {**asdict(_view(d)), "named": drafts.list_named(str(d))}
+    return {**asdict(_view(job_id, d)), "named": drafts.list_named(str(d))}
 
 
 @app.put("/api/projects/{job_id}/draft")
@@ -517,15 +574,15 @@ def put_draft(job_id: int, body: dict):
     label = body.get("label", "")
     if not isinstance(label, str) or len(label) > MAX_LABEL or (label and not label.isprintable()):
         raise HTTPException(422, f"label phải là chuỗi một dòng, tối đa {MAX_LABEL} ký tự")
-    state = _checked_state(body["state"])
-    _view(d)  # snapshot 0 = plan hiện tại, để hoàn tác được về bản gốc
+    state = _checked_state(d, body["state"])
+    _view(job_id, d)  # snapshot 0 = plan hiện tại, để hoàn tác được về bản gốc
     return _apply(lambda: asdict(drafts.push(str(d), state, body["expect_rev"], label)))
 
 
 def _step(job_id: int, body: dict, move):
     d = _project_dir(job_id)
     _fields(body, ("expect_rev",))
-    _view(d)
+    _view(job_id, d)
     return _apply(lambda: asdict(move(str(d), body["expect_rev"])))
 
 
@@ -543,16 +600,21 @@ def redo_draft(job_id: int, body: dict):
 def render_draft(job_id: int, body: dict):
     d = _project_dir(job_id)
     _fields(body, ("expect_rev",))
-    if not (d / "plan.json").exists():
+    notcao = _is_notcao(d)
+    if not notcao and not (d / "plan.json").exists():
+        _need_notcao(job_id, d)
         raise HTTPException(409, "Không có plan.json")
-    view = _view(d)
+    view = _view(job_id, d)
     if view.rev != body["expect_rev"]:
         return _conflict(drafts.Conflict(view))
-    state = _checked_state(view.state)
-    try:
-        check_renderable(state)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
+    state = _checked_state(d, view.state)
+    if notcao:
+        _check_notcao_edits(d, {k: v for k, v in state.items() if k != "kind"})
+    else:
+        try:
+            check_renderable(state)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
     jid = db.create("rerender", f"project:{job_id}", {"edits": state, "draft_rev": view.rev}, out_dir=str(d),
                     parent=job_id, title=d.name)
     return {"id": jid}
@@ -567,7 +629,7 @@ def list_drafts(job_id: int):
 def save_draft(job_id: int, body: dict):
     d = _project_dir(job_id)
     _fields(body, ("name", "state"))
-    state = _checked_state(body["state"])
+    state = _checked_state(d, body["state"])
     return _apply(lambda: (drafts.save_named(str(d), body["name"], state), {"ok": True})[1])
 
 
@@ -581,7 +643,7 @@ def delete_draft(job_id: int, name: str):
 def load_draft(job_id: int, name: str, body: dict):
     d = _project_dir(job_id)
     _fields(body, ("expect_rev",))
-    _view(d)
+    _view(job_id, d)
     return _apply(lambda: asdict(drafts.load_named(str(d), name, body["expect_rev"])))
 
 
@@ -624,6 +686,8 @@ def export(job_id: int, body: dict):
         raise HTTPException(422, str(e)) from e
     if (d / "plan.json").is_file():
         _project_source(d)
+    elif _is_notcao(d):
+        _load_notcao(d)
     elif db.get(job_id)["kind"] in PLAN_KINDS:
         raise HTTPException(409, "Thiếu plan.json, hãy tạo lại video từ nguồn")
     elif not (d / "video.mp4").is_file():

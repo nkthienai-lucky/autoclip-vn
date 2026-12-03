@@ -8,22 +8,26 @@ Tên giai đoạn của Tracer giữ nguyên như trước (5_tach_giong, 6_do_c
 from __future__ import annotations
 
 import json
+import os
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from rich.console import Console
+from rich.markup import escape
 
-from .. import engine, qa, settings, trace
+from .. import aspects, editing, engine, notcao_edit, qa, settings, trace
 from ..analysis.lyrics import words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, hz_to_midi, median_smooth, note_name, sustained_notes, voice_stats
 from ..analysis.vocals import _pitch_cache_name, compute_pitch, mix_wav, separate_vocals
 from ..config import FONTS_DIR, torch_device
 from ..graph import Ctx, Graph, Stage
-from ..highnote import (HNOptions, TOP_H, _copy, _input_args, build_ass, pick_window, top_overlay)
+from ..highnote import (HNOptions, _copy, _input_args, build_ass, pick_window, top_overlay)
 from ..llm import parse_title
 from ..media import extract_wav
 from ..pipeline import slug
-from ..pitch_panel import PW, PanelData, render_panel
+from ..pitch_panel import PH, PW, PanelData, render_panel
 from ..render import _q, _thread_args, crop_box, extract_cover, x_expr
 from ..res import Res
 from ..subtitles import sentence_groups, words_to_lines
@@ -374,54 +378,129 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
     return {"ov": ov, "ass": ass, "out_dir": out_dir}
 
 
-def render_stage(ctx: Ctx) -> dict:
+@dataclass
+class Composition:
+    """Mọi thứ để ghép một video Đo nốt cao (dùng chung cho concept và dựng lại sau chỉnh tay)."""
+    video: Path
+    src_w: int
+    src_h: int
+    content_box: tuple[int, int, int, int] | None
+    clips: list
+    panel: Path
+    overlay: Path
+    ass: Path
+    win_start: float
+    duration: float
+    out: Path
+
+
+def compose(job: Composition, aspect: aspects.Aspect | None = None) -> Path:
+    """Ghép: các clip crop theo vùng video -> nối -> đặt panel (co đều) -> lớp phủ -> chữ."""
     from ..config import run_with_encoder_fallback
 
+    a = aspect or aspects.ASPECTS["9:16"]
+    g = a.notcao
+    v, p = g.video, g.panel
+    clips, D = job.clips, job.duration
+    bx, by, bw, bh = job.content_box or (0, 0, job.src_w, job.src_h)
+    cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
+    cmd += _input_args(clips, job.video, job.panel, job.overlay, job.win_start, D)
+    n = len(clips)
+    parts = []
+    for i, c in enumerate(clips):
+        cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
+        cw, ch, x, y = crop_box(bw, bh, cx, v.w, v.h)
+        xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, v.w, v.h, x)
+        pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (job.src_w, job.src_h) else ""
+        parts.append(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
+                     f"crop={cw}:{ch}:{xe}:{y},scale={v.w}:{v.h}:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
+    parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[top]")
+    scale = "" if (p.w, p.h) == (PW, PH) else f",scale={p.w}:{p.h}:flags=lanczos,setsar=1"
+    parts.append(f"[{n}:v]setpts=PTS-STARTPTS{scale},format=yuv420p[pn]")
+    if (v.x, v.y, p.x, p.y) == (0, 0, 0, v.h) and v.w == p.w == a.w and v.h + p.h == a.h:  # video trên, panel dưới
+        parts.append("[top][pn]vstack=inputs=2:shortest=1[st]")
+    else:
+        color = "0x%02x%02x%02x" % g.bg
+        parts.append(f"color=c={color}:s={a.w}x{a.h}:r=30:d={D:.3f},format=yuv420p,setsar=1[bg]")
+        parts.append(f"[bg][top]overlay={v.x}:{v.y}:shortest=1[bt]")
+        parts.append(f"[bt][pn]overlay={p.x}:{p.y}:shortest=1[st]")
+    parts.append(f"[st][{n + 1}:v]overlay=0:0:shortest=1[so]")
+    parts.append(f"[so]ass={_q(job.ass)}:fontsdir={_q(FONTS_DIR)}[vout]")
+    parts.append(f"[{n + 2}:a]asetpts=PTS-STARTPTS,atrim=duration={D:.3f},afade=t=in:d=0.15,"
+                 f"afade=t=out:st={D - 0.8:.3f}:d=0.8,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
+
+    def full_cmd(enc, tmp_out):
+        return cmd + enc + ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k", "-t", f"{D:.3f}",
+                            "-movflags", "+faststart", str(tmp_out)]
+
+    run_with_encoder_fallback(full_cmd, job.out)
+    return job.out
+
+
+def render_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
-    pw = ctx.results["pick_window"]
-    win = pw["win"]
+    win = ctx.results["pick_window"]["win"]
     clips = ctx.results["shots_faces"]["clips"]
     pn, copy = ctx.results["panel"], ctx.results["copy_llm"]["copy"]
     g = ctx.results["subtitles_gfx"]
-    out_dir, ov, ass = g["out_dir"], g["ov"], g["ass"]
+    out_dir = g["out_dir"]
     tr = trace.current()
     panel = pn["path"]
     if (copy["song"], copy["artist"]) != (pn["song"], pn["artist"]):  # LLM đặt tên khác tiêu đề: vẽ lại cho đúng chữ
         with tr.stage("10_ve_panel"):
             panel = _render_panel(ctx, copy["song"], copy["artist"])
-    video = Path(src.video_path)
-    D = win.duration
     with tr.stage("11_render"):
-        # Ghép: các clip crop 1080x1100 -> nối -> chồng panel phía dưới -> lớp phủ -> chữ.
-        box = src.content_box or (0, 0, src.width, src.height)
-        bx, by, bw, bh = box
-        cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *_thread_args()]
-        cmd += _input_args(clips, video, panel, ov, win.start, D)
-        n = len(clips)
-        parts = []
-        for i, c in enumerate(clips):
-            cx = c.crop.cx if c.crop.mode in ("face", "multi") else 0.5
-            cw, ch, x, y = crop_box(bw, bh, cx, PW, TOP_H)
-            xe = x_expr(c.crop.keys if c.crop.mode == "face" else [], bw, bh, PW, TOP_H, x)
-            pre = f",crop={bw}:{bh}:{bx}:{by}" if (bw, bh) != (src.width, src.height) else ""
-            parts.append(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration={c.duration:.3f},setpts=PTS-STARTPTS{pre},"
-                         f"crop={cw}:{ch}:{xe}:{y},scale={PW}:{TOP_H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
-        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[top]")
-        parts.append(f"[{n}:v]setpts=PTS-STARTPTS,format=yuv420p[pn]")
-        parts.append("[top][pn]vstack=inputs=2:shortest=1[st]")
-        parts.append(f"[st][{n + 1}:v]overlay=0:0:shortest=1[so]")
-        parts.append(f"[so]ass={_q(ass)}:fontsdir={_q(FONTS_DIR)}[vout]")
-        parts.append(f"[{n + 2}:a]asetpts=PTS-STARTPTS,atrim=duration={D:.3f},afade=t=in:d=0.15,"
-                     f"afade=t=out:st={D - 0.8:.3f}:d=0.8,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
-        cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-map", "[aout]"]
-        out = out_dir / "video.mp4"
+        out = compose(Composition(video=Path(src.video_path), src_w=src.width, src_h=src.height,
+                                  content_box=src.content_box, clips=clips, panel=panel, overlay=g["ov"],
+                                  ass=g["ass"], win_start=win.start, duration=win.duration,
+                                  out=out_dir / "video.mp4"), aspects.ASPECTS["9:16"])
+    return {"video": out, "panel": panel}
 
-        def full_cmd(enc, tmp_out):
-            return cmd + enc + ["-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "192k", "-t", f"{D:.3f}",
-                                "-movflags", "+faststart", str(tmp_out)]
 
-        run_with_encoder_fallback(full_cmd, out)
-    return {"video": out}
+# ---------- dữ liệu chỉnh tay ----------
+def _edit_artifact(ctx: Ctx) -> notcao_edit.NotcaoEdit:
+    src = ctx.results["audio_analysis"].source
+    pw, copy = ctx.results["pick_window"], ctx.results["copy_llm"]["copy"]
+    win = pw["win"]
+    scan_ts, scan_f0 = ctx.results["pitch_scan"]
+    series = notcao_edit.merge_series(scan_ts, median_smooth(hz_to_midi(scan_f0), 5), pw["ts"], pw["midi"])
+
+    def text(key: str, n: int) -> str:  # chữ từ LLM: kiểu/độ dài tuỳ ý
+        return str(copy.get(key) or "").replace("\x00", "")[:n]
+
+    tags = copy.get("hashtags")
+    tags = tags if isinstance(tags, list) else str(tags or "").split()
+    lines, _ = editing._fit_cues(
+        [{"text": l.text[:editing.MAX_CUE_CHARS], "start": max(0.0, l.start), "end": l.end}
+         for l in ctx.results["lyrics"]["lines"]][:editing.MAX_CUES], win.duration, strict=False)
+    window = notcao_edit.Span(start=win.start, end=win.end)
+    return notcao_edit.NotcaoEdit(
+        source=notcao_edit.Source(path=os.path.abspath(src.video_path), fp=ctx.source_fp, width=src.width,
+                                  height=src.height, content_box=src.content_box, title=src.title,
+                                  uploader=src.uploader),
+        window=window, origin=window, series=notcao_edit.Series(**series),
+        events=notcao_edit.artifact_events(pw["events"], pw["pk"], win),
+        copy=notcao_edit.Copy(
+            song=text("song", editing.MAX_TITLE_CHARS), artist=text("artist", editing.MAX_TITLE_CHARS),
+            hook=text("hook", editing.MAX_HOOK_CHARS), callout=text("callout", notcao_edit.MAX_CALLOUT_CHARS),
+            caption=text("caption", editing.MAX_CAPTION_CHARS),
+            hashtags=[str(t)[:editing.MAX_HASHTAG_CHARS] for t in tags][:editing.MAX_HASHTAGS]),
+        brand=ctx.opts.brand[:editing.MAX_BRAND_CHARS], lines=lines)
+
+
+def _write_edit_artifact(ctx: Ctx, out_dir: Path) -> None:
+    """Ghi notcao_edit.json và nạp panel vừa dùng vào kho (đổi chữ sau này không phải vẽ lại). Lỗi ở đây không
+    làm hỏng video đã dựng: chỉ mất khả năng chỉnh tay."""
+    try:
+        notcao_edit.path_of(out_dir).unlink(missing_ok=True)  # dữ liệu của lần chạy trước không còn khớp video
+        data = _edit_artifact(ctx)
+        notcao_edit.save(out_dir, data)
+        panel = ctx.results["render"]["panel"]
+        notcao_edit.cached_panel(ctx.store, ctx.source_fp, notcao_edit.to_panel_data(data),
+                                 lambda tmp: shutil.copyfile(panel, tmp))  # chép (không hardlink): panel.mp4 bị ghi đè
+    except Exception as e:  # noqa: BLE001
+        console.print(f"[yellow]Không lưu được dữ liệu chỉnh tay:[/] {escape(str(e))}")
 
 
 def qa_stage(ctx: Ctx) -> dict:
@@ -441,6 +520,7 @@ def qa_stage(ctx: Ctx) -> dict:
         "window": win.model_dump(), "peak": {"name": pk.name, "start": pk.start, "hold": pk.hold},
         "facts": facts, "copy": copy, "shots": ctx.results["shots_faces"]["debug"], "timings": dict(tr.timings),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_edit_artifact(ctx, out_dir)
     return {"report": report}
 
 

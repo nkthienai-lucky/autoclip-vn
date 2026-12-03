@@ -250,12 +250,14 @@ def ratio_file(ratio: str) -> str:
 
 
 def source_signature(out_dir: Path) -> str:
-    """Dấu của thứ bản xuất được dựng từ đó: băm plan.json; dự án không có plan thì kích thước + mtime video.mp4."""
+    """Dấu của thứ bản xuất được dựng từ đó: băm plan.json (Đo nốt cao: notcao_edit.json); không có cả hai thì
+    kích thước + mtime video.mp4."""
     out_dir = Path(out_dir)
-    try:
-        return hashlib.sha1((out_dir / "plan.json").read_bytes()).hexdigest()[:16]
-    except OSError:
-        pass
+    for name in ("plan.json", "notcao_edit.json"):
+        try:
+            return hashlib.sha1((out_dir / name).read_bytes()).hexdigest()[:16]
+        except OSError:
+            pass
     try:
         st = (out_dir / "video.mp4").stat()
     except OSError:

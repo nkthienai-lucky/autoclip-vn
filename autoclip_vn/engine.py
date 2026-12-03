@@ -20,7 +20,7 @@ from .graph import Ctx, Graph, Stage
 from .models import MediaIndex, SourceInfo, Window, Word
 from .res import Res
 from .sched import LeaseClient
-from .store import Store, import_legacy
+from .store import Store, import_legacy, source_fingerprint
 from .threads import configured
 from .trace import StageEvent, Tracer
 
@@ -217,6 +217,13 @@ def audio_analysis_stage(ctx: Ctx) -> MediaIndex:
 def index_graph() -> list[Stage]:
     return [Stage("ingest", ingest_stage, res=Res(net=1)),
             Stage("audio_analysis", audio_analysis_stage, deps=("ingest",), res=cpu(2))]
+
+
+def mini_ctx(source_path: str | Path, work_root: str | Path) -> Ctx:
+    """Ctx tối thiểu để dựng lại ngoài đồ thị (cache theo đoạn): cùng kho `<work>/.store` với engine."""
+    src = Path(source_path)
+    return Ctx(store=Store(Path(work_root) / ".store"), source_fp=source_fingerprint(src), work=src.parent,
+               threads=configured())
 
 
 # ---------- cache theo đoạn: cắt cảnh + mặt ----------

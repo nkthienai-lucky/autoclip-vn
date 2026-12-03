@@ -26,6 +26,7 @@ class NotcaoGeom:
     panel: Rect
     panel_scale: float  # panel gốc 1080x820, co đều hai chiều
     bg: tuple[int, int, int]  # màu nền phần khung không bị video/panel phủ
+    text_scale: float = 1.0  # cỡ chữ/nhãn trên vùng video so với 9:16
 
 
 @dataclass(frozen=True)
@@ -63,18 +64,18 @@ ASPECTS: dict[str, Aspect] = {a.ratio: a for a in (
            title_y={"fill": 880, "stack": 914}, lyric_y={"fill": 587, "stack": 636},
            title_align="center", title_fs=52, sub_fs=44, lyric_fs=38, margin_x=70,
            card_y=914, card_w=744, card_x="center", frame_style="compact",
-           notcao=NotcaoGeom(Rect(0, 0, 1080, 530), Rect(0, 530, 1080, 820), 1.0, _BG)),
+           notcao=NotcaoGeom(Rect(0, 0, 1080, 530), Rect(0, 530, 1080, 820), 1.0, _BG, 0.69)),
     # 1:1 và 16:9: lời nằm DƯỚI tiêu đề nên cỡ chữ phải đủ nhỏ để hai khối không chạm nhau.
     Aspect("1:1", 1080, 1080, ("fill",), video_h=1080,
            title_y={"fill": 700}, lyric_y={"fill": 930},
            title_align="center", title_fs=48, sub_fs=38, lyric_fs=36, margin_x=70,
            card_y=560, card_w=860, card_x="center", frame_style="compact",
-           notcao=NotcaoGeom(Rect(0, 0, 1080, 424), Rect(108, 424, 864, 656), 0.8, _BG)),
+           notcao=NotcaoGeom(Rect(0, 0, 1080, 424), Rect(108, 424, 864, 656), 0.8, _BG, 0.62)),
     Aspect("16:9", 1920, 1080, ("fill",), video_h=1080,
            title_y={"fill": 900}, lyric_y={"fill": 1000},
            title_align="left", title_fs=46, sub_fs=34, lyric_fs=32, margin_x=96,
            card_y=540, card_w=900, card_x="left", frame_style="compact",
-           notcao=NotcaoGeom(Rect(0, 0, 1080, 1080), Rect(1080, 221, 840, 638), 0.7778, _BG)),
+           notcao=NotcaoGeom(Rect(0, 0, 1080, 1080), Rect(1080, 221, 840, 638), 0.7778, _BG, 0.98)),
 )}
 
 RATIOS = tuple(ASPECTS)

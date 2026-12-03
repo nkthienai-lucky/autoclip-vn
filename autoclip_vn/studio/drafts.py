@@ -1,6 +1,7 @@
 """Bản nháp server-side: lịch sử hoàn tác/làm lại + bản nháp đặt tên, khoá lạc quan `rev` (SQLite).
 
-Mỗi snapshot là TOÀN BỘ tài liệu chỉnh sửa (`editing.plan_to_doc`) nên lịch sử sống qua các lần render, không phụ
+Mỗi snapshot là TOÀN BỘ tài liệu chỉnh sửa (`editing.plan_to_doc`; Đo nốt cao: `notcao_edit.notcao_to_doc`, có
+khoá `kind`, và "plan.json" bên dưới là notcao_edit.json) nên lịch sử sống qua các lần render, không phụ
 thuộc plan.json hiện tại. plan.json đổi từ ngoài (CLI, đường render cũ, dựng lại từ đầu) được phát hiện bằng
 băm đã lưu và đẩy vào lịch sử như một snapshot mới (hoàn tác được). `project` = đường dẫn tuyệt đối của out_dir. Người gọi kiểm nội dung state trước
 (`validate.clean_state`); ở đây chỉ giới hạn kích thước. Mọi thao tác so `rev` rồi ghi trong một giao dịch

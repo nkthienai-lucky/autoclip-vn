@@ -25,6 +25,8 @@ STAGES: dict[str, list[str]] = {
     "export": ["1_xuat"],
     "proxy": ["1_proxy"],
 }
+# job "rerender" của dự án Đo nốt cao (không có khối/âm thanh riêng)
+NOTCAO_RERENDER = ["1_ap_chinh_sua", "2_do_hoa_sub", "3_khoi_video", "6_qa"]
 ENGINE_KINDS = tuple(c.kind for c in registry.all_concepts())
 
 
@@ -40,15 +42,22 @@ BLUR_WARNING = "bố cục nền mờ — concept này chưa có bố cục riê
 
 
 def run_export(out_dir: Path, ratios: list[str]) -> dict:
-    """Xuất thêm tỉ lệ. Có plan.json: bố cục riêng từng tỉ lệ, render lũy tiến; không có: đặt video.mp4 lên nền mờ."""
+    """Xuất thêm tỉ lệ. Có plan.json: bố cục riêng từng tỉ lệ, render lũy tiến; Đo nốt cao có notcao_edit.json: bố
+    cục Đo nốt cao theo tỉ lệ; còn lại: đặt video.mp4 lên nền mờ."""
+    from .. import notcao_edit
     from .. import pipeline as P
     from .validate import clean_ratios
 
     ratios = clean_ratios(ratios)
     out_dir = Path(out_dir)
     with P.output_lock(out_dir):
-        blur = not (out_dir / "plan.json").is_file()
-        files = _export_blur(out_dir, ratios) if blur else P.export_plan_locked(out_dir, ratios)
+        blur = False
+        if (out_dir / "plan.json").is_file():
+            files = P.export_plan_locked(out_dir, ratios)
+        elif _is_notcao(out_dir):
+            files = notcao_edit.export_locked(out_dir, ratios)
+        else:
+            blur, files = True, _export_blur(out_dir, ratios)
     res = {"out_dir": str(out_dir), "files": files, "file": files[0]["file"], "ratio": files[0]["ratio"]}
     if blur:
         res.update(layout="blur", warnings=[BLUR_WARNING])
@@ -81,6 +90,46 @@ def _export_blur(out_dir: Path, ratios: list[str]) -> list[dict]:
         P.record_export(out_dir, ratio, signature)
         done.append({"ratio": ratio, "file": out.name, "cached": False, "qa": report})
     return done
+
+
+def _is_notcao(out_dir: Path) -> bool:
+    from .. import notcao_edit
+
+    return notcao_edit.path_of(out_dir).is_file() and not (Path(out_dir) / "plan.json").is_file()
+
+
+def _rerender(job: dict, o: dict, tracer: trace.Tracer) -> dict:
+    """Job render lại: nhánh theo file của dự án (plan.json hoặc notcao_edit.json)."""
+    from .. import notcao_edit
+    from .. import pipeline as P
+    from .validate import clean_edits, clean_notcao_edits, clean_notcao_state, clean_ratios
+
+    out_dir = Path(job["out_dir"])
+    mark = None
+    if "draft_rev" in o:  # render từ bản nháp: plan/artifact mới không phải thay đổi từ ngoài
+        from . import drafts
+
+        project = str(out_dir.resolve())
+
+        def mark(data: bytes) -> None:
+            drafts.mark_plan(project, drafts.plan_fp(data))
+
+    if _is_notcao(out_dir):
+        if "draft_rev" in o:
+            edits = clean_notcao_state(o.get("edits", {}))
+            del edits["kind"]
+        else:
+            edits = clean_notcao_edits(o.get("edits", {}))
+        extra = clean_ratios(o.get("aspects", []), "aspects", allow_empty=True)
+        return notcao_edit.rerender_notcao(out_dir, edits, ratios=("9:16", *extra), on_saved=mark)
+    res = P.rerender(out_dir, clean_edits(o.get("edits", {})), on_plan=mark)
+    if o.get("aspects"):  # xuất các tỉ lệ khác ngay sau bản 9:16, cùng tiến trình
+        try:
+            with tracer.stage("1_xuat"):
+                res["exports"] = run_export(out_dir, o["aspects"])["files"]
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"Đã render xong bản 9:16 nhưng xuất tỉ lệ lỗi: {e}") from e
+    return res
 
 
 def export_command(src, fc: str, enc: list[str], tmp) -> list[str]:
@@ -126,7 +175,9 @@ def main(job_id: int) -> int:
         return 2
     kind, source, o = job["kind"], job["source"], dict(job["options"])
     plan = STAGES.get(kind)
-    if kind == "rerender" and o.get("aspects"):
+    if kind == "rerender" and _is_notcao(Path(job["out_dir"])):
+        plan = NOTCAO_RERENDER
+    elif kind == "rerender" and o.get("aspects"):
         plan = [*plan, "1_xuat"]
     tracer = trace.Tracer(plan=plan)
     tracer.sink = lambda ev: _emit_stage(ev, tracer)
@@ -135,25 +186,7 @@ def main(job_id: int) -> int:
         if kind in ENGINE_KINDS:
             res, title = _run_engine(job, kind, source, o)
         elif kind == "rerender":
-            from .. import pipeline as P
-            from .validate import clean_edits
-
-            mark = None
-            if "draft_rev" in o:  # render từ bản nháp: plan.json mới không phải thay đổi từ ngoài
-                from . import drafts
-
-                project = str(Path(job["out_dir"]).resolve())
-
-                def mark(data: bytes) -> None:
-                    drafts.mark_plan(project, drafts.plan_fp(data))
-
-            res = P.rerender(Path(job["out_dir"]), clean_edits(o.get("edits", {})), on_plan=mark)
-            if o.get("aspects"):  # xuất các tỉ lệ khác ngay sau bản 9:16, cùng tiến trình
-                try:
-                    with tracer.stage("1_xuat"):
-                        res["exports"] = run_export(Path(job["out_dir"]), o["aspects"])["files"]
-                except Exception as e:  # noqa: BLE001
-                    raise RuntimeError(f"Đã render xong bản 9:16 nhưng xuất tỉ lệ lỗi: {e}") from e
+            res = _rerender(job, o, tracer)
             title = Path(job["out_dir"]).name
         elif kind == "export":
             with tracer.stage("1_xuat"):

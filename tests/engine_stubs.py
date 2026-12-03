@@ -153,7 +153,7 @@ def install(mp, cdir: Path, *, vocals_hang: bool = False, llm_song: str | None =
         return c
 
     mp.setattr(notcao, "_copy", fake_hn_copy)
-    mp.setattr(notcao, "top_overlay", lambda brand, p: Path(p).write_bytes(b"p") or Path(p))
+    mp.setattr(notcao, "top_overlay", lambda brand, p, aspect=None: Path(p).write_bytes(b"p") or Path(p))
 
     def fake_encode(build_cmd, out):
         bump(cdir, "render_nc")
