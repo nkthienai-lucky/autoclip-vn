@@ -6,23 +6,29 @@
 
 from __future__ import annotations
 
+import functools
 import re
+import unicodedata
 from pathlib import Path
 
 import pysubs2
+from PIL import ImageFont
 
+from . import aspects
 from .analysis.lyrics import nfc
+from .config import FONTS_DIR
 from .models import EditPlan, LyricLine, Word
 
 GOLD = pysubs2.Color(232, 168, 76)
 WHITE = pysubs2.Color(255, 255, 255)
 SHADOW = pysubs2.Color(0, 0, 0, 90)
 
-# Vị trí theo bố cục (y tính trên khung 1920).
-LAYOUT_Y = {
-    "fill": {"lyric": 835, "title": 1250},
-    "stack": {"lyric": 905, "title": 1300},
-}
+# Vị trí 9:16 theo bố cục (y tính trên khung 1920); số liệu gốc ở aspects.py.
+_PORTRAIT = aspects.ASPECTS["9:16"]
+LAYOUT_Y = {k: {"lyric": _PORTRAIT.lyric_y[k], "title": _PORTRAIT.title_y[k]} for k in _PORTRAIT.layouts}
+
+_TITLE_FONT = FONTS_DIR / "DejaVuSerif-Bold.ttf"
+_LYRIC_FONT = FONTS_DIR / "DejaVuSerif.ttf"
 
 
 # Mọi ký tự điều khiển (C0, DEL, C1) và dấu ngắt dòng Unicode: để lọt là chèn được dòng Dialogue mới vào ASS.
@@ -30,7 +36,91 @@ _CONTROL = re.compile(r"\r\n|[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def _esc(s: str) -> str:
-    return _CONTROL.sub(" ", nfc(s)).replace("\\", "\\\\").replace("{", "(").replace("}", ")")
+    # Chèn khoảng trắng rộng 0 sau "\" để libass không đọc thành lệnh (\N, \n, \h) — ASS không có cách thoát "\".
+    return _CONTROL.sub(" ", nfc(s)).replace("\\", "\\\u200b").replace("{", "(").replace("}", ")")
+
+
+@functools.lru_cache(maxsize=128)
+def _font(path: Path, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(path), size)
+
+
+def _clusters(word: str) -> list[str]:
+    """Tách ký tự nhưng giữ dấu tổ hợp (và khoảng trắng rộng 0 sau "\") dính với ký tự đứng trước."""
+    out: list[str] = []
+    for ch in word:
+        if out and (unicodedata.category(ch).startswith("M") or ch in "\u200b\u200d"):
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
+def _wrap(words: list[str], font: ImageFont.FreeTypeFont, max_w: float) -> list[str]:
+    """Ngắt dòng theo từ; từ dài hơn cả dòng bị cắt cứng theo ký tự."""
+    lines: list[str] = []
+    cur = ""
+    for word in words:
+        trial = f"{cur} {word}" if cur else word
+        if font.getlength(trial) <= max_w:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        if font.getlength(word) <= max_w:
+            cur = word
+            continue
+        for part in _clusters(word):
+            if cur and font.getlength(cur + part) > max_w:
+                lines.append(cur)
+                cur = ""
+            cur += part
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def fit_text(text: str, font_path: Path, max_w: int, base_fs: int, *, max_lines: int = 3,
+             min_fs: int = 26) -> tuple[int, str]:
+    """(cỡ chữ, chuỗi đã ngắt dòng bằng \\N) vừa `max_w` x `max_lines` (đo bằng Pillow).
+
+    Thu cỡ chữ trước (đến `min_fs`) để cả câu vừa mà không cắt từ nào; không được thì cắt cứng từ quá dài,
+    và nếu vẫn thừa dòng thì bỏ phần cuối, thêm "…". Chữ đã vừa một dòng được giữ nguyên.
+    Chữ người dùng phải qua `_esc` trước, để \\N trong kết quả chỉ là ngắt dòng do hàm này chèn.
+    """
+    text = _CONTROL.sub(" ", nfc(text))
+    words = text.split()
+    if not words:
+        return base_fs, ""
+    if _font(font_path, base_fs).getlength(text) <= max_w:
+        return base_fs, text
+    min_fs = min(min_fs, base_fs)
+    for fs in range(base_fs, min_fs - 1, -1):
+        font = _font(font_path, fs)
+        if all(font.getlength(w) <= max_w for w in words):
+            lines = _wrap(words, font, max_w)
+            if len(lines) <= max_lines:
+                return fs, r"\N".join(lines)
+    font = _font(font_path, min_fs)
+    lines = _wrap(words, font, max_w)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = _clusters(lines[-1])
+        while last and font.getlength("".join(last).rstrip() + "…") > max_w:
+            last.pop()
+        lines[-1] = "".join(last).rstrip() + "…"
+    return min_fs, r"\N".join(lines)
+
+
+def _measure_w(font_path: Path, px: int) -> int:
+    """Đổi bề rộng khung (px) sang đơn vị đo của Pillow: libass coi cỡ chữ là cao cả dòng nên chữ nhỏ hơn."""
+    ascent, descent = _font(font_path, 1000).getmetrics()
+    return int(px * (ascent + descent) / 1000)
+
+
+def _fit_lines(space: float, fs: int) -> int:
+    return max(1, min(3, int(space // fs)))
 
 
 def sentence_groups(words: list[Word], max_words: int = 9, max_chars: int = 38,
@@ -84,7 +174,27 @@ def words_to_lines(words: list[Word], hold: float = 0.9) -> list[LyricLine]:
     return lines
 
 
-def build_ass(plan: EditPlan) -> pysubs2.SSAFile:
+def build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None) -> pysubs2.SSAFile:
+    a = aspect or aspects.for_size(plan.width, plan.height)
+    layout = aspects.resolve_layout(a, plan.layout)
+    title_y, lyric_y = a.title_y[layout], a.lyric_y[layout]
+    lyric_margin = a.margin_x + 10
+    cx = plan.width // 2
+    lyric_below = lyric_y > title_y
+    if lyric_below:  # lời dưới tiêu đề: neo mép trên để dòng thêm mọc xuống, không đè tiêu đề
+        top = lyric_y - a.lyric_fs // 2
+        lyric_pos = rf"\an8\pos({cx},{top})"
+        lyric_lines = _fit_lines(plan.height - top, a.lyric_fs)
+        title_space = top - title_y
+    else:
+        lyric_pos = rf"\pos({cx},{lyric_y})"
+        lyric_lines = 3
+        title_space = plan.height - 40 - title_y
+    title_pos = rf"\an7\pos({a.margin_x},{title_y})" if a.title_align == "left" else rf"\an8\pos({cx},{title_y})"
+    # Giãn chữ 0.5px/ký tự (Pillow không tính) chiếm tới ~6.5% bề rộng với chữ hẹp: chừa 7%, nếu không libass tự ngắt.
+    title_w = _measure_w(_TITLE_FONT, int((plan.width - 2 * a.margin_x - 8) * 0.93))
+    lyric_w = _measure_w(_LYRIC_FONT, plan.width - 2 * lyric_margin - 8)
+
     subs = pysubs2.SSAFile()
     subs.info["PlayResX"] = str(plan.width)
     subs.info["PlayResY"] = str(plan.height)
@@ -92,37 +202,44 @@ def build_ass(plan: EditPlan) -> pysubs2.SSAFile:
     subs.info["ScaledBorderAndShadow"] = "yes"
 
     subs.styles["Title"] = pysubs2.SSAStyle(
-        fontname="DejaVu Serif", fontsize=58, bold=True, primarycolor=GOLD, outlinecolor=SHADOW,
-        backcolor=SHADOW, outline=0.6, shadow=2.5, alignment=pysubs2.Alignment.TOP_CENTER,
-        marginl=70, marginr=70, spacing=0.5,
+        fontname="DejaVu Serif", fontsize=a.title_fs, bold=True, primarycolor=GOLD, outlinecolor=SHADOW,
+        backcolor=SHADOW, outline=0.6, shadow=2.5,
+        alignment=pysubs2.Alignment.TOP_LEFT if a.title_align == "left" else pysubs2.Alignment.TOP_CENTER,
+        marginl=a.margin_x, marginr=a.margin_x, spacing=0.5,
     )
     subs.styles["Lyric"] = pysubs2.SSAStyle(
-        fontname="DejaVu Serif", fontsize=39, bold=False, primarycolor=WHITE, outlinecolor=SHADOW,
+        fontname="DejaVu Serif", fontsize=a.lyric_fs, bold=False, primarycolor=WHITE, outlinecolor=SHADOW,
         backcolor=pysubs2.Color(0, 0, 0, 60), outline=0.8, shadow=2, alignment=pysubs2.Alignment.MIDDLE_CENTER,
-        marginl=80, marginr=80,
+        marginl=lyric_margin, marginr=lyric_margin,
     )
-    ys = LAYOUT_Y[plan.layout]
     hook_end = plan.hook_card.end if plan.hook_card else 0.0
 
     for seg in plan.segments:
         start = max(seg.start, hook_end)
         if seg.end - start < 0.5:
             continue
-        title = _esc(seg.title.upper())
-        text = rf"{{\an8\pos(540,{ys['title']})\fad(250,0)}}{title}"
+        fs, title = fit_text(_esc(seg.title.upper()), _TITLE_FONT, title_w, a.title_fs,
+                             max_lines=_fit_lines(title_space - (a.sub_fs if seg.subtitle else 0), a.title_fs))
+        size = "" if fs == a.title_fs else rf"\fs{fs}"
+        text = rf"{{{title_pos}\fad(250,0){size}}}{title}"
         if seg.subtitle:
-            text += rf"\N{{\c&HFFFFFF&\fs52}}{_esc(seg.subtitle)}"
+            used = (title.count(r"\N") + 1) * fs
+            sub_fs, subtitle = fit_text(_esc(seg.subtitle), _TITLE_FONT, title_w, a.sub_fs,
+                                        max_lines=_fit_lines(title_space - used, a.sub_fs))
+            text += rf"\N{{\c&HFFFFFF&\fs{sub_fs}}}{subtitle}"
         subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(seg.end * 1000), style="Title", text=text))
 
     for ln in plan.lines:
         s = max(ln.start, hook_end)
         if ln.end - s < 0.3:
             continue
+        fs, line = fit_text(_esc(ln.text), _LYRIC_FONT, lyric_w, a.lyric_fs, max_lines=lyric_lines)
+        size = "" if fs == a.lyric_fs else rf"\fs{fs}"
         subs.append(pysubs2.SSAEvent(start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
-                                     text=rf"{{\pos(540,{ys['lyric']})\fad(120,120)}}{_esc(ln.text)}"))
+                                     text=rf"{{{lyric_pos}\fad(120,120){size}}}{line}"))
     return subs
 
 
-def write_ass(plan: EditPlan, path: Path) -> Path:
-    build_ass(plan).save(str(path), encoding="utf-8")
+def write_ass(plan: EditPlan, path: Path, aspect: aspects.Aspect | None = None) -> Path:
+    build_ass(plan, aspect).save(str(path), encoding="utf-8")
     return path

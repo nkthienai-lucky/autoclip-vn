@@ -1,4 +1,4 @@
-"""Biên dịch EditPlan -> lệnh ffmpeg (filter_complex) và render ra MP4 9:16.
+"""Biên dịch EditPlan -> lệnh ffmpeg (filter_complex) và render ra MP4 (9:16 mặc định; tỉ lệ khác theo aspects.py).
 
 Bố cục:
 - fill : crop 9:16 theo mặt, phủ kín khung.
@@ -11,12 +11,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import aspects
 from .config import FONTS_DIR, video_encoder_args
 from .media import has_encoder, run
 from .models import Clip, EditPlan
 
-STACK_H = 1020
-CARD_CENTER_Y = 1300
+# Giá trị mặc định 9:16; số liệu theo tỉ lệ ở aspects.py.
+STACK_H = aspects.ASPECTS["9:16"].video_h
+CARD_CENTER_Y = aspects.ASPECTS["9:16"].card_y
 
 
 @dataclass
@@ -75,7 +77,7 @@ def x_expr(keys: list[tuple[float, float]], src_w: int, src_h: int, out_w: int, 
     return expr
 
 
-def _clip_filter(i: int, clip: Clip, src_w: int, src_h: int, plan: EditPlan) -> str:
+def _clip_filter(i: int, clip: Clip, src_w: int, src_h: int, plan: EditPlan, layout: str, video_h: int) -> str:
     W, H, fps = plan.width, plan.height, plan.fps
     head = f"[{i}:v]setpts=PTS-STARTPTS,fps={fps},trim=duration={clip.duration:.3f},setpts=PTS-STARTPTS"
     if plan.content_box is not None:
@@ -85,12 +87,12 @@ def _clip_filter(i: int, clip: Clip, src_w: int, src_h: int, plan: EditPlan) -> 
             src_w, src_h = bw, bh
     cx = clip.crop.cx if clip.crop.mode in ("face", "multi") else 0.5
     keys = clip.crop.keys if clip.crop.mode == "face" else []
-    if plan.layout == "stack":
-        cw, ch, x, y = crop_box(src_w, src_h, cx, W, STACK_H)
-        xe = x_expr(keys, src_w, src_h, W, STACK_H, x)
+    if layout == "stack":
+        cw, ch, x, y = crop_box(src_w, src_h, cx, W, video_h)
+        xe = x_expr(keys, src_w, src_h, W, video_h, x)
         return (
             f"{head},split[s{i}a][s{i}b];"
-            f"[s{i}a]crop={cw}:{ch}:{xe}:{y},scale={W}:{STACK_H}:flags=lanczos,setsar=1,format=yuv420p[f{i}];"
+            f"[s{i}a]crop={cw}:{ch}:{xe}:{y},scale={W}:{video_h}:flags=lanczos,setsar=1,format=yuv420p[f{i}];"
             f"[s{i}b]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
             f"boxblur=32:3,eq=brightness=-0.20:saturation=0.6,setsar=1,format=yuv420p[b{i}]"
         )
@@ -105,8 +107,11 @@ def _q(path: Path) -> str:
 
 
 def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, out: Path,
-                  gfx: Graphics | None = None, encoder: str | None = None) -> list[str]:
+                  gfx: Graphics | None = None, encoder: str | None = None,
+                  aspect: aspects.Aspect | None = None) -> list[str]:
     gfx = gfx or Graphics()
+    a = aspect or aspects.for_size(plan.width, plan.height)
+    layout = aspects.resolve_layout(a, plan.layout)
     src = plan.source_path
     D = plan.duration
     fps = plan.fps
@@ -127,17 +132,17 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
         nxt += 1
         return nxt - 1
 
-    i_mask = still(gfx.mask_png, D) if plan.layout == "stack" and gfx.mask_png else None
+    i_mask = still(gfx.mask_png, D) if layout == "stack" and gfx.mask_png else None
     i_frame = still(gfx.frame_png, D) if gfx.frame_png else None
     card_end = plan.hook_card.end if plan.hook_card else 0.0
     i_card = still(gfx.card_png, card_end) if gfx.card_png and plan.hook_card else None
 
-    parts = [_clip_filter(i, c, src_w, src_h, plan) for i, c in enumerate(clips)]
-    if plan.layout == "stack":
+    parts = [_clip_filter(i, c, src_w, src_h, plan, layout, a.video_h) for i, c in enumerate(clips)]
+    if layout == "stack":
         ins = "".join(f"[f{i}][b{i}]" for i in range(n))
         parts.append(f"{ins}concat=n={n}:v=2:a=0[fc][bc]")
         if i_mask is not None:
-            parts.append(f"[{i_mask}:v]format=gray,scale={plan.width}:{STACK_H}[mk]")
+            parts.append(f"[{i_mask}:v]format=gray,scale={plan.width}:{a.video_h}[mk]")
             parts.append("[fc][mk]alphamerge[fa]")
             parts.append("[bc][fa]overlay=0:0:shortest=1,format=yuv420p[vc]")
         else:
@@ -152,12 +157,13 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
         cur = "vf"
     if i_card is not None:
         fd = 0.35
-        y = max(0, CARD_CENTER_Y - gfx.card_h // 2)
+        x = str(a.margin_x) if a.card_x == "left" else "(W-w)/2"
+        y = max(0, min(a.card_y - gfx.card_h // 2, plan.height - gfx.card_h))
         parts.append(
             f"[{i_card}:v]format=rgba,fade=t=in:st=0:d={fd}:alpha=1,"
             f"fade=t=out:st={max(0.0, card_end - fd):.3f}:d={fd}:alpha=1[cd]"
         )
-        parts.append(f"[{cur}][cd]overlay=x=(W-w)/2:y={y}:eof_action=pass[vk]")
+        parts.append(f"[{cur}][cd]overlay=x={x}:y={y}:eof_action=pass[vk]")
         cur = "vk"
     if ass_path is not None:
         parts.append(f"[{cur}]ass={_q(ass_path)}:fontsdir={_q(FONTS_DIR)}[vout]")
@@ -187,17 +193,17 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
 
 
 def render(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, out: Path,
-           gfx: Graphics | None = None) -> Path:
+           gfx: Graphics | None = None, aspect: aspects.Aspect | None = None) -> Path:
     import os
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.stem}.part{out.suffix}")  # ghi tạm rồi đổi tên: huỷ giữa chừng không để video cụt
     try:
         try:
-            run(build_command(plan, src_w, src_h, ass_path, tmp, gfx))
+            run(build_command(plan, src_w, src_h, ass_path, tmp, gfx, aspect=aspect))
         except Exception:
             # NVENC có thể lỗi lúc chạy (hết phiên, driver WSL) -> thử lại bằng libx264.
-            run(build_command(plan, src_w, src_h, ass_path, tmp, gfx, encoder="libx264"))
+            run(build_command(plan, src_w, src_h, ass_path, tmp, gfx, encoder="libx264", aspect=aspect))
         os.replace(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
