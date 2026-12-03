@@ -413,7 +413,10 @@ def get_plan(job_id: int):
         "layout": plan.layout, "duration": plan.duration, "caption": plan.caption, "hashtags": plan.hashtags,
         "hook": plan.hook_card.model_dump() if plan.hook_card else None, "brand": plan.brand.model_dump(),
         "segments": [{"id": s.id, "title": s.title, "subtitle": s.subtitle, "start": s.window.start,
-                      "end": s.window.end} for s in plan.segments],
+                      "end": s.window.end,
+                      # xem nhanh trên proxy: vị trí crop (bám mặt) theo thời gian nguồn
+                      "clips": [{"src_in": c.src_in, "src_out": c.src_out, "crop": c.crop.model_dump()}
+                                for c in s.clips]} for s in plan.segments],
         "lines": [{"index": i, **l.model_dump()} for i, l in enumerate(plan.lines)],
         "lyrics_source": plan.lyrics_source,
     }
