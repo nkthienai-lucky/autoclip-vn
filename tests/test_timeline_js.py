@@ -34,8 +34,8 @@ def run_node(body: str, data=None):
         "const vm=require('vm');const fs=require('fs');"
         "const vmctx={module:{exports:{}}};"
         "vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),vmctx);"
-        "const TL=vmctx.module.exports;const DATA=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let OUT=null;"
-        + body + ";process.stdout.write(JSON.stringify(OUT));"
+        "const TL=vmctx.module.exports;const DATA=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let OUT=null,WAIT=null;"
+        + body + ";Promise.resolve(WAIT).then(()=>process.stdout.write(JSON.stringify(OUT)));"
     )
     import tempfile
     with tempfile.TemporaryDirectory() as td:
@@ -193,3 +193,57 @@ def test_html_has_single_script_and_no_external_assets():
         assert bad not in core, bad
     # mọi script đều nội tuyến: lõi + ứng dụng
     assert len(re.findall(r"<script\b", html)) == 2
+
+
+# ---- fix round 1: kiểm nốt/chữ, chọn lời theo danh tính, hàng đợi tuần tự ----
+NC = {"kind": "notcao", "window": {"start": 0, "end": 30}, "events": [{"start": 1, "end": 2, "midi": 60}],
+      "lines": [], "hook": "", "callout": "", "song": "", "artist": "", "brand": "", "caption": "", "hashtags": []}
+
+
+@needs_node
+def test_notcao_note_and_text_validation():
+    out = run_node(
+        "const err=v=>TL.applyOp(DATA,{type:'field',path:'events',value:v}).error;"
+        "OUT={empty:err([{start:1,end:2,midi:TL.num('')}]),blank:TL.num('  '),zero:TL.num('0'),"
+        "rev:err([{start:2,end:1,midi:60}]),short:err([{start:1,end:1.1,midi:60}]),lo:err([{start:1,end:2,midi:35}]),"
+        "hi:err([{start:1,end:2,midi:97}]),none:err([]),ok:err([{start:1,end:1.2,midi:96}]),"
+        "callout:TL.applyOp(DATA,{type:'field',path:'callout',value:'x'.repeat(61)}).error,"
+        "callout60:TL.applyOp(DATA,{type:'field',path:'callout',value:'x'.repeat(60)}).error}", NC)
+    assert "ô trống" in out["empty"] and out["blank"] is None and out["zero"] == 0  # NaN -> null qua JSON
+    assert "kết thúc phải sau" in out["rev"] and "0.2" in out["short"]
+    assert "36..96" in out["lo"] and "36..96" in out["hi"] and "1 đến 200" in out["none"]
+    assert out["ok"] is None and "tối đa 60" in out["callout"] and out["callout60"] is None
+
+
+@needs_node
+def test_cue_selection_follows_identity():
+    doc = make_doc([(10, 20), (40, 52)], [(1, 3, "a"), (5, 7, "b"), (12, 15, "c")])
+    out = run_node(
+        "const ctx={srcDur:100};const m=r=>({map:r.cueMap,add:r.newCue,t:r.doc.cues.map(c=>c.text),"
+        "keys:r.doc.cues.some(c=>'_k' in c)});"
+        "OUT={move:m(TL.applyOp(DATA,{type:'cueMove',i:0,start:8},ctx)),"
+        "del:m(TL.applyOp(DATA,{type:'cueDel',i:0},ctx)),"
+        "add:m(TL.applyOp(DATA,{type:'cueAdd',at:3.5},ctx)),"
+        "reorder:m(TL.applyOp(DATA,{type:'move',id:'s2',index:0},ctx)),"
+        "trim:m(TL.applyOp(DATA,{type:'trim',id:'s1',edge:'in',to:14},ctx)),"
+        "err:TL.applyOp(DATA,{type:'cueMove',i:0,start:99},ctx).cueMap??null}", doc)
+    assert out["move"]["t"] == ["b", "a", "c"] and out["move"]["map"] == {"0": 1, "1": 0, "2": 2}
+    assert out["del"]["map"] == {"1": 0, "2": 1}
+    assert out["add"]["t"][out["add"]["add"]] == "Lời mới" and out["add"]["map"] == {"0": 0, "1": 2, "2": 3}
+    assert out["reorder"]["t"] == ["c", "a", "b"] and out["reorder"]["map"] == {"0": 1, "1": 2, "2": 0}
+    assert out["trim"]["t"] == ["b", "c"] and out["trim"]["map"] == {"1": 0, "2": 1}  # "a" bị cắt: không còn khoá
+    assert not any(out[k]["keys"] for k in ("move", "del", "add", "reorder", "trim"))  # khoá nội bộ không lọt ra
+    assert out["err"] is None
+
+
+@needs_node
+def test_serial_queue_orders_and_isolates_errors():
+    out = run_node(
+        "WAIT=(async()=>{const Q=TL.makeQueue(),log=[];const wait=ms=>new Promise(r=>setTimeout(r,ms));"
+        "const a=Q.run(async()=>{log.push('a0');await wait(30);log.push('a1');return 1});"
+        "const b=Q.run(async()=>{log.push('b0');throw new Error('x')});"
+        "const c=Q.run(async()=>{log.push('c0');await wait(5);log.push('c1');return 3});"
+        "const size=Q.size();const r=await Promise.allSettled([a,b,c]);await Q.idle();"
+        "OUT={log,size,after:Q.size(),r:r.map(x=>x.status)}})()", None)
+    assert out["log"] == ["a0", "a1", "b0", "c0", "c1"]
+    assert out["size"] == 3 and out["after"] == 0 and out["r"] == ["fulfilled", "rejected", "fulfilled"]
