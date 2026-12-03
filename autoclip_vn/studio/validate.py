@@ -6,6 +6,7 @@ import math
 import re
 from pathlib import Path
 
+from .. import editing
 from ..concepts import registry
 from ..ingest import ALLOWED_EXT
 
@@ -80,19 +81,64 @@ def _finite(v, name: str) -> float:
     return float(_num(v, -1e7, 1e7, name))
 
 
+def _clean_timeline(v) -> list[dict]:
+    """Danh sách đoạn có thứ tự, thay toàn bộ. Biên theo độ dài nguồn/tổng thời lượng kiểm trong editing."""
+    if not isinstance(v, list) or not 1 <= len(v) <= editing.MAX_SEGS:
+        raise ValueError(f"Timeline cần từ 1 đến {editing.MAX_SEGS} đoạn")
+    out = []
+    for s in v:
+        if not isinstance(s, dict) or set(s) - {"id", "start", "end", "title", "subtitle"}:
+            raise ValueError("timeline: mỗi đoạn chỉ nhận id/start/end/title/subtitle")
+        sid = s.get("id")
+        if not isinstance(sid, str) or not editing.SEG_ID.fullmatch(sid):
+            raise ValueError("timeline.id: phải là id đoạn sẵn có hoặc new:<1-16 ký tự chữ/số>")
+        item = {"id": sid}
+        for k in ("start", "end"):
+            item[k] = _num(s.get(k), -1e7, 86400, f"timeline.{k}")
+        if item["start"] < 0:
+            raise ValueError(f"Đoạn {sid}: ngoài độ dài nguồn (bắt đầu âm)")
+        for k in ("title", "subtitle"):
+            if k in s:
+                item[k] = _str(s[k], editing.MAX_TITLE_CHARS, f"timeline.{k}")
+        out.append(item)
+    return out
+
+
+def _clean_cues(v) -> list[dict]:
+    """Lời thay toàn bộ. Cue suy biến (end<=start, còn quá ngắn sau khi cắt chồng) bị chặn ngay tại API."""
+    if not isinstance(v, list) or len(v) > editing.MAX_CUES:
+        raise ValueError(f"cues: phải là danh sách (tối đa {editing.MAX_CUES})")
+    out = []
+    for c in v:
+        if not isinstance(c, dict) or set(c) != {"start", "end", "text"}:
+            raise ValueError("cues: mỗi câu cần đúng start/end/text")
+        out.append({"start": _num(c["start"], 0, editing.MAX_TOTAL_S, "cues.start"),
+                    "end": _num(c["end"], 0, editing.MAX_TOTAL_S, "cues.end"),
+                    "text": _str(c["text"], editing.MAX_CUE_CHARS, "cues.text")})
+    editing.normalize_cues(out, editing.MAX_TOTAL_S)
+    return out
+
+
 def clean_edits(e: dict) -> dict:
     """Kiểm kiểu/giá trị chỉnh sửa dự án. Biên theo độ dài nguồn được kiểm thêm lúc render lại."""
     if not isinstance(e, dict):
         raise ValueError("Chỉnh sửa phải là đối tượng")
-    allowed = {"hook", "brand", "layout", "caption", "hashtags", "segments", "lines"}
+    allowed = {"hook", "brand", "layout", "caption", "hashtags", "segments", "lines", "timeline", "cues"}
     if set(e) - allowed:
         raise ValueError(f"Khoá không hợp lệ: {sorted(set(e) - allowed)}")
+    for a, b in (("timeline", "segments"), ("cues", "lines")):
+        if a in e and b in e:
+            raise ValueError(f"{a} và {b} không dùng cùng lúc")
     out: dict = {}
+    if "timeline" in e:
+        out["timeline"] = _clean_timeline(e["timeline"])
+    if "cues" in e:
+        out["cues"] = _clean_cues(e["cues"])
     if "hook" in e:
         h = e["hook"]
         if not isinstance(h, dict) or set(h) - {"dark", "highlight"}:
             raise ValueError("hook: chỉ nhận dark/highlight")
-        out["hook"] = {k: _str(v, 300, f"hook.{k}") for k, v in h.items()}
+        out["hook"] = {k: _str(v, editing.MAX_HOOK_CHARS, f"hook.{k}") for k, v in h.items()}
     if "brand" in e:
         b = e["brand"]
         if not isinstance(b, dict) or set(b) - {"name", "tagline", "collection"}:
@@ -100,19 +146,19 @@ def clean_edits(e: dict) -> dict:
         out["brand"] = {}
         for k, v in b.items():
             out["brand"][k] = (None if v in (None, "") else _num(v, 1, 9999, "brand.collection", True)) \
-                if k == "collection" else _str(v, 120, f"brand.{k}")
+                if k == "collection" else _str(v, editing.MAX_BRAND_CHARS, f"brand.{k}")
     if "layout" in e:
         if e["layout"] not in ("fill", "stack"):
             raise ValueError("layout phải là fill hoặc stack")
         out["layout"] = e["layout"]
     if "caption" in e:
-        out["caption"] = _str(e["caption"], 2200, "caption")
+        out["caption"] = _str(e["caption"], editing.MAX_CAPTION_CHARS, "caption")
     if "hashtags" in e:
-        if not isinstance(e["hashtags"], list) or len(e["hashtags"]) > 40:
-            raise ValueError("hashtags: phải là danh sách (tối đa 40)")
-        out["hashtags"] = [_str(h, 60, "hashtag") for h in e["hashtags"]]
+        if not isinstance(e["hashtags"], list) or len(e["hashtags"]) > editing.MAX_HASHTAGS:
+            raise ValueError(f"hashtags: phải là danh sách (tối đa {editing.MAX_HASHTAGS})")
+        out["hashtags"] = [_str(h, editing.MAX_HASHTAG_CHARS, "hashtag") for h in e["hashtags"]]
     if "segments" in e:
-        if not isinstance(e["segments"], list) or len(e["segments"]) > 8:
+        if not isinstance(e["segments"], list) or len(e["segments"]) > editing.MAX_SEGS:
             raise ValueError("segments: phải là danh sách")
         segs = []
         for s in e["segments"]:
@@ -121,15 +167,15 @@ def clean_edits(e: dict) -> dict:
             item = {"id": s["id"]}
             for k in ("title", "subtitle"):
                 if k in s:
-                    item[k] = _str(s[k], 200, f"segments.{k}")
+                    item[k] = _str(s[k], editing.MAX_TITLE_CHARS, f"segments.{k}")
             for k in ("start", "end"):
                 if k in s:
                     item[k] = _num(s[k], 0, 86400, f"segments.{k}")
             segs.append(item)
         out["segments"] = segs
     if "lines" in e:
-        if not isinstance(e["lines"], list) or len(e["lines"]) > 500:
+        if not isinstance(e["lines"], list) or len(e["lines"]) > editing.MAX_CUES:
             raise ValueError("lines: phải là danh sách")
         out["lines"] = [{"index": _num(l.get("index"), 0, 100000, "lines.index", True),
-                         "text": _str(l.get("text", ""), 300, "lines.text")} for l in e["lines"] if isinstance(l, dict)]
+                         "text": _str(l.get("text", ""), editing.MAX_CUE_CHARS, "lines.text")} for l in e["lines"] if isinstance(l, dict)]
     return out

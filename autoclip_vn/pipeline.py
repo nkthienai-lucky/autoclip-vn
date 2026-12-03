@@ -9,16 +9,17 @@ import numpy as np
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
-from . import qa, trace
+from . import editing, qa, trace
 from .analysis.faces import FaceSampler, plan_crop
 from .analysis.lyrics import transcribe_words, words_from_json3
 from .analysis.shots import detect_shots
 from .media import extract_wav
-from .models import Brand, Clip, EditPlan, MediaIndex, Window, Word
+from .models import Clip, EditPlan, MediaIndex, Window, Word
 from .overlay import frame_overlay, hook_card, stack_mask
 from .render import Graphics, extract_cover, render
-from .subtitles import words_to_lines, write_ass
+from .subtitles import write_ass
 
 console = Console()
 INDEX_VERSION = 2
@@ -191,93 +192,28 @@ def rerender(out_dir: Path, edits: dict) -> dict:
 def _rerender(out_dir: Path, edits: dict) -> dict:
     """Áp chỉnh sửa của người dùng lên plan.json rồi render lại (không phân tích lại nếu không đổi đoạn).
 
-    edits: hook{dark,highlight}, brand{name,tagline,collection}, layout, caption, hashtags,
-           segments[{id,title,subtitle,start,end}], lines[{index,text}]
+    edits: xem `editing.apply_edits` (đã qua `clean_edits`).
     An toàn: kiểm biên theo độ dài nguồn; video/plan chỉ được thay SAU khi render thành công.
     """
-    import math
-
     from .cachefs import atomic_replace
     from .media import video_info
 
     tr = trace.current()
     out_dir = Path(out_dir)
     with tr.stage("1_ap_chinh_sua"):
-        plan = EditPlan.model_validate_json((out_dir / "plan.json").read_text(encoding="utf-8"))
-        video_path = Path(plan.source_path)
+        old = EditPlan.model_validate_json((out_dir / "plan.json").read_text(encoding="utf-8"))
+        video_path = Path(old.source_path)
         info = video_info(video_path)
-        src_w, src_h, src_dur = info["width"], info["height"], info["duration"]
-
-        if h := edits.get("hook"):
-            if plan.hook_card:
-                plan.hook_card.dark = h.get("dark", plan.hook_card.dark)
-                plan.hook_card.highlight = h.get("highlight", plan.hook_card.highlight)
-        if b := edits.get("brand"):
-            plan.brand = Brand(**{**plan.brand.model_dump(), **b})
-        if edits.get("layout") in ("fill", "stack"):
-            plan.layout = edits["layout"]
-        if "caption" in edits:
-            plan.caption = edits["caption"]
-        if "hashtags" in edits:
-            plan.hashtags = [h if h.startswith("#") else f"#{h}" for h in (x.strip() for x in edits["hashtags"]) if h]
-
-        # Sửa lời theo chỉ số của bản cũ, TRƯỚC khi có thể dựng lại lời (không bị mất khi đổi đoạn khác).
-        for item in edits.get("lines", []):
-            i = int(item["index"])
-            if 0 <= i < len(plan.lines) and item.get("text", "").strip():
-                plan.lines[i].text = item["text"].strip()
-
-        seg_edits = {s["id"]: s for s in edits.get("segments", [])}
-        old = [(seg.start, seg.window.duration) for seg in plan.segments]
-        changed: list[bool] = []
-        t = 0.0
-        for seg in plan.segments:
-            e = seg_edits.get(seg.id, {})
-            seg.title = e.get("title", seg.title)
-            seg.subtitle = e.get("subtitle", seg.subtitle)
-            ns, ne = float(e.get("start", seg.window.start)), float(e.get("end", seg.window.end))
-            if not (math.isfinite(ns) and math.isfinite(ne)):
-                raise ValueError(f"Đoạn {seg.id}: thời gian không hợp lệ")
-            diff = abs(ns - seg.window.start) > 1e-3 or abs(ne - seg.window.end) > 1e-3
-            if diff:
-                if ns < 0 or ne > src_dur + 0.05:
-                    raise ValueError(f"Đoạn {seg.id}: ngoài độ dài nguồn (0–{src_dur:.1f}s)")
-                if not 3 <= ne - ns <= 120:
-                    raise ValueError(f"Đoạn {seg.id}: độ dài phải từ 3 đến 120 giây")
-                seg.window = Window(start=ns, end=min(ne, src_dur), score=seg.window.score, features=seg.window.features)
-                seg.clips, _ = plan_clips(video_path, seg.window, plan.content_box, offset=t, prefix=f"{seg.id}c")
-            else:  # dời clip theo vị trí mới trên timeline
-                for c in seg.clips:
-                    c.start = round(t + (c.start - seg.start), 3)
-            changed.append(diff)
-            seg.start = round(t, 3)
-            t += seg.window.duration
-        if t > 300:
-            raise ValueError("Tổng độ dài vượt 300 giây")
-
-        if any(changed):
-            # Chỉ dựng lại lời cho đoạn đổi; đoạn giữ nguyên thì giữ lời (kể cả lời đã sửa) và dời theo timeline mới.
-            json3 = sorted(video_path.parent.glob("subs*.json3"))
-            keep_src = plan.lyrics_source
-            new_lines, regenerated = [], False
-            for seg, was_changed, (o_start, o_dur) in zip(plan.segments, changed, old):
-                if not was_changed:
-                    for ln in plan.lines:
-                        mid = (ln.start + ln.end) / 2
-                        if o_start <= mid < o_start + o_dur:
-                            new_lines.append(ln.model_copy(update={"start": round(ln.start + seg.start - o_start, 3),
-                                                                   "end": round(ln.end + seg.start - o_start, 3)}))
-                elif keep_src != "none":
-                    ws = _regen_words(video_path, out_dir, json3, seg.window)
-                    regenerated = regenerated or bool(ws)
-                    new_lines += words_to_lines([Word(w=x.w, start=round(x.start + seg.start, 3),
-                                                      end=round(x.end + seg.start, 3)) for x in ws])
-            plan.lines = new_lines
-            if regenerated and keep_src == "none":
-                plan.lyrics_source = "whisper"
-        if plan.hook_card:
-            plan.hook_card.end = round(min(5.5, plan.duration * 0.4), 3)  # tính lại, không chỉ co lại
-        plan = EditPlan.model_validate(plan.model_dump())  # kiểm tra lại tính liên tục
+        src_w, src_h = info["width"], info["height"]
+        json3 = sorted(video_path.parent.glob("subs*.json3"))
+        applied = editing.apply_edits(
+            old, edits, src_dur=info["duration"],
+            replan=lambda w, offset, prefix: plan_clips(video_path, w, old.content_box, offset=offset,
+                                                        prefix=prefix)[0],
+            regen_words=lambda w: _regen_words(video_path, out_dir, json3, w))
+        plan = applied.plan
+        for msg in applied.warnings:
+            console.print(f"[yellow]Cảnh báo:[/] {escape(msg)}")
 
     with tr.stage("2_do_hoa_sub"):
         ass = write_ass(plan, out_dir / "subs.ass")
@@ -299,5 +235,5 @@ def _rerender(out_dir: Path, edits: dict) -> dict:
         (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         (out_dir / "caption.txt").write_text(" ".join(filter(None, [plan.caption, " ".join(plan.hashtags)])) + "\n",
                                              encoding="utf-8")
-    return {"out_dir": str(out_dir), "video": str(video), "qa": report, "replanned": any(changed),
-            "timings": dict(tr.timings)}
+    return {"out_dir": str(out_dir), "video": str(video), "qa": report, "replanned": bool(applied.changed),
+            "warnings": applied.warnings, "timings": dict(tr.timings)}
