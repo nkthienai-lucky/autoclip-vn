@@ -234,6 +234,18 @@ pre{background:#07080d;border:1px solid var(--border);border-radius:var(--r-sm);
 .modal .box{max-width:1100px;margin:0 auto;background:var(--bg-surface);border:1px solid var(--border-strong);border-radius:var(--r-lg);padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.7)}
 .dlg-modal{z-index:60}
 .dlg-modal .box{max-width:480px;margin-top:8vh}
+.dlg-modal .box.dlg-wide{max-width:640px;margin-top:4vh}
+.wh-ep{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:11px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.015);min-width:0}
+.wh-ep-main{min-width:0;flex:1 1 260px}
+.wh-ep-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.wh-url{font-family:var(--font-mono);font-size:12px;color:var(--text-sec);margin-top:4px;min-width:0;overflow-wrap:anywhere;word-break:normal}
+.wh-chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;min-width:0}
+.wh-ep-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wh-inbound-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.wh-inbound-row input{flex:1 1 260px;min-width:0;font-family:var(--font-mono);font-size:12.5px}
+.wh-ev-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin-top:6px}
+.wh-code-box{margin-top:10px;min-width:0}
+.wh-code-box pre{margin:4px 0 0;max-height:180px;overflow-wrap:anywhere}
 .edit{display:grid;grid-template-columns:340px 1fr;gap:22px}@media(max-width:820px){.edit{grid-template-columns:1fr}}
 video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 
@@ -323,6 +335,9 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   .save-bar{flex-direction:column;align-items:stretch}
   .card{padding:14px}
   .active-concept{flex-direction:column;align-items:flex-start}
+  #wh_card .wh-ep{flex-direction:column;align-items:stretch}
+  #wh_card .wh-inbound-row{flex-direction:column;align-items:stretch}
+  .wh-ev-grid{grid-template-columns:1fr}
 }
 @media(max-width:480px){
   header{padding:10px 12px}
@@ -598,6 +613,9 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div class="field"><label for="s_access_token">Mã truy cập web (bảo vệ khi mở qua mạng)</label><input id="s_access_token" type="password" autocomplete="off" placeholder="Để trống = giữ nguyên"></div>
         <div class="hint" style="margin:0">Khi đặt mã, mọi trình duyệt truy cập Studio đều phải nhập mã này.</div>
         <div><button class="btn danger sm" id="cleartoken"><svg class="ico"><use href="#i-trash"/></svg>Tắt mã truy cập</button></div>
+        <div class="field"><label for="s_webhook_inbound_secret">Webhook Inbound Secret (HMAC-SHA256)</label><input id="s_webhook_inbound_secret" type="password" autocomplete="off" placeholder="Tối thiểu 16 ký tự; trống = giữ cũ"></div>
+        <div class="hint" style="margin:0">Dùng để xác thực chữ ký <code>x-autoclip-signature</code> khi n8n / Make.com gọi <code>POST /api/webhooks/trigger</code>.</div>
+        <div><button class="btn danger sm" id="clearinbsecret"><svg class="ico"><use href="#i-trash"/></svg>Xoá Inbound Secret</button></div>
       </div>
     </div>
     <div class="card"><h3 class="card-title">Kho nhạc nền (CC0 / có giấy phép)</h3>
@@ -753,6 +771,60 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <button type="button" class="btn sec hide" id="rg_save_modal_start">Lưu &amp; Deploy Modal GPU</button>
         <button type="button" class="btn sec" id="rg_test_form">Thử kết nối</button>
         <span class="hint" id="rg_msg" style="margin:0"></span>
+      </div>
+    </div>
+  </div>
+  <div class="card" style="margin:14px 0 18px" id="wh_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div>
+        <h3 class="card-title" style="margin:0">Webhooks &amp; Tự động hoá (n8n / Make.com)</h3>
+        <div class="hint" style="margin:4px 0 0">Đẩy sự kiện tự động tới n8n, Make.com hoặc dịch vụ ngoài; nhận lệnh kích hoạt từ bên ngoài qua HTTP HMAC-SHA256.</div>
+      </div>
+      <span class="pill" id="wh_badge">0 webhook đang bật</span>
+    </div>
+    <div style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.02)">
+      <div class="field">
+        <label for="wh_inbound_url">Inbound Trigger URL (POST JSON để tạo job / duyệt / đăng bài)</label>
+        <div class="wh-inbound-row">
+          <input id="wh_inbound_url" type="text" readonly aria-label="Inbound Trigger URL"/>
+          <button type="button" class="btn sec sm" id="wh_copy_inbound"><svg class="ico"><use href="#i-copy"/></svg>Copy</button>
+        </div>
+      </div>
+      <div class="hint" style="margin:6px 0 0;overflow-wrap:anywhere">Docker URLs: Hybrid <code>http://host.docker.internal:8765</code> · Full <code>http://autoclip:8765</code> (gắn thêm <code>/api/webhooks/trigger</code>). Hỗ trợ header <code>X-AutoClip-Timestamp</code>, <code>X-AutoClip-Signature</code>, <code>Idempotency-Key</code>.</div>
+    </div>
+    <div style="margin-top:16px">
+      <div class="row-inline" style="justify-content:space-between;margin-bottom:10px">
+        <b>Endpoint gửi sự kiện (Outbound)</b>
+        <button type="button" class="btn sm" id="wh_add_btn"><svg class="ico"><use href="#i-plus"/></svg>Thêm Webhook</button>
+      </div>
+      <div id="wh_list" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
+    <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+      <div class="row-inline" style="justify-content:space-between;margin-bottom:10px">
+        <b>Lịch sử giao gửi (20 gần nhất)</b>
+        <div class="row-inline">
+          <select id="wh_deliv_filter" class="sm" aria-label="Lọc theo webhook"><option value="">Tất cả webhook</option></select>
+          <button type="button" class="btn sec sm" id="wh_refresh_deliv"><svg class="ico"><use href="#i-refresh"/></svg>Làm mới</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl-wide">
+          <colgroup>
+            <col style="width:140px"><col style="width:18%"><col style="width:140px"><col style="width:130px"><col style="width:135px"><col><col style="width:105px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Webhook</th>
+              <th>Sự kiện</th>
+              <th>Trạng thái</th>
+              <th>HTTP / Độ trễ</th>
+              <th>Chi tiết</th>
+              <th style="text-align:right">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="wh_deliv_body"></tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -1190,17 +1262,48 @@ const ico=(id,cls='ico')=>`<svg class="${cls}"><use href="#i-${id}"/></svg>`;
 let tab='create', settings={}, concept=localStorage.getItem('autoclip_concept')||'notcao', jobs=[], timer=null;
 let CONCEPTS=[], qFilter='all', connsCache={};
 
-function showDlg(build){
+function showDlg(build,opt={}){
+  const dismissible=opt.dismissible!==false;
   return new Promise(resolve=>{
     const m=$('#dlg_modal'), box=$('#dlg_box');
     document.body.classList.add('modal-open');
-    const close=val=>{m.classList.remove('on');box.replaceChildren();if(!$('#modal').classList.contains('on'))document.body.classList.remove('modal-open');document.removeEventListener('keydown',onK);resolve(val)};
-    const onK=e=>{if(e.key==='Escape'){e.stopPropagation();close(null)}};
+    box.classList.toggle('dlg-wide',!!opt.wide);
+    let closed=false;
+    const onK=e=>{
+      if(e.key==='Escape'){
+        e.stopPropagation();
+        if(!dismissible){e.preventDefault();return}
+        close(null);
+      }
+    };
+    const close=val=>{
+      if(closed)return;
+      closed=true;
+      m.classList.remove('on');
+      box.classList.remove('dlg-wide');
+      box.replaceChildren();
+      m.onclick=null;
+      document.removeEventListener('keydown',onK);
+      if(!$('#modal').classList.contains('on'))document.body.classList.remove('modal-open');
+      resolve(val);
+    };
     document.addEventListener('keydown',onK);
-    m.onclick=e=>{if(e.target===m)close(null)};
+    m.onclick=e=>{if(e.target===m&&dismissible)close(null)};
     build(box,close);
     m.classList.add('on');
   });
+}
+async function copyText(txt,okMsg='Đã sao chép'){
+  try{
+    if(navigator.clipboard&&window.isSecureContext!==false){await navigator.clipboard.writeText(String(txt??''));toast(okMsg,'ok');return true}
+  }catch{}
+  try{
+    const ta=document.createElement('textarea');ta.value=String(txt??'');ta.style.cssText='position:fixed;left:-9999px;top:-9999px';
+    document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');ta.remove();
+    if(ok){toast(okMsg,'ok');return true}
+  }catch{}
+  toast('Không sao chép được (trình duyệt chặn clipboard)','err');
+  return false;
 }
 function uiConfirm(title,msg,danger=false){
   return showDlg((box,close)=>{
@@ -2161,7 +2264,7 @@ window.addEventListener('resize',()=>{if(ED)drawTimeline()});
 $('#modal').onclick=e=>{if(e.target.id==='modal'&&!ED){$('#modal').classList.remove('on');document.body.classList.remove('modal-open')}};
 
 // ----- Cài đặt -----
-const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token']];
+const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token'],['webhook','inbound_secret']];
 const sid=p=>'#s_'+p.join('_');
 function syncSettingsVisibility(){
   const stt=$('#s_stt_provider')?.value||'local';
@@ -2223,6 +2326,7 @@ async function loadSettings(){
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncSettingsVisibility();
     loadRemoteGpu();
+    loadWebhooks();
     sysInfo=await api('/api/system');
     renderSysOverview();
   }catch(e){toast('Không tải được cài đặt: '+e.message,'err')}
@@ -2241,6 +2345,8 @@ async function saveSettings(silent=false){
 $('#savesettings').onclick=()=>withBusy($('#savesettings'),async()=>{try{await saveSettings(false)}catch(e){toast(e.message,'err')}});
 $('#cleartoken').onclick=async()=>{if(!await uiConfirm('Tắt mã truy cập','Bất kỳ ai truy cập được máy chủ sẽ vào được Studio mà không cần mã. Tiếp tục?',true))return;
   try{await api('/api/settings',{method:'PUT',body:{_clear:['access_token']}});toast('Đã tắt mã truy cập','ok');loadSettings()}catch(e){toast(e.message,'err')}};
+$('#clearinbsecret').onclick=async()=>{if(!await uiConfirm('Xoá Inbound Secret','Xoá Webhook Inbound Secret? Các request gửi chữ ký HMAC tới /api/webhooks/trigger sẽ không còn xác thực được bằng secret này.',true))return;
+  try{await api('/api/settings',{method:'PUT',body:{_clear:['webhook.inbound_secret']}});toast('Đã xoá Webhook Inbound Secret','ok');loadSettings()}catch(e){toast(e.message,'err')}};
 function setStatusHint(el,txt,cls){if(!el)return;el.textContent=txt;el.style.color=cls==='ok'?'var(--ok)':(cls==='err'?'var(--err)':'var(--mute)');}
 $('#testllm').onclick=()=>withBusy($('#testllm'),async()=>{setStatusHint($('#llmres'),'Đang lưu & thử kết nối…');
   try{await saveSettings(true);const r=await api('/api/settings/test-llm',{method:'POST'});setStatusHint($('#llmres'),`OK (${r.seconds}s): ${r.reply}`,'ok')}catch(e){setStatusHint($('#llmres'),'Lỗi: '+e.message,'err')}});
@@ -2897,6 +3003,356 @@ $('#rg_test_form').onclick=()=>withBusy($('#rg_test_form'),async()=>{
   }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err')}
 });
 syncRgProvider();
+
+// ----- Webhooks & Tự động hoá (n8n / Make.com) -----
+const WH_EVENTS=['job.done','job.failed','job.canceled','discover.approved','post.approved','post.published','post.failed','webhook.test'];
+const WH_EVENT_VI={
+  'job.done':'Hoàn tất job (job.done)',
+  'job.failed':'Job lỗi (job.failed)',
+  'job.canceled':'Job bị huỷ (job.canceled)',
+  'discover.approved':'Duyệt nguồn (discover.approved)',
+  'post.approved':'Duyệt bài (post.approved)',
+  'post.published':'Đăng bài thành công (post.published)',
+  'post.failed':'Đăng bài lỗi (post.failed)',
+  'webhook.test':'Kiểm tra (webhook.test)'
+};
+const WH_PLATFORMS={
+  n8n:{label:'n8n',placeholder:'http://127.0.0.1:5678/webhook/autoclip-events',hint:'n8n Webhook node (HTTP POST). Nếu n8n chạy Docker cùng máy, dùng http://host.docker.internal:5678/webhook/...'},
+  make:{label:'Make.com',placeholder:'https://hook.<region>.make.com/...',hint:'Make.com Custom Webhook URL (ví dụ https://hook.eu1.make.com/...).'},
+  custom:{label:'Tuỳ chỉnh',placeholder:'https://example.com/webhook',hint:'Bất kỳ HTTP/HTTPS endpoint nào nhận POST JSON.'}
+};
+let whList=[], whDeliveries=[];
+
+function syncWhInboundUrl(){
+  const inp=$('#wh_inbound_url');
+  if(inp)inp.value=location.origin+'/api/webhooks/trigger';
+}
+syncWhInboundUrl();
+$('#wh_copy_inbound').onclick=()=>copyText($('#wh_inbound_url')?.value||'','Đã sao chép Inbound Trigger URL');
+
+function fmtWhTime(sec){
+  if(!sec)return '–';
+  return new Date(sec*1000).toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',second:'2-digit',day:'2-digit',month:'2-digit'});
+}
+function whStatusTag(d){
+  const st=String(d.status||'');
+  const att=`${Number(d.attempts||0)}/${Number(d.max_attempts||3)}`;
+  if(st==='delivered')return '<span class="tag done">Đã gửi</span>';
+  if(st==='pending')return '<span class="tag pending">Đang chờ</span>';
+  if(st==='delivering')return '<span class="tag running">Đang gửi</span>';
+  if(st==='failed')return `<span class="tag queued">Thử lại (${esc(att)})</span>`;
+  if(st==='dead')return `<span class="tag failed">Thất bại (${esc(att)})</span>`;
+  return `<span class="tag">${esc(st)}</span>`;
+}
+function renderWhBadge(){
+  const b=$('#wh_badge');if(!b)return;
+  const on=whList.filter(w=>w.enabled).length;
+  b.className='pill'+(on>0?' ok':'');
+  b.textContent=`${on} webhook đang bật`;
+}
+function syncWhFilterOptions(){
+  const sel=$('#wh_deliv_filter');if(!sel)return;
+  const cur=sel.value;
+  sel.innerHTML='<option value="">Tất cả webhook</option>'+whList.map(w=>`<option value="${esc(w.id)}">${esc(w.name||('Webhook #'+w.id))}</option>`).join('');
+  if(cur&&whList.some(w=>String(w.id)===cur))sel.value=cur;
+}
+function renderWhList(){
+  const box=$('#wh_list');if(!box)return;
+  renderWhBadge();
+  syncWhFilterOptions();
+  if(!whList.length){
+    box.innerHTML='<div class="empty-state" style="padding:20px;border:1px dashed var(--border);border-radius:var(--r-md)"><b>Chưa có webhook nào</b><span class="hint" style="margin:0">Bấm "+ Thêm Webhook" để gửi sự kiện tự động tới n8n hoặc Make.com.</span></div>';
+    return;
+  }
+  box.innerHTML=whList.map(w=>{
+    const evs=Array.isArray(w.events)?w.events:[];
+    const chips=evs.includes('*')?'<span class="chip done">Tất cả sự kiện (*)</span>':evs.map(ev=>`<span class="chip">${esc(ev)}</span>`).join('');
+    return `<div class="wh-ep">
+      <div class="wh-ep-main">
+        <div class="wh-ep-head">
+          <b>${esc(w.name||('Webhook #'+w.id))}</b>
+          ${w.enabled?'<span class="pill ok">Đang bật</span>':'<span class="pill">Đang tắt</span>'}
+          ${w.has_secret?'<span class="pill">HMAC</span>':'<span class="pill warn">Không secret</span>'}
+        </div>
+        <div class="wh-url">${esc(w.url)}</div>
+        <div class="wh-chips">${chips}</div>
+      </div>
+      <div class="wh-ep-actions">
+        <button type="button" class="btn sec sm" data-wh-act="toggle" data-wh-id="${esc(w.id)}">${w.enabled?'Tắt':'Bật'}</button>
+        <button type="button" class="btn sec sm" data-wh-act="test" data-wh-id="${esc(w.id)}">Gửi thử</button>
+        <button type="button" class="btn sec sm" data-wh-act="edit" data-wh-id="${esc(w.id)}">Sửa</button>
+        <button type="button" class="btn danger sm" data-wh-act="del" data-wh-id="${esc(w.id)}">Xoá</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+function renderWhDeliveries(){
+  const tb=$('#wh_deliv_body');if(!tb)return;
+  if(!whDeliveries.length){
+    tb.innerHTML='<tr><td colspan="7"><div class="empty-state" style="padding:20px"><span class="hint" style="margin:0">Chưa có lịch sử giao gửi nào.</span></div></td></tr>';
+    return;
+  }
+  tb.innerHTML=whDeliveries.map(d=>{
+    const httpTxt=d.http_status?`HTTP ${d.http_status}`:'–';
+    const latTxt=d.latency_ms!=null?`${d.latency_ms} ms`:'';
+    const httpLine=[httpTxt,latTxt].filter(Boolean).join(' · ');
+    const detail=d.error||d.response_excerpt||'';
+    const shortDet=detail.length>110?detail.slice(0,110)+'…':detail;
+    const detHtml=detail
+      ? `<span style="display:inline-block;max-width:260px;overflow-wrap:anywhere;color:${d.error?'var(--err)':'var(--text-sec)'}" title="${esc(detail)}">${esc(shortDet)}</span>`
+      : '<span class="hint" style="margin:0">–</span>';
+    const canRetry=d.status==='failed'||d.status==='dead';
+    return `<tr>
+      <td class="num" style="white-space:nowrap;font-size:12px">${esc(fmtWhTime(d.created_at))}</td>
+      <td style="overflow-wrap:anywhere">${esc(d.webhook_name||('#'+d.webhook_id))}</td>
+      <td><code>${esc(d.event)}</code></td>
+      <td>${whStatusTag(d)}</td>
+      <td class="num" style="white-space:nowrap;font-size:12px">${esc(httpLine)}</td>
+      <td>${detHtml}</td>
+      <td style="text-align:right">${canRetry?`<button type="button" class="btn sec sm" data-wh-retry="${esc(d.id)}">Gửi lại</button>`:''}</td>
+    </tr>`;
+  }).join('');
+}
+async function loadWebhookDeliveries(){
+  try{
+    const wid=$('#wh_deliv_filter')?.value||'';
+    const q=`/api/webhooks/deliveries?limit=20${wid?'&webhook_id='+encodeURIComponent(wid):''}`;
+    whDeliveries=await api(q);
+    renderWhDeliveries();
+  }catch(e){
+    const tb=$('#wh_deliv_body');
+    if(tb)tb.innerHTML=`<tr><td colspan="7"><div class="hint" style="color:var(--err);margin:8px 0">Không tải được lịch sử giao gửi: ${esc(e.message)}</div></td></tr>`;
+  }
+}
+async function loadWebhooks(){
+  syncWhInboundUrl();
+  try{
+    whList=await api('/api/webhooks');
+    renderWhList();
+  }catch(e){
+    const box=$('#wh_list');
+    if(box)box.innerHTML=`<div class="hint" style="color:var(--err)">Không tải được danh sách webhook: ${esc(e.message)}</div>`;
+  }
+  await loadWebhookDeliveries();
+}
+function showWebhookSecretModal(wh){
+  const n8nSnippet=[
+    "const crypto = require('crypto');",
+    "const ts = headers['x-autoclip-timestamp'];",
+    "const sig = headers['x-autoclip-signature'];",
+    "const rawBody = typeof body === 'string' ? body : JSON.stringify(body);",
+    "const expected = crypto.createHmac('sha256', secret).update(ts + '.' + rawBody).digest('hex');",
+    "const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));"
+  ].join('\n');
+  const makeSnippet='{{sha256(get(1.headers; "x-autoclip-timestamp") + "." + 1.rawBody; "hex"; "<SECRET>"; "text")}}';
+  return showDlg((box,close)=>{
+    box.innerHTML=`
+      <h3 class="card-title" style="margin-bottom:8px">Webhook Signing Secret (chỉ hiện 1 lần)</h3>
+      <div class="banner" style="margin:0 0 12px">
+        <span><b>Lưu ý:</b> Secret chỉ hiển thị <b>một lần duy nhất</b> ngay lúc này. Hãy sao chép và lưu vào n8n / Make.com trước khi đóng.</span>
+      </div>
+      <div class="field">
+        <label for="_wh_sec_val">Signing Secret (${esc(wh.name||wh.url||('#'+wh.id))})</label>
+        <div class="wh-inbound-row">
+          <input id="_wh_sec_val" type="text" readonly>
+          <button type="button" class="btn sm" id="_wh_sec_copy">${ico('copy')}Copy Secret</button>
+        </div>
+      </div>
+      <div class="wh-code-box">
+        <div class="row-inline" style="justify-content:space-between">
+          <span style="font-size:12.5px;font-weight:600;color:var(--text-sec)">Xác thực chữ ký trong n8n (Code JS)</span>
+          <button type="button" class="btn sec sm" id="_wh_copy_n8n">${ico('copy')}Copy n8n</button>
+        </div>
+        <pre id="_wh_pre_n8n"></pre>
+      </div>
+      <div class="wh-code-box">
+        <div class="row-inline" style="justify-content:space-between">
+          <span style="font-size:12.5px;font-weight:600;color:var(--text-sec)">Xác thực chữ ký trong Make.com</span>
+          <button type="button" class="btn sec sm" id="_wh_copy_make">${ico('copy')}Copy Make</button>
+        </div>
+        <pre id="_wh_pre_make"></pre>
+      </div>
+      <div class="row-inline" style="justify-content:flex-end;margin-top:16px">
+        <button type="button" class="btn" id="_wh_sec_done">Đã lưu, đóng</button>
+      </div>`;
+    box.querySelector('#_wh_sec_val').value=wh.secret||'';
+    box.querySelector('#_wh_pre_n8n').textContent=n8nSnippet;
+    box.querySelector('#_wh_pre_make').textContent=makeSnippet;
+    box.querySelector('#_wh_sec_copy').onclick=()=>copyText(wh.secret||'','Đã sao chép Signing Secret');
+    box.querySelector('#_wh_copy_n8n').onclick=()=>copyText(n8nSnippet,'Đã sao chép snippet n8n');
+    box.querySelector('#_wh_copy_make').onclick=()=>copyText(makeSnippet,'Đã sao chép công thức Make.com');
+    box.querySelector('#_wh_sec_done').onclick=()=>close(true);
+    box.querySelector('#_wh_sec_done').focus();
+  },{dismissible:false,wide:true});
+}
+async function openWebhookModal(existing=null){
+  const isEdit=!!existing;
+  const initPlat=isEdit
+    ? (String(existing.url||'').includes('make.com')?'make':(String(existing.url||'').includes('5678')||String(existing.url||'').includes('/webhook')?'n8n':'custom'))
+    : 'n8n';
+  const curEvents=new Set(isEdit?(existing.events||[]):['job.done','job.failed','post.published','post.failed']);
+  const isAll=curEvents.has('*');
+  const res=await showDlg((box,close)=>{
+    const evHtml=WH_EVENTS.map(ev=>`<label class="chk" style="font-size:12.5px"><input type="checkbox" class="_wh_ev_cb" value="${esc(ev)}" ${(!isAll&&curEvents.has(ev))?'checked':''} ${isAll?'disabled':''}><span>${esc(WH_EVENT_VI[ev]||ev)}</span></label>`).join('');
+    box.innerHTML=`
+      <h3 class="card-title" style="margin-bottom:10px">${isEdit?'Sửa Webhook':'Thêm Webhook'}</h3>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="field">
+          <label>Nền tảng đích (điền sẵn gợi ý URL)</label>
+          <div class="seg-ctrl" id="_wh_plat_seg">
+            <button type="button" data-plat="n8n" class="${initPlat==='n8n'?'on':''}">n8n</button>
+            <button type="button" data-plat="make" class="${initPlat==='make'?'on':''}">Make.com</button>
+            <button type="button" data-plat="custom" class="${initPlat==='custom'?'on':''}">Tuỳ chỉnh</button>
+          </div>
+          <div class="hint" id="_wh_plat_hint" style="margin:4px 0 0">${esc(WH_PLATFORMS[initPlat].hint)}</div>
+        </div>
+        <div class="g-2-tight">
+          <div class="field"><label for="_wh_name">Tên gợi nhớ</label><input id="_wh_name" maxlength="120" placeholder="VD: n8n Thông báo &amp; Đăng bài" value="${esc(existing?.name||'')}"></div>
+          <div class="field"><label for="_wh_enabled">Trạng thái</label><label class="switch-row" for="_wh_enabled"><span>Kích hoạt gửi sự kiện</span><input id="_wh_enabled" type="checkbox" class="switch" ${(!isEdit||existing.enabled)?'checked':''}></label></div>
+        </div>
+        <div class="field">
+          <label for="_wh_url">URL nhận sự kiện (Webhook URL)</label>
+          <input id="_wh_url" type="url" placeholder="${esc(WH_PLATFORMS[initPlat].placeholder)}" value="${esc(existing?.url||'')}">
+        </div>
+        <div class="field">
+          <label for="_wh_secret">Signing Secret (HMAC-SHA256)</label>
+          <div class="wh-inbound-row">
+            <input id="_wh_secret" type="password" autocomplete="off" placeholder="${isEdit?'Để trống = giữ cũ (nhập >= 16 ký tự để đổi)':'Trống = tự sinh 64-hex (hoặc nhập >= 16 ký tự)'}">
+            ${isEdit?`<button type="button" class="btn sec sm" id="_wh_rotate">${ico('refresh')}Xoay Secret</button>`:''}
+          </div>
+          <div class="hint" style="margin:2px 0 0">${isEdit?'Bấm "Xoay Secret" để tạo mới ngay và xem secret mới 1 lần.':'Hệ thống ký payload bằng header <code>X-AutoClip-Signature</code>.'}</div>
+        </div>
+        <div class="field">
+          <label>Sự kiện đăng ký</label>
+          <label class="chk" style="margin:2px 0 4px;font-weight:600"><input type="checkbox" id="_wh_ev_all" ${isAll?'checked':''}><span>Tất cả sự kiện (*)</span></label>
+          <div class="wh-ev-grid" id="_wh_ev_grid" style="${isAll?'opacity:.55':''}">${evHtml}</div>
+        </div>
+        <div class="hint" id="_wh_err" style="color:var(--err);margin:0;min-height:18px"></div>
+        <div class="row-inline" style="justify-content:flex-end">
+          <button type="button" class="btn sec sm" id="_wh_cancel">Huỷ</button>
+          <button type="button" class="btn sm" id="_wh_save">${isEdit?'Lưu thay đổi':'Tạo Webhook'}</button>
+        </div>
+      </div>`;
+    const urlInp=box.querySelector('#_wh_url'), platHint=box.querySelector('#_wh_plat_hint');
+    const evAll=box.querySelector('#_wh_ev_all'), evGrid=box.querySelector('#_wh_ev_grid'), errEl=box.querySelector('#_wh_err');
+    const saveBtn=box.querySelector('#_wh_save'), cancelBtn=box.querySelector('#_wh_cancel'), rotBtn=box.querySelector('#_wh_rotate');
+    box.querySelector('#_wh_plat_seg').onclick=e=>{
+      const b=e.target.closest('button[data-plat]');if(!b)return;
+      const p=WH_PLATFORMS[b.dataset.plat];if(!p)return;
+      box.querySelectorAll('#_wh_plat_seg button').forEach(x=>x.classList.toggle('on',x===b));
+      urlInp.placeholder=p.placeholder;
+      platHint.textContent=p.hint;
+    };
+    evAll.onchange=()=>{
+      const on=evAll.checked;
+      evGrid.style.opacity=on?'.55':'1';
+      box.querySelectorAll('._wh_ev_cb').forEach(cb=>{cb.disabled=on});
+    };
+    let armTimer=null;
+    cancelBtn.onclick=()=>{if(armTimer)clearTimeout(armTimer);close(null)};
+    if(rotBtn){
+      rotBtn.onclick=async()=>{
+        if(rotBtn.dataset.armed!=='1'){
+          rotBtn.dataset.armed='1';
+          rotBtn.className='btn danger sm';
+          rotBtn.textContent='Bấm lại để xác nhận Xoay';
+          armTimer=setTimeout(()=>{if(!rotBtn.isConnected)return;rotBtn.dataset.armed='';rotBtn.className='btn sec sm';rotBtn.innerHTML=ico('refresh')+'Xoay Secret'},5000);
+          return;
+        }
+        if(armTimer)clearTimeout(armTimer);
+        errEl.textContent='';
+        rotBtn.disabled=true;saveBtn.disabled=true;
+        try{
+          const updated=await api(`/api/webhooks/${existing.id}`,{method:'PATCH',body:{rotate_secret:true}});
+          close({rotated:updated});
+        }catch(ex){
+          errEl.textContent=ex.message;
+          rotBtn.disabled=false;saveBtn.disabled=false;
+          rotBtn.dataset.armed='';rotBtn.className='btn sec sm';rotBtn.innerHTML=ico('refresh')+'Xoay Secret';
+        }
+      };
+    }
+    saveBtn.onclick=()=>withBusy(saveBtn,async()=>{
+      if(armTimer)clearTimeout(armTimer);
+      errEl.textContent='';
+      const name=box.querySelector('#_wh_name').value.trim();
+      const url=urlInp.value.trim();
+      const enabled=box.querySelector('#_wh_enabled').checked;
+      const secret=box.querySelector('#_wh_secret').value.trim();
+      const events=evAll.checked?['*']:[...box.querySelectorAll('._wh_ev_cb:checked')].map(c=>c.value);
+      if(!url){errEl.textContent='Vui lòng nhập Webhook URL';urlInp.focus();return}
+      if(!events.length){errEl.textContent='Vui lòng chọn ít nhất một sự kiện (hoặc *)';return}
+      if(secret&&secret.length<16){errEl.textContent='Secret thủ công phải có ít nhất 16 ký tự (hoặc để trống)';return}
+      try{
+        if(isEdit){
+          const body={name,url,events,enabled};
+          if(secret)body.secret=secret;
+          const updated=await api(`/api/webhooks/${existing.id}`,{method:'PATCH',body});
+          close({saved:updated});
+        }else{
+          const created=await api('/api/webhooks',{method:'POST',body:{name,url,events,enabled,secret}});
+          close({saved:created});
+        }
+      }catch(ex){errEl.textContent=ex.message}
+    });
+    setTimeout(()=>box.querySelector(isEdit?'#_wh_url':'#_wh_name').focus(),20);
+  },{wide:true});
+  if(!res)return;
+  await loadWebhooks();
+  const item=res.rotated||res.saved;
+  if(res.rotated)toast('Đã xoay vòng Signing Secret','ok');
+  else if(isEdit)toast('Đã cập nhật webhook','ok');
+  else toast('Đã tạo webhook','ok');
+  if(item&&item.secret&&item.secret!=='***'){
+    await showWebhookSecretModal(item);
+  }
+}
+async function toggleWebhook(w){
+  try{
+    await api(`/api/webhooks/${w.id}`,{method:'PATCH',body:{enabled:!w.enabled}});
+    toast(!w.enabled?'Đã bật webhook':'Đã tắt webhook','ok');
+    await loadWebhooks();
+  }catch(e){toast(e.message,'err')}
+}
+async function testWebhook(w){
+  try{
+    const r=await api(`/api/webhooks/${w.id}/test`,{method:'POST'});
+    if(r.status==='delivered')toast(`Gửi thử thành công (HTTP ${r.http_status||200} · ${r.latency_ms??0}ms)`,'ok');
+    else toast(`Gửi thử thất bại: ${r.error||('HTTP '+(r.http_status||'lỗi'))}`,'err');
+    await loadWebhookDeliveries();
+  }catch(e){toast(e.message,'err')}
+}
+async function deleteWebhook(w){
+  if(!await uiConfirm('Xoá Webhook',`Xoá webhook "${w.name||w.url}" và toàn bộ lịch sử giao gửi liên quan?`,true))return;
+  try{
+    await api(`/api/webhooks/${w.id}`,{method:'DELETE'});
+    toast('Đã xoá webhook','ok');
+    await loadWebhooks();
+  }catch(e){toast(e.message,'err')}
+}
+$('#wh_add_btn').onclick=()=>openWebhookModal(null);
+$('#wh_refresh_deliv').onclick=()=>withBusy($('#wh_refresh_deliv'),()=>loadWebhookDeliveries());
+$('#wh_deliv_filter').onchange=()=>loadWebhookDeliveries();
+$('#wh_list').onclick=async e=>{
+  const b=e.target.closest('button[data-wh-act]');if(!b)return;
+  const wid=+b.dataset.whId, act=b.dataset.whAct;
+  const w=whList.find(x=>x.id===wid);if(!w)return;
+  if(act==='test')await withBusy(b,()=>testWebhook(w));
+  else if(act==='toggle')await withBusy(b,()=>toggleWebhook(w));
+  else if(act==='edit')await openWebhookModal(w);
+  else if(act==='del')await deleteWebhook(w);
+};
+$('#wh_deliv_body').onclick=async e=>{
+  const b=e.target.closest('button[data-wh-retry]');if(!b)return;
+  const did=+b.dataset.whRetry;
+  await withBusy(b,async()=>{
+    try{
+      await api(`/api/webhooks/deliveries/${did}/retry`,{method:'POST'});
+      toast('Đã đưa bản ghi vào hàng đợi gửi lại','ok');
+      await loadWebhookDeliveries();
+    }catch(err){toast(err.message,'err');await loadWebhookDeliveries();}
+  });
+};
 
 // ----- Boot + Tài nguyên + SSE -----
 function setSseState(cls,label){const s=$('#sse_st');if(!s)return;s.className='sse-pill '+cls;s.querySelector('span:last-child').textContent=label}
