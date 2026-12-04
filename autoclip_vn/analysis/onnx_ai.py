@@ -78,6 +78,9 @@ def _preload_cuda_dlls() -> None:
                 "cublas/lib/libcublas.so*",
                 "curand/lib/libcurand.so*",
                 "cufft/lib/libcufft.so*",
+                "cudnn/lib/libcudnn_ops.so*",
+                "cudnn/lib/libcudnn_cnn.so*",
+                "cudnn/lib/libcudnn_adv.so*",
                 "cudnn/lib/libcudnn*.so*",
             ):
                 for so in sorted(glob.glob(str(nv_root / pattern))):

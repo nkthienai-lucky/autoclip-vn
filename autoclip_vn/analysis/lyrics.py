@@ -94,24 +94,41 @@ def _is_hallucination(text: str) -> bool:
 
 
 def preload_cuda_libs() -> None:
-    """ctranslate2 cần libcublas/cudnn của CUDA 12; dùng bản đi kèm gói torch (nvidia-*-cu12) nếu có."""
+    """ctranslate2 cần runtime/cublas/cudnn của CUDA 12 theo đúng thứ tự phụ thuộc."""
     import ctypes
     import glob
     import importlib.util
+    import os
 
-    for pkg, pat in (("nvidia.cublas", "libcublas*.so.12"), ("nvidia.cudnn", "libcudnn*.so.9")):
+    if os.name != "posix":
+        return
+
+    rtld_global = getattr(ctypes, "RTLD_GLOBAL", 0)
+    seen: set[str] = set()
+    specs = (
+        ("nvidia.cuda_runtime", ("libcudart.so*",)),
+        ("nvidia.cublas", ("libcublasLt.so*", "libcublas.so*")),
+        ("nvidia.curand", ("libcurand.so*",)),
+        ("nvidia.cufft", ("libcufft.so*",)),
+        ("nvidia.cudnn", ("libcudnn_ops.so*", "libcudnn_cnn.so*", "libcudnn_adv.so*", "libcudnn*.so*")),
+    )
+    for pkg, patterns in specs:
         try:
             spec = importlib.util.find_spec(pkg)
-        except (ImportError, ValueError):  # bản CPU thuần: không có gói `nvidia` -> find_spec(dotted) ném ModuleNotFoundError
+        except (ImportError, ValueError):  # bản CPU thuần: không có gói `nvidia`
             continue
         if not spec or not spec.submodule_search_locations:
             continue
         for d in spec.submodule_search_locations:
-            for lib in sorted(glob.glob(f"{d}/lib/{pat}")):
-                try:
-                    ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
-                except OSError:
-                    pass
+            for pat in patterns:
+                for lib in sorted(glob.glob(f"{d}/lib/{pat}")):
+                    if lib in seen:
+                        continue
+                    seen.add(lib)
+                    try:
+                        ctypes.CDLL(lib, mode=rtld_global)
+                    except OSError:
+                        pass
 
 
 def _cpu_kwargs(dev: str) -> dict:
@@ -134,35 +151,37 @@ def _whisper_lock():
     return _CPU_WHISPER_LOCK
 
 
-_CPU_WHISPER_LRU: tuple[tuple[str, str, int], object] | None = None
+_CPU_WHISPER_LRU: tuple[tuple[str, str, str, int], object] | None = None
 
 
 def _get_whisper_model(model_size: str, dev: str, ctype: str):
-    """Chỉ cache model LRU-1 trên CPU (tránh nạp lại nhiều lần); không giữ CUDA VRAM giữa các job."""
+    """Cache LRU-1 trên CPU (hoặc cả CUDA khi AUTOCLIP_CACHE_WHISPER_CUDA=1 ở Remote Worker)."""
+    import os
     from faster_whisper import WhisperModel
 
     kw = _cpu_kwargs(dev)
-    if dev != "cpu":
+    cache_cuda = os.environ.get("AUTOCLIP_CACHE_WHISPER_CUDA") == "1"
+    if dev != "cpu" and not cache_cuda:
         try:
             return WhisperModel(model_size, device=dev, compute_type=ctype, local_files_only=True, **kw)
         except Exception:  # noqa: BLE001
             return WhisperModel(model_size, device=dev, compute_type=ctype, **kw)
 
-    key = (model_size, ctype, int(kw.get("cpu_threads", 0)))
+    key = (model_size, dev, ctype, int(kw.get("cpu_threads", 0)))
     global _CPU_WHISPER_LRU
     with _whisper_lock():
         if _CPU_WHISPER_LRU is not None and _CPU_WHISPER_LRU[0] == key:
             return _CPU_WHISPER_LRU[1]
         try:
-            m = WhisperModel(model_size, device="cpu", compute_type=ctype, local_files_only=True, **kw)
+            m = WhisperModel(model_size, device=dev, compute_type=ctype, local_files_only=True, **kw)
         except Exception:  # noqa: BLE001
-            m = WhisperModel(model_size, device="cpu", compute_type=ctype, **kw)
+            m = WhisperModel(model_size, device=dev, compute_type=ctype, **kw)
         _CPU_WHISPER_LRU = (key, m)
         return m
 
 
 def _load_whisper_audio(wav: Path):
-    if wav.suffix.lower() == ".wav":
+    if wav.suffix.lower() in (".wav", ".flac"):
         try:
             import numpy as np
             import soundfile as sf
@@ -203,24 +222,37 @@ def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "
     audio = None
     for dev, ctype in attempts:
         try:
+            import numpy as np
+
             model = _get_whisper_model(model_size, dev, ctype)
             if audio is None:
                 audio = _load_whisper_audio(wav)
-            segments, _ = model.transcribe(
-                audio, language="vi", word_timestamps=True, vad_filter=True,
-                condition_on_previous_text=False, beam_size=5,
-            )
-            words: list[Word] = []
-            for seg in segments:
-                if seg.no_speech_prob > 0.6 or seg.avg_logprob < -1.2 or _is_hallucination(seg.text):
-                    continue
-                for w in seg.words or []:
-                    tok = _clean(w.word)
-                    if tok:
-                        words.append(Word(w=tok, start=round(w.start, 3), end=round(max(w.end, w.start + 0.08), 3)))
+            rms = float(np.sqrt(np.mean(np.square(audio)))) if len(audio) else 0.0
+
+            def _decode(use_vad: bool, min_lp: float, max_nsp: float) -> list[Word]:
+                kw = {"vad_filter": use_vad, "condition_on_previous_text": False, "beam_size": 5, "word_timestamps": True}
+                if use_vad:
+                    kw["vad_parameters"] = {"threshold": 0.3, "min_silence_duration_ms": 500}
+                segments, _ = model.transcribe(audio, language="vi", **kw)
+                found: list[Word] = []
+                for seg in segments:
+                    if seg.no_speech_prob > max_nsp or seg.avg_logprob < min_lp or _is_hallucination(seg.text):
+                        continue
+                    for w in seg.words or []:
+                        tok = _clean(w.word)
+                        if tok:
+                            found.append(Word(w=tok, start=round(w.start, 3), end=round(max(w.end, w.start + 0.08), 3)))
+                return found
+
+            words = _decode(True, -1.2, 0.6)
+            # Giọng hát ngân/echo dễ bị Silero VAD cắt nhầm -> thử lại không VAD khi audio có tín hiệu
+            if not words and rms > 1e-3:
+                words = _decode(False, -1.6, 0.75)
             return words, dev
-        except Exception as e:  # thiếu CUDA/cuDNN -> thử CPU
+        except Exception as e:  # thiếu CUDA/cuDNN -> ghi rõ lý do trước khi fallback CPU
             last_err = e
+            if dev == "cuda":
+                print(f"[whisper] CUDA lỗi ({e}) -> chuyển sang CPU", flush=True)
     raise RuntimeError(f"faster-whisper thất bại: {last_err}")
 
 

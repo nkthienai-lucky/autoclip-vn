@@ -2,12 +2,41 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
+
+
+def _acquire_fd(lf, *, nonblocking: bool, shared: bool) -> None:
+    if fcntl is not None:
+        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (fcntl.LOCK_NB if nonblocking else 0)
+        fcntl.flock(lf, mode)
+    else:  # Windows fallback (byte-range exclusive lock)
+        lf.seek(0, os.SEEK_END)
+        if lf.tell() == 0:
+            lf.write(" ")
+            lf.flush()
+        lf.seek(0)
+        msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK, 1)
+
+
+def _release_fd(lf) -> None:
+    if fcntl is not None:
+        fcntl.flock(lf, fcntl.LOCK_UN)
+    else:
+        try:
+            lf.seek(0)
+            msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
 
 
 @contextmanager
@@ -16,11 +45,19 @@ def locked(target: Path) -> Iterator[None]:
     d = target.parent / ".locks"
     d.mkdir(parents=True, exist_ok=True)
     with open(d / (target.name + ".lock"), "w") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+        if fcntl is not None:
+            _acquire_fd(lf, nonblocking=False, shared=False)
+        else:
+            while True:
+                try:
+                    _acquire_fd(lf, nonblocking=True, shared=False)
+                    break
+                except OSError:
+                    time.sleep(0.02)
         try:
             yield
         finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
+            _release_fd(lf)
 
 
 class LockBusy(RuntimeError):
@@ -33,18 +70,20 @@ def dir_lock(directory: Path, name: str, *, wait: float, busy: str, shared: bool
     LockBusy(busy). Không tạo `directory` nếu nó chưa có."""
     d = Path(directory) / ".locks"
     d.mkdir(exist_ok=True)
-    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
-    with open(d / f"{name}.lock", "a") as lf:  # đóng file = nhả khoá
+    with open(d / f"{name}.lock", "a+") as lf:  # đóng file = nhả khoá
         deadline = time.monotonic() + wait
         while True:
             try:
-                fcntl.flock(lf, mode)
+                _acquire_fd(lf, nonblocking=True, shared=shared)
                 break
-            except BlockingIOError:
+            except (BlockingIOError, OSError):
                 if time.monotonic() >= deadline:
                     raise LockBusy(busy) from None
                 time.sleep(0.05)
-        yield
+        try:
+            yield
+        finally:
+            _release_fd(lf)
 
 
 @contextmanager

@@ -617,11 +617,11 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       </div>
     </div>
   </div>
-  <div class="card" style="margin-top:14px" id="rg_card">
+  <div class="card" style="margin:14px 0 22px;padding-bottom:18px" id="rg_card">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div>
-        <h3 style="margin:0">Tăng tốc GPU từ xa (Kaggle T4 / Colab / Server)</h3>
-        <div class="hint" style="margin:4px 0 0">Dùng GPU miễn phí trên Kaggle/Colab cho các bước nặng (tách giọng, đo nốt cao, Whisper). Tự ngắt phiên Kaggle sau 15 phút nếu không dùng tới; hỗ trợ lưu nhiều tài khoản Kaggle để chuyển đổi nhanh và tự chuyển về ONNX CPU cục bộ nếu mất kết nối.</div>
+        <h3 style="margin:0">Tăng tốc GPU / TPU từ xa (Kaggle / Colab / Server)</h3>
+        <div class="hint" style="margin:4px 0 0">Dùng GPU/TPU miễn phí trên Kaggle hoặc Colab cho các bước nặng (tách giọng, đo nốt cao, Whisper). Tự ngắt phiên Kaggle khi rảnh theo mốc bạn chọn; hỗ trợ lưu nhiều tài khoản để chuyển đổi nhanh và tự chuyển về ONNX CPU cục bộ nếu mất kết nối.</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <a class="btn sec" href="/api/notebooks/kaggle_gpu_worker.ipynb" download="kaggle_gpu_worker.ipynb">Tải Notebook GPU Worker</a>
@@ -639,9 +639,9 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       <summary style="cursor:pointer;font-weight:600;font-size:13px">Hướng dẫn &amp; Lưu ý quan trọng khi dùng Kaggle GPU / TPU</summary>
       <ul style="margin:8px 0 2px;padding-left:18px;font-size:12.5px;line-height:1.55;color:var(--muted)">
         <li><b>Quota GPU (~30h/tuần) &amp; TPU (~20h/tuần) tách riêng:</b> mỗi tài khoản Kaggle xác minh SĐT có riêng giờ GPU và giờ TPU. Khi gần hết GPU, bạn có thể đổi sang <b>TPU VM</b> hoặc thêm tài khoản Kaggle khác để bấm <b>Dùng acc này</b>.</li>
-        <li><b>Chọn từ đầu:</b> nên ưu tiên <b>GPU Tesla T4 (16 GB)</b> (đủ nhanh, ít hao quota hơn T4 ×2). Mỗi phiên Kaggle chạy tối đa 12 giờ liên tục.</li>
+        <li><b>Chọn loại tăng tốc:</b> Kaggle API cấp <b>GPU Tesla T4 ×2</b> (2×16 GB, tính 1:1 vào quota ~30h/tuần) hoặc <b>TPU VM v5e-8</b> (quota riêng ~20h/tuần, xử lý CPU đa luồng khi cạn GPU). Mỗi phiên Kaggle chạy tối đa 12 giờ liên tục.</li>
         <li><b>Chống đốt quota quên tắt:</b> chọn sẵn mốc tự ngắt (<b>15p / 20p / 30p</b> hoặc tự nhập số phút) để Worker tự tắt khi không có tác vụ AI nào.</li>
-        <li><b>Cảnh báo đổi giữa chừng:</b> nếu đổi acc hoặc tắt GPU trong lúc job đang chạy, đoạn đó sẽ tự rơi về ONNX CPU tại máy (chậm hơn nhưng không hỏng/mất job).</li>
+        <li><b>Cảnh báo đổi giữa chừng:</b> nếu đổi tài khoản hoặc tắt GPU trong lúc job đang chạy, đoạn đó sẽ tự rơi về ONNX CPU tại máy (chậm hơn nhưng không hỏng/mất job).</li>
       </ul>
     </details>
     <div id="rg_profiles_list" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
@@ -652,10 +652,10 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       </div>
       <input id="rg_id" type="hidden"/>
       <div class="grid g-2-tight">
-        <div class="field"><label for="rg_name">Tên tài khoản / gợi nhớ</label><input id="rg_name" placeholder="Ví dụ: Kaggle Acc 1 (Chính)"/></div>
-        <div class="field"><label for="rg_provider">Nền tảng GPU</label><select id="rg_provider"><option value="kaggle">Kaggle (T4 / P100)</option><option value="colab">Google Colab</option><option value="server">Server / VPS GPU riêng</option></select></div>
-        <div class="field"><label for="rg_url">Link Worker HTTPS (để trống nếu dùng API Kaggle 1-click)</label><input id="rg_url" placeholder="Tự động điền khi bật qua Kaggle API hoặc dán tay"/></div>
-        <div class="field"><label for="rg_token">Bearer Token Worker (tự sinh nếu dùng API Kaggle)</label><input id="rg_token" type="password" placeholder="Dán token hoặc để trống"/></div>
+        <div class="field"><label id="rg_name_lbl" for="rg_name">Tên tài khoản / gợi nhớ</label><input id="rg_name" placeholder="Ví dụ: Kaggle Acc 1 (Chính)"/></div>
+        <div class="field"><label for="rg_provider">Nền tảng GPU</label><select id="rg_provider"><option value="kaggle">Kaggle (T4 ×2 / TPU VM)</option><option value="colab">Google Colab</option><option value="server">Server / VPS GPU riêng</option></select></div>
+        <div class="field"><label id="rg_url_lbl" for="rg_url">Link Worker HTTPS (tự điền khi bật 1-click)</label><input id="rg_url" placeholder="Tự động điền khi bật qua Kaggle API hoặc dán tay"/></div>
+        <div class="field"><label id="rg_token_lbl" for="rg_token">Bearer Token Worker (tự sinh nếu dùng API)</label><input id="rg_token" type="password" placeholder="Tự sinh hoặc dán token khi chạy notebook tay"/></div>
       </div>
       <div id="rg_kaggle_box" style="margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(124,92,255,.04)">
         <div class="hint" style="margin:0 0 8px">Điều khiển trực tiếp qua <b>Kaggle API</b> (không cần mở trình duyệt Kaggle): dán Username và Token <code>KGAT_...</code> hoặc toàn bộ JSON của <code>kaggle.json</code>.</div>
@@ -664,13 +664,19 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
           <div class="field"><label for="rg_kg_key">Kaggle API Token (KGAT_... hoặc kaggle.json)</label><input id="rg_kg_key" type="password" placeholder="Để trống nếu giữ key đã lưu"/></div>
         </div>
         <div class="grid g-2-tight" style="margin-top:8px">
-          <div class="field"><label for="rg_accel">Loại tăng tốc Kaggle (GPU / TPU)</label><select id="rg_accel"><option value="gpu_t4">GPU Tesla T4 (16 GB · quota GPU ~30h/tuần)</option><option value="gpu_t4x2">GPU Tesla T4 ×2 (2×16 GB · quota GPU)</option><option value="gpu_p100">GPU Tesla P100 (16 GB · quota GPU)</option><option value="tpu_vm">TPU VM (Quota riêng ~20h/tuần, không trừ GPU)</option></select></div>
+          <div class="field">
+            <label for="rg_accel">Loại tăng tốc Kaggle (GPU / TPU)</label>
+            <select id="rg_accel">
+              <option value="gpu_t4x2">GPU Tesla T4 ×2 (2×16 GB · quota GPU ~30h/tuần)</option>
+              <option value="tpu_vm">TPU VM v5e-8 (Quota riêng ~20h/tuần)</option>
+            </select>
+            <div class="hint" id="rg_accel_hint" style="margin:4px 0 0">Ổn định cho ONNX CUDA + Whisper; tính 1:1 vào quota GPU (~30h/tuần).</div>
+          </div>
           <div class="field"><label for="rg_idle_sel">Tự ngắt khi rảnh (tiết kiệm quota)</label><div style="display:flex;gap:6px;align-items:center"><select id="rg_idle_sel"><option value="15" selected>15 phút (khuyên dùng)</option><option value="20">20 phút</option><option value="30">30 phút</option><option value="45">45 phút</option><option value="60">60 phút</option><option value="0">Không tự ngắt</option><option value="custom">Tuỳ chỉnh…</option></select><div id="rg_idle_custom_wrap" class="hide" style="display:flex;align-items:center;gap:4px;min-width:110px"><input id="rg_idle_custom" type="number" min="5" max="180" value="25" style="width:72px"/><span class="hint" style="margin:0">phút</span></div></div></div>
         </div>
-        <div class="hint" id="rg_accel_hint" style="margin:6px 0 2px">Ổn định nhất cho ONNX CUDA + Whisper; quota riêng ~30 giờ/tuần.</div>
         <div class="grid g-2-tight" style="margin-top:8px">
           <div class="field"><label for="rg_kg_slug">Kernel Slug trên Kaggle</label><input id="rg_kg_slug" value="autoclip-vn-gpu-worker" placeholder="autoclip-vn-gpu-worker"/></div>
-          <div class="field"><label for="rg_note">Ghi chú (tuỳ chọn, vd: hạn tuần này)</label><input id="rg_note" placeholder="Ví dụ: còn 22h T4 tuần này"/></div>
+          <div class="field"><label for="rg_note">Ghi chú (tuỳ chọn, vd: hạn tuần này)</label><input id="rg_note" placeholder="Ví dụ: còn 22h GPU tuần này"/></div>
         </div>
       </div>
       <div id="rg_note_solo_wrap" class="field hide" style="margin-top:8px"><label for="rg_note_solo">Ghi chú (tuỳ chọn)</label><input id="rg_note_solo" placeholder="Ví dụ: Server GPU phòng lab"/></div>
@@ -2341,10 +2347,14 @@ function fmtDur(sec){
   const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;
   return h>0?`${h}h ${m}p`:(m>0?`${m}p ${r}s`:`${r}s`);
 }
+function normRgAcc(v){
+  return (!v||v==='gpu_t4'||v==='gpu_p100')?'gpu_t4x2':v;
+}
 function syncRgAccel(){
-  const val=$('#rg_accel').value||'gpu_t4';
+  const val=normRgAcc($('#rg_accel').value);
+  $('#rg_accel').value=val;
   const meta=(rgState.accelerators||[]).find(a=>a.id===val);
-  $('#rg_accel_hint').textContent=meta?meta.note:(val==='tpu_vm'?'Không tốn quota GPU (~20h/tuần riêng cho TPU); chạy ONNX đa luồng trên vCPU TPU VM.':'Ổn định cho ONNX CUDA + Whisper; dùng quota GPU (~30h/tuần).');
+  $('#rg_accel_hint').textContent=meta?meta.note:(val==='tpu_vm'?'Không tốn quota GPU (~20h/tuần riêng cho TPU); chạy ONNX đa luồng trên vCPU TPU VM.':'Ổn định cho ONNX CUDA + Whisper; tính 1:1 vào quota GPU (~30h/tuần).');
 }
 function syncRgIdle(){
   const custom=$('#rg_idle_sel').value==='custom';
@@ -2362,10 +2372,33 @@ function getRgIdleMinutes(){
   return Number.isFinite(v)?v:15;
 }
 function syncRgProvider(){
-  const isKg=$('#rg_provider').value==='kaggle';
+  const prov=$('#rg_provider').value;
+  const isKg=prov==='kaggle';
   $('#rg_kaggle_box').classList.toggle('hide',!isKg);
   $('#rg_note_solo_wrap').classList.toggle('hide',isKg);
   $('#rg_save_start').classList.toggle('hide',!isKg);
+  if(isKg){
+    $('#rg_name_lbl').textContent='Tên tài khoản / gợi nhớ';
+    $('#rg_name').placeholder='Ví dụ: Kaggle Acc 1 (Chính)';
+    $('#rg_url_lbl').textContent='Link Worker HTTPS (tự điền khi bật 1-click)';
+    $('#rg_url').placeholder='Tự động điền khi bật qua Kaggle API hoặc dán tay';
+    $('#rg_token_lbl').textContent='Bearer Token Worker (tự sinh nếu dùng API)';
+    $('#rg_token').placeholder='Tự sinh hoặc dán token khi chạy notebook tay';
+  }else if(prov==='colab'){
+    $('#rg_name_lbl').textContent='Tên máy / ghi chú Colab';
+    $('#rg_name').placeholder='Ví dụ: Colab T4 (Acc phụ)';
+    $('#rg_url_lbl').textContent='Link Worker HTTPS (Cloudflare / Pinggy)';
+    $('#rg_url').placeholder='Ví dụ: https://xxxx.trycloudflare.com';
+    $('#rg_token_lbl').textContent='Bearer Token Worker';
+    $('#rg_token').placeholder='Dán token in ra từ Colab Worker';
+  }else{
+    $('#rg_name_lbl').textContent='Tên Server / VPS GPU';
+    $('#rg_name').placeholder='Ví dụ: Server RTX 3060 phòng lab';
+    $('#rg_url_lbl').textContent='URL Worker (HTTPS hoặc http://IP:8765)';
+    $('#rg_url').placeholder='Ví dụ: https://gpu.example.com hoặc http://192.168.1.50:8765';
+    $('#rg_token_lbl').textContent='Bearer Token Worker';
+    $('#rg_token').placeholder='Dán AUTOCLIP_WORKER_TOKEN của server';
+  }
   syncRgAccel();syncRgIdle();
 }
 $('#rg_provider').onchange=syncRgProvider;
@@ -2375,7 +2408,7 @@ function clearRgForm(){
   $('#rg_id').value='';$('#rg_name').value='';$('#rg_provider').value='kaggle';
   $('#rg_url').value='';$('#rg_token').value='';$('#rg_note').value='';$('#rg_note_solo').value='';
   $('#rg_kg_user').value='';$('#rg_kg_key').value='';$('#rg_kg_slug').value='autoclip-vn-gpu-worker';
-  $('#rg_accel').value='gpu_t4';setRgIdleInputs(15);
+  $('#rg_accel').value='gpu_t4x2';setRgIdleInputs(15);
   $('#rg_form_title').textContent='Thêm tài khoản / GPU Worker';
   $('#rg_msg').textContent='';
   syncRgProvider();
@@ -2386,7 +2419,7 @@ function fillRgForm(p){
   $('#rg_note').value=p.note||'';$('#rg_note_solo').value=p.note||'';
   $('#rg_kg_user').value=p.kaggle_username||'';$('#rg_kg_key').value='';
   $('#rg_kg_slug').value=p.kernel_slug||'autoclip-vn-gpu-worker';
-  $('#rg_accel').value=p.accelerator||'gpu_t4';
+  $('#rg_accel').value=normRgAcc(p.accelerator);
   setRgIdleInputs(p.idle_minutes==null?15:p.idle_minutes);
   $('#rg_form_title').textContent='Đang sửa: '+(p.name||p.id);
   const parts=[];
@@ -2450,18 +2483,18 @@ function renderRemoteGpu(){
             ${isAct?'<span class="pill ok" style="font-size:11px">Đang chọn</span>':''}
             <span class="pill ${stCls}" style="font-size:11px">${esc(stText)}</span>
           </div>
-          <div class="hint" style="margin:4px 0 0;word-break:break-all">${esc(meta)}</div>
+          <div class="hint" style="margin:4px 0 0;overflow-wrap:anywhere;word-break:normal">${esc(meta)}</div>
           ${timerLine?`<div class="hint" style="margin:3px 0 0;color:var(--fg)">${timerLine}</div>`:''}
           ${p.provider==='kaggle'?`<div class="hint" style="margin:3px 0 0">Ước tính tuần ${esc(p.usage_week||'')}: <span class="pill ${quotaCls}" style="font-size:11px;padding:1px 6px">${isTpu?'TPU':'GPU'} ${usedH.toFixed(2)}h / ${limH}h (${ratio}%)</span>${quotaWarn} <button type="button" class="btn ghost" data-rg-rusage="${esc(p.id)}" style="padding:1px 7px;font-size:11px;margin-left:4px">Đặt lại giờ</button></div>`:''}
           ${p.launch_message&&!busy?`<div class="hint" style="margin:2px 0 0">${esc(p.launch_message)}</div>`:''}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${canKg&&!busy?`<button type="button" class="btn" data-rg-kstart="${esc(p.id)}">${live?'Khởi động lại Kaggle':'Khởi động GPU/TPU'}</button>`:''}
-          ${canKg&&(busy||live||p.url)?`<button type="button" class="btn ghost" data-rg-kstop="${esc(p.id)}">Tắt phiên</button>`:''}
+          ${canKg&&!busy?`<button type="button" class="btn${live?' sec':''}" data-rg-kstart="${esc(p.id)}">${live?'Khởi động lại Kaggle':'Khởi động GPU/TPU'}</button>`:''}
+          ${canKg&&(busy||live||p.url)?`<button type="button" class="btn ghost" style="border:1px solid rgba(251,191,36,.42);color:#fde68a" data-rg-kstop="${esc(p.id)}">Tắt phiên</button>`:''}
           ${isAct?'':`<button type="button" class="btn sec" data-rg-use="${esc(p.id)}">Dùng acc này</button>`}
           ${p.url?`<button type="button" class="btn sec" data-rg-test="${esc(p.id)}">Kiểm tra</button>`:''}
           <button type="button" class="btn ghost" data-rg-edit="${esc(p.id)}">Sửa</button>
-          <button type="button" class="btn ghost" data-rg-del="${esc(p.id)}">Xoá</button>
+          <button type="button" class="btn ghost" style="border:1px solid rgba(248,113,113,.38);color:#fca5a5" data-rg-del="${esc(p.id)}">Xoá</button>
         </div>
       </div>`;
     }).join('');
@@ -2519,7 +2552,7 @@ function rgFormPayload(){
     kaggle_username:$('#rg_kg_user').value,
     kaggle_key:$('#rg_kg_key').value,
     kernel_slug:$('#rg_kg_slug').value||'autoclip-vn-gpu-worker',
-    accelerator:$('#rg_accel').value||'gpu_t4',
+    accelerator:normRgAcc($('#rg_accel').value),
     idle_minutes:getRgIdleMinutes(),
     activate:true,
   };
@@ -2536,7 +2569,7 @@ $('#rg_save').onclick=()=>withBusy($('#rg_save'),async()=>{
     const prevId=$('#rg_id').value;
     const prevProf=prevId?(rgState.profiles||[]).find(x=>x.id===prevId):null;
     const payload=rgFormPayload();
-    if(prevProf&&prevProf.launch_state==='ready'&&prevProf.last_ok&&prevProf.accelerator!==payload.accelerator){
+    if(prevProf&&prevProf.launch_state==='ready'&&prevProf.last_ok&&normRgAcc(prevProf.accelerator)!==normRgAcc(payload.accelerator)){
       if(!await uiConfirm('Đổi cấu hình GPU/TPU',`Tài khoản "${prevProf.name}" đang chạy ${prevProf.accelerator_label}. Bạn cần bấm "Khởi động lại Kaggle" sau khi lưu để áp dụng loại GPU/TPU mới. Lưu thay đổi?`,false))return;
     }
     rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:payload});

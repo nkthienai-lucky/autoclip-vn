@@ -50,14 +50,14 @@ autoclip-vn models download     # tải UVR-MDX-NET-Voc_FT.onnx & YuNet ONNX
 autoclip-vn models export-fcpe  # export assets/models/fcpe.onnx (cần nhóm dev/gpu)
 ```
 
-## Tăng tốc GPU từ xa (Kaggle T4 / Colab / Server) + Đổi tài khoản nhanh
+## Tăng tốc GPU từ xa (Kaggle T4 ×2 / TPU VM / Colab / Server) + Đổi tài khoản nhanh
 
-Nếu máy cá nhân chạy bản nhẹ `onnx-cpu` (không có GPU rời), bạn vẫn có thể tận dụng **Kaggle GPU T4 miễn phí** (30 giờ/tuần mỗi tài khoản) bằng một trong hai notebook đóng gói sẵn trong thư mục [`notebooks/`](notebooks/):
+Nếu máy cá nhân chạy bản nhẹ `onnx-cpu` (không có GPU rời), bạn vẫn có thể tận dụng **Kaggle GPU T4 ×2 / TPU VM miễn phí** (~30h GPU/tuần + ~20h TPU/tuần quota riêng mỗi tài khoản) bằng một trong hai notebook đóng gói sẵn trong thư mục [`notebooks/`](notebooks/):
 
 1. **Khuyên dùng — Local Studio + Kaggle GPU / TPU Worker 1-click ([`notebooks/kaggle_gpu_worker.ipynb`](notebooks/kaggle_gpu_worker.ipynb)):**
-   - **Cách nhanh nhất (ngay trong Studio):** Vào **Cài đặt → Tăng tốc GPU từ xa**, chọn nền tảng `Kaggle`, điền **Kaggle Username** và **API Token (`KGAT_...` hoặc nội dung `kaggle.json`)**, chọn **GPU T4 / T4 ×2 / P100** (quota GPU ~30h/tuần) hoặc **TPU VM** (quota riêng ~20h/tuần) cùng mốc tự ngắt (**15p / 20p / 30p / tuỳ chỉnh**), rồi bấm **Lưu & Khởi động GPU Kaggle**.
+   - **Cách nhanh nhất (ngay trong Studio):** Vào **Cài đặt → Tăng tốc GPU / TPU từ xa**, chọn nền tảng `Kaggle`, điền **Kaggle Username** và **API Token (`KGAT_...` hoặc nội dung `kaggle.json`)**, chọn **GPU Tesla T4 ×2** (2×16 GB, tính 1:1 vào quota GPU ~30h/tuần) hoặc **TPU VM v5e-8** (quota riêng ~20h/tuần) cùng mốc tự ngắt (**15p / 20p / 30p / tuỳ chỉnh**), rồi bấm **Lưu & Khởi động GPU Kaggle**.
    - **Cách thủ công:** Upload notebook lên Kaggle (`Accelerator: GPU T4 x2`, bật `Internet On`), chạy 2 cell để lấy **Worker URL** + **Bearer Token** rồi dán vào Studio (hoặc chạy `autoclip-vn gpu-worker --idle-minutes 15` trên server GPU riêng).
-   - Hỗ trợ lưu **nhiều tài khoản Kaggle / Colab / Server** trong `data/remote_gpu.json` (mode `0600`), theo dõi thời lượng phiên & ước tính quota tuần GPU/TPU, cảnh báo khi đổi tài khoản lúc job đang chạy hoặc phiên cũ còn mở. Nếu Worker tắt hoặc rớt mạng, Studio tự động chuyển về ONNX CPU cục bộ.
+   - Hỗ trợ lưu **nhiều tài khoản Kaggle / Colab / Server** trong `data/remote_gpu.json` (mode `0600`), theo dõi thời lượng phiên & ước tính quota tuần GPU/TPU (reset thứ Bảy 00:00 UTC), truyền tải FLAC cắt đúng đoạn âm thanh (giảm băng thông 15–90×) và cảnh báo khi đổi tài khoản lúc job đang chạy hoặc phiên cũ còn mở. Nếu Worker tắt hoặc rớt mạng, Studio tự động chuyển về ONNX CPU cục bộ.
 2. **Chạy trọn bộ trên Kaggle ([`notebooks/kaggle_studio.ipynb`](notebooks/kaggle_studio.ipynb)):** chạy cả giao diện Web Studio trực tiếp trên Kaggle kèm mã truy cập bảo vệ.
 
 ## Cài đặt thủ công

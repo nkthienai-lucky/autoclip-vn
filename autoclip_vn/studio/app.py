@@ -293,7 +293,7 @@ class RemoteGpuProfileIn(BaseModel):
     kaggle_username: str = ""
     kaggle_key: str | None = None
     kernel_slug: str = "autoclip-vn-gpu-worker"
-    accelerator: str = "gpu_t4"
+    accelerator: str = "gpu_t4x2"
     idle_minutes: int = 15
 
 

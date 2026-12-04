@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hmac
 import importlib.util
 import os
@@ -17,8 +18,9 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
@@ -27,12 +29,27 @@ from .analysis import lyrics, onnx_ai, vocals
 worker_app = FastAPI(title="AutoClip VN GPU Worker", version=__version__)
 
 _CLOUDFLARE_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_SAFE_SUFFIX_RE = re.compile(r"\.[a-zA-Z0-9]{1,8}")
+_ALLOWED_WHISPER_MODELS = frozenset(
+    {
+        "tiny", "tiny.en", "base", "base.en", "small", "small.en",
+        "medium", "medium.en", "large-v2", "large-v3", "turbo", "distil-large-v3",
+    }
+)
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024  # 512 MB
+
+REMOTE_DISABLED_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar("autoclip_remote_disabled", default=False)
+_ACT_LOCK = threading.Lock()
+_GPU_SEM = threading.Semaphore(1)
 _started_at = time.monotonic()
 _last_activity = _started_at
 _idle_limit_s = 0.0
 _requests_handled = 0
+_active_requests = 0
 _runtime_server: Any = None
 _runtime_tunnel: Any = None
+_nvidia_gpu_cache: str | None = None
 
 
 def register_runtime(*, server: Any = None, tunnel_proc: Any = None) -> None:
@@ -50,15 +67,34 @@ def _stop_tunnel_proc(proc: Any) -> None:
     pid = getattr(proc, "pid", None)
     if os.name == "posix" and isinstance(pid, int) and pid > 0:
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            pgid = os.getpgid(pid)
+            if pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGTERM)
         except Exception:
             pass
-    for fn_name in ("terminate", "kill"):
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except Exception:
+        pass
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
         try:
-            if proc.poll() is None:
-                getattr(proc, fn_name)()
+            pgid = os.getpgid(pid)
+            if pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGKILL)
         except Exception:
             pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
 
 
 def _trigger_graceful_shutdown(*, allow_kill: bool = True) -> None:
@@ -77,21 +113,27 @@ def _trigger_graceful_shutdown(*, allow_kill: bool = True) -> None:
 
 def _touch_activity() -> None:
     global _last_activity, _requests_handled
-    _last_activity = time.monotonic()
-    _requests_handled += 1
+    with _ACT_LOCK:
+        _last_activity = time.monotonic()
+        _requests_handled += 1
 
 
 @contextlib.contextmanager
 def _without_remote() -> Iterator[None]:
-    prev = os.environ.get("AUTOCLIP_DISABLE_REMOTE_GPU")
-    os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = "1"
+    """Đánh dấu luồng/tác vụ hiện tại không gọi ngược Remote GPU và đếm tác vụ đang chạy."""
+    global _active_requests, _last_activity, _requests_handled
+    tok = REMOTE_DISABLED_CTX.set(True)
+    with _ACT_LOCK:
+        _active_requests += 1
+        _last_activity = time.monotonic()
     try:
         yield
     finally:
-        if prev is None:
-            os.environ.pop("AUTOCLIP_DISABLE_REMOTE_GPU", None)
-        else:
-            os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = prev
+        REMOTE_DISABLED_CTX.reset(tok)
+        with _ACT_LOCK:
+            _active_requests = max(0, _active_requests - 1)
+            _last_activity = time.monotonic()
+            _requests_handled += 1
 
 
 def _require_auth(authorization: str | None = Header(default=None)) -> None:
@@ -110,8 +152,12 @@ def _require_auth(authorization: str | None = Header(default=None)) -> None:
 
 
 def _nvidia_smi_name() -> str:
+    global _nvidia_gpu_cache
+    if _nvidia_gpu_cache is not None:
+        return _nvidia_gpu_cache
     smi = shutil.which("nvidia-smi")
     if not smi:
+        _nvidia_gpu_cache = ""
         return ""
     try:
         out = subprocess.check_output(
@@ -121,12 +167,14 @@ def _nvidia_smi_name() -> str:
         ).strip()
         names = [ln.strip() for ln in out.splitlines() if ln.strip()]
         if not names:
-            return ""
-        if len(names) > 1:
-            return f"{len(names)}× {names[0]}"
-        return names[0]
+            _nvidia_gpu_cache = ""
+        elif len(names) > 1:
+            _nvidia_gpu_cache = f"{len(names)}× {names[0]}"
+        else:
+            _nvidia_gpu_cache = names[0]
     except Exception:
-        return ""
+        _nvidia_gpu_cache = ""
+    return _nvidia_gpu_cache
 
 
 def _detect_gpu_info() -> tuple[str, str]:
@@ -159,11 +207,25 @@ def _detect_gpu_info() -> tuple[str, str]:
     return device, gpu_name
 
 
+def _safe_suffix(name: str | None, default: str = ".wav") -> str:
+    suf = Path(name or f"audio{default}").suffix.lower()
+    return suf if _SAFE_SUFFIX_RE.fullmatch(suf) else default
+
+
 async def _save_upload(upload: UploadFile, dst: Path) -> None:
-    data = await upload.read()
-    if not data:
+    total = 0
+    with dst.open("wb") as fh:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="File audio vượt quá giới hạn 512 MB.")
+            fh.write(chunk)
+    if total == 0:
+        dst.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="File audio tải lên bị rỗng.")
-    dst.write_bytes(data)
 
 
 @worker_app.get("/health")
@@ -222,7 +284,10 @@ def start_idle_watchdog(minutes: float | None = None) -> threading.Thread | None
     def _watch() -> None:
         while True:
             time.sleep(min(30.0, max(5.0, limit_s / 4.0)))
-            if (time.monotonic() - _last_activity) >= limit_s:
+            with _ACT_LOCK:
+                busy = _active_requests > 0
+                idle_elapsed = time.monotonic() - _last_activity
+            if not busy and idle_elapsed >= limit_s:
                 _trigger_graceful_shutdown()
                 return
 
@@ -236,27 +301,62 @@ async def worker_separate_vocals(
     audio: UploadFile = File(...),
     start: float = Form(0.0),
     duration: float | None = Form(None),
+    out_format: str = Form("wav"),
     _: None = Depends(_require_auth),
-) -> Response:
-    _touch_activity()
-    suffix = Path(audio.filename or "mix.wav").suffix or ".wav"
-    with tempfile.TemporaryDirectory(prefix="ac_worker_vocals_") as td:
-        td_path = Path(td)
+) -> FileResponse:
+    fmt = (out_format or "wav").strip().lower()
+    if fmt not in ("wav", "flac"):
+        raise HTTPException(status_code=422, detail="out_format phải là 'wav' hoặc 'flac'.")
+    suffix = _safe_suffix(audio.filename, ".wav")
+    td_path = Path(tempfile.mkdtemp(prefix="ac_worker_vocals_"))
+    try:
         work_dir = td_path / "work"
         work_dir.mkdir(parents=True, exist_ok=True)
         in_path = td_path / f"input{suffix}"
         await _save_upload(audio, in_path)
         eff_start = None if (duration is None and float(start) == 0.0) else float(start)
 
-        def _run() -> bytes:
-            with _without_remote():
-                out_path = vocals.separate_vocals(in_path, work_dir, start=eff_start, duration=duration)
-            if not out_path.is_file() or out_path.stat().st_size < 44:
-                raise HTTPException(status_code=500, detail="Worker không xuất được file vocals.wav.")
-            return out_path.read_bytes()
+        def _run() -> Path:
+            import soundfile as sf
 
-        data = await run_in_threadpool(_run)
-        return Response(content=data, media_type="audio/wav")
+            with _GPU_SEM, _without_remote():
+                out_wav: Path | None = None
+                try:
+                    info = sf.info(str(in_path))
+                except Exception:
+                    info = None
+                if (
+                    info is not None
+                    and info.samplerate == 44100
+                    and info.channels >= 2
+                    and onnx_ai.onnx_available()
+                ):
+                    mpath = onnx_ai.ensure_mdx_vocal(download=os.environ.get("AUTOCLIP_AUTO_DOWNLOAD_MODELS", "1") == "1")
+                    if mpath is not None and mpath.is_file():
+                        out_wav = work_dir / "vocals_direct.wav"
+                        onnx_ai.separate_vocals_onnx(in_path, out_wav, start=eff_start, duration=duration, model_path=mpath)
+                if out_wav is None:
+                    out_wav = vocals.separate_vocals(in_path, work_dir, start=eff_start, duration=duration)
+                if not out_wav.is_file() or out_wav.stat().st_size < 44:
+                    raise HTTPException(status_code=500, detail="Worker không xuất được file vocals.")
+                if fmt == "flac":
+                    out_flac = work_dir / "vocals.flac"
+                    data, sr = sf.read(str(out_wav), dtype="float32")
+                    sf.write(str(out_flac), data, sr, format="FLAC")
+                    return out_flac
+                return out_wav
+
+        final_path = await run_in_threadpool(_run)
+        media_type = "audio/flac" if fmt == "flac" else "audio/wav"
+        return FileResponse(
+            final_path,
+            media_type=media_type,
+            filename=final_path.name,
+            background=BackgroundTask(shutil.rmtree, td_path, ignore_errors=True),
+        )
+    except BaseException:
+        shutil.rmtree(td_path, ignore_errors=True)
+        raise
 
 
 @worker_app.post("/pitch")
@@ -264,17 +364,17 @@ async def worker_pitch(
     audio: UploadFile = File(...),
     start: float = Form(0.0),
     duration: float | None = Form(None),
+    raw: bool = Form(False),
     _: None = Depends(_require_auth),
 ) -> JSONResponse:
-    _touch_activity()
-    suffix = Path(audio.filename or "vocals.wav").suffix or ".wav"
+    suffix = _safe_suffix(audio.filename, ".wav")
     with tempfile.TemporaryDirectory(prefix="ac_worker_pitch_") as td:
         in_path = Path(td) / f"vocals{suffix}"
         await _save_upload(audio, in_path)
 
         def _run():
-            with _without_remote():
-                return vocals.compute_pitch(in_path, start=float(start), duration=duration)
+            with _GPU_SEM, _without_remote():
+                return vocals.compute_pitch(in_path, start=float(start), duration=duration, gate=not raw)
 
         times, f0, conf = await run_in_threadpool(_run)
         return JSONResponse(
@@ -292,15 +392,17 @@ async def worker_transcribe(
     model_size: str = Form("medium"),
     _: None = Depends(_require_auth),
 ) -> JSONResponse:
-    _touch_activity()
-    suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
+    ms = (model_size or "medium").strip()
+    if ms not in _ALLOWED_WHISPER_MODELS:
+        raise HTTPException(status_code=422, detail=f"model_size không hợp lệ: {ms}")
+    suffix = _safe_suffix(audio.filename, ".wav")
     with tempfile.TemporaryDirectory(prefix="ac_worker_asr_") as td:
         in_path = Path(td) / f"audio{suffix}"
         await _save_upload(audio, in_path)
 
         def _run():
-            with _without_remote():
-                return lyrics.words_from_whisper_ex(in_path, model_size=model_size, device="auto")
+            with _GPU_SEM, _without_remote():
+                return lyrics.words_from_whisper_ex(in_path, model_size=ms, device="auto")
 
         words, dev = await run_in_threadpool(_run)
         return JSONResponse(
@@ -341,6 +443,7 @@ def start_cloudflared_tunnel(port: int, timeout: float = 15.0) -> tuple[subproce
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        start_new_session=(os.name == "posix"),
     )
     found_url: list[str] = []
     recent_lines: list[str] = []
@@ -370,8 +473,8 @@ def start_cloudflared_tunnel(port: int, timeout: float = 15.0) -> tuple[subproce
         time.sleep(0.15)
 
     if not found_url:
-        proc.terminate()
-        tail = "\n".join(recent_lines[-8:])
+        _stop_tunnel_proc(proc)
+        tail = _ANSI_RE.sub("", "\n".join(recent_lines[-8:]))
         raise RuntimeError(f"Cloudflare Quick Tunnel thất bại ({failed[0] if failed else 'timeout'}).\n{tail}")
     return proc, found_url[0]
 
@@ -386,11 +489,12 @@ def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subpro
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
         raise RuntimeError("Thiếu `ssh` để mở tunnel dự phòng localhost.run.")
+    null_hosts = "NUL" if os.name == "nt" else "/dev/null"
     cmd = [
         ssh_bin,
         "-T",
         "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={null_hosts}",
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=10",
         "-o", "ServerAliveInterval=20",
@@ -407,6 +511,7 @@ def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subpro
         stdin=subprocess.DEVNULL,
         text=True,
         bufsize=1,
+        start_new_session=(os.name == "posix"),
     )
     found_url: list[str] = []
     recent_lines: list[str] = []
@@ -444,8 +549,8 @@ def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subpro
         time.sleep(0.15)
 
     if not found_url:
-        proc.terminate()
-        tail = "\n".join(recent_lines[-8:])
+        _stop_tunnel_proc(proc)
+        tail = _ANSI_RE.sub("", "\n".join(recent_lines[-8:]))
         raise RuntimeError(f"Không lấy được link localhost.run sau {timeout:.0f}s.\n{tail}")
     return proc, found_url[0]
 
@@ -479,14 +584,22 @@ def start_pinggy_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Po
         "-R", f"0:127.0.0.1:{port}",
         "a.pinggy.io",
     ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=sfd,
-        stdout=sfd,
-        stderr=sfd,
-        start_new_session=True,
-        close_fds=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=sfd,
+            stdout=sfd,
+            stderr=sfd,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception:
+        for fd in (sfd, mfd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
     os.close(sfd)
 
     found_url: list[str] = []
@@ -532,8 +645,9 @@ def start_pinggy_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Po
         time.sleep(0.15)
 
     if not found_url:
-        proc.terminate()
-        raise RuntimeError(f"Không lấy được link Pinggy sau {timeout:.0f}s.\n{buf_holder[0][-300:]}")
+        _stop_tunnel_proc(proc)
+        tail = _ANSI_RE.sub("", buf_holder[0][-300:]).strip()
+        raise RuntimeError(f"Không lấy được link Pinggy sau {timeout:.0f}s.\n{tail}")
     return proc, found_url[0]
 
 

@@ -915,9 +915,10 @@ def gpu_worker_cmd(
         console.print(f"[bold]Bearer Token:[/] [yellow]{eff_token}[/]")
     console.print("[dim]Dán URL + Token vào Studio -> Cài đặt -> Tăng tốc GPU từ xa (Remote GPU).[/]")
 
-    gpu_worker.register_runtime(tunnel_proc=tunnel_proc)
+    server = uvicorn.Server(uvicorn.Config(gpu_worker.worker_app, host=host, port=port, log_level="info"))
+    gpu_worker.register_runtime(server=server, tunnel_proc=tunnel_proc)
     try:
-        uvicorn.run(gpu_worker.worker_app, host=host, port=port, log_level="info")
+        server.run()
     finally:
         gpu_worker._stop_tunnel_proc(tunnel_proc)
 

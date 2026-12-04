@@ -35,7 +35,10 @@ def mix_wav(video: Path, work: Path) -> Path:
 
 
 def _window_name(start: float | None, duration: float | None) -> str:
-    return "vocals.wav" if start is None else f"vocals_{start:.2f}_{duration:.2f}.wav"
+    if start is None:
+        return "vocals.wav"
+    dur_tag = "end" if duration is None else f"{duration:.2f}"
+    return f"vocals_{start:.2f}_{dur_tag}.wav"
 
 
 def separate_vocals(video: Path, work: Path, start: float | None = None, duration: float | None = None) -> Path:
@@ -45,11 +48,11 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
         return out
     mix = mix_wav(video, work)
 
-    if remote_gpu.separate_vocals_remote(mix, out, start=start or 0.0, duration=duration):
-        return out
-
     def build(tmp: Path) -> None:
         import soundfile as sf
+
+        if remote_gpu.separate_vocals_remote(mix, tmp, start=start or 0.0, duration=duration):
+            return
 
         backend = os.environ.get("AUTOCLIP_VOCAL_BACKEND", "auto").lower()
         if backend != "demucs" and onnx_ai.onnx_available():
@@ -172,11 +175,23 @@ def _predict_fcpe(y: np.ndarray, sr: int, n_frames: int) -> tuple[np.ndarray, np
     return f0, conf
 
 
-def _predict_swift_f0(y: np.ndarray, sr: int, n_frames: int) -> tuple[np.ndarray, np.ndarray]:
-    import swift_f0
+_SWIFT_LOCK = threading.Lock()
+_SWIFT_DETECTOR: object | None = None
 
+
+def _get_swift_detector():
+    global _SWIFT_DETECTOR
+    with _SWIFT_LOCK:
+        if _SWIFT_DETECTOR is None:
+            import swift_f0
+
+            _SWIFT_DETECTOR = swift_f0.SwiftF0(threads=min(6, os.cpu_count() or 4), spin=False)
+        return _SWIFT_DETECTOR
+
+
+def _predict_swift_f0(y: np.ndarray, sr: int, n_frames: int) -> tuple[np.ndarray, np.ndarray]:
     console.print("[cyan]Đo cao độ[/] (swift-f0, cpu)…")
-    res = swift_f0.SwiftF0().detect(y, sr, fmin=FMIN_HZ, fmax=FMAX_HZ)
+    res = _get_swift_detector().detect(y, sr, fmin=FMIN_HZ, fmax=FMAX_HZ)
     t_out = np.arange(n_frames, dtype=np.float64) * HOP_S
     ts = np.asarray(res.timestamps, dtype=np.float64)
     conf_raw = np.asarray(res.confidence, dtype=np.float64)
@@ -298,13 +313,9 @@ def _gate_singing(f0: np.ndarray, conf: np.ndarray, y_voc: np.ndarray, y_mix: np
 
 
 def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
-                  duration: float | None = None, *, mix: Path | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                  duration: float | None = None, *, mix: Path | None = None, gate: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Đo cao độ không cache: ưu tiên torchfcpe -> swift_f0 -> torchcrepe Viterbi -> pyin."""
     import librosa
-
-    remote_res = remote_gpu.compute_pitch_remote(vocals, start=start, duration=duration)
-    if remote_res is not None:
-        return remote_res
 
     vocals = Path(vocals)
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)
@@ -313,13 +324,22 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
     if n_target == 0:
         return np.zeros(0), np.zeros(0), np.zeros(0)
 
-    if mix is None and vocals.name.startswith("vocals"):
-        cand = vocals.parent / "mix44k.wav"
-        if cand.is_file():
-            mix = cand
     y_mix = None
-    if mix is not None and Path(mix).is_file() and Path(mix).resolve() != vocals.resolve():
-        y_mix, _ = librosa.load(str(mix), sr=16000, mono=True, offset=start, duration=duration)
+    if gate:
+        if mix is None and vocals.name.startswith("vocals"):
+            cand = vocals.parent / "mix44k.wav"
+            if cand.is_file():
+                mix = cand
+        if mix is not None and Path(mix).is_file() and Path(mix).resolve() != vocals.resolve():
+            y_mix, _ = librosa.load(str(mix), sr=16000, mono=True, offset=start, duration=duration)
+
+    remote_res = remote_gpu.compute_pitch_remote(vocals, start=start, duration=duration)
+    if remote_res is not None:
+        t_rem, f0_rem, conf_rem = remote_res
+        if gate and len(f0_rem) > 0:
+            f0_rem = _gate_singing(np.asarray(f0_rem, dtype=np.float64), np.asarray(conf_rem, dtype=np.float64), y, y_mix, sr, hop)
+            t_rem = start + np.arange(len(f0_rem)) * HOP_S
+        return t_rem, f0_rem, conf_rem[:len(f0_rem)]
 
     f0 = conf = None
     f0_sw_ref = None
@@ -377,6 +397,7 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
     conf = np.asarray(conf, dtype=np.float64)[:len(f0)]
     if f0_sw_ref is not None:
         f0 = _resolve_harmonic_consensus(f0, f0_sw_ref)
-    f0 = _gate_singing(f0, conf, y, y_mix, sr, hop)
+    if gate:
+        f0 = _gate_singing(f0, conf, y, y_mix, sr, hop)
     t = start + np.arange(len(f0)) * HOP_S
     return t, f0, conf

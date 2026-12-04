@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -19,64 +21,53 @@ import numpy as np
 from rich.console import Console
 
 from .. import settings
-from ..cachefs import atomic_replace
+from ..cachefs import atomic_replace, locked
 from ..models import Word
 
 console = Console()
 
 ALLOWED_PROVIDERS = ("kaggle", "colab", "server")
 _LOCK = threading.RLock()
+_UNSET = object()
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 KAGGLE_ACCELERATORS: dict[str, dict[str, Any]] = {
-    "gpu_t4": {
-        "id": "gpu_t4",
-        "label": "GPU Tesla T4 (16 GB)",
-        "quota_pool": "gpu",
-        "weekly_limit_hours": 30,
-        "enable_gpu": True,
-        "enable_tpu": False,
-        "machine_shape": "NvidiaTeslaT4",
-        "note": "Ổn định nhất cho ONNX CUDA + Whisper; quota riêng ~30 giờ/tuần.",
-    },
     "gpu_t4x2": {
         "id": "gpu_t4x2",
-        "label": "GPU Tesla T4 ×2 (2×16 GB)",
+        "label": "GPU Tesla T4 ×2 (2×16 GB · ~30h/tuần)",
         "quota_pool": "gpu",
         "weekly_limit_hours": 30,
         "enable_gpu": True,
         "enable_tpu": False,
         "machine_shape": "NvidiaTeslaT4",
-        "note": "Hai GPU T4 (trừ quota GPU nhanh hơn ~2× nếu chạy phiên dài).",
-    },
-    "gpu_p100": {
-        "id": "gpu_p100",
-        "label": "GPU Tesla P100 (16 GB)",
-        "quota_pool": "gpu",
-        "weekly_limit_hours": 30,
-        "enable_gpu": True,
-        "enable_tpu": False,
-        "machine_shape": "NvidiaTeslaP100",
-        "note": "GPU đơn mạnh cho FP32; dùng chung quota GPU ~30 giờ/tuần.",
+        "note": "Hai GPU T4 (2×16 GB VRAM); tính quota 1:1 theo thời gian chạy (~30 giờ/tuần).",
     },
     "tpu_vm": {
         "id": "tpu_vm",
-        "label": "TPU VM (Quota riêng ~20 giờ/tuần)",
+        "label": "TPU VM v5e-8 (Quota riêng ~20h/tuần)",
         "quota_pool": "tpu",
         "weekly_limit_hours": 20,
         "enable_gpu": False,
         "enable_tpu": True,
         "machine_shape": "TpuV5E8",
-        "note": "Không tốn quota GPU; chạy ONNX đa luồng trên cụm vCPU của TPU VM.",
+        "note": "Không tốn quota GPU; chạy ONNX đa luồng trên vCPU của TPU VM (~20 giờ/tuần).",
     },
+}
+
+_ACCEL_ALIASES = {
+    "gpu_t4": "gpu_t4x2",
+    "gpu_p100": "gpu_t4x2",
 }
 
 
 def _current_week() -> str:
-    return datetime.now(timezone.utc).strftime("%G-W%V")
+    # Kaggle reset quota hàng tuần vào 00:00 Thứ Bảy UTC -> dịch +2 ngày theo chuẩn tuần ISO
+    return (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%G-W%V")
 
 
 def normalize_accelerator(acc: str | None) -> str:
-    key = (acc or "gpu_t4").strip().lower()
+    key = (acc or "gpu_t4x2").strip().lower()
+    key = _ACCEL_ALIASES.get(key, key)
     if key not in KAGGLE_ACCELERATORS:
         raise ValueError(f"Accelerator không hợp lệ: {key}. Chọn: {', '.join(KAGGLE_ACCELERATORS)}")
     return key
@@ -109,56 +100,73 @@ def _load_raw() -> dict[str, Any]:
     p = remote_gpu_path()
     if not p.is_file():
         return _default_state()
+    raw_txt = p.read_text(encoding="utf-8")
     try:
-        import json
-
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(raw_txt)
         if not isinstance(data, dict):
-            return _default_state()
-        profiles = data.get("profiles")
-        return {
-            "enabled": bool(data.get("enabled", False)),
-            "active_id": str(data.get("active_id") or ""),
-            "profiles": [dict(item) for item in profiles] if isinstance(profiles, list) else [],
-        }
-    except Exception:
+            raise ValueError("root JSON is not an object")
+    except Exception as exc:
+        bak = p.with_name(f"remote_gpu.corrupt.{int(time.time())}.json")
+        try:
+            shutil.copy2(p, bak)
+        except OSError:
+            pass
+        console.print(f"[yellow]Cảnh báo: {p.name} bị hỏng ({exc}); đã sao lưu sang {bak.name}.[/]")
         return _default_state()
+    profiles = data.get("profiles")
+    return {
+        "enabled": bool(data.get("enabled", False)),
+        "active_id": str(data.get("active_id") or ""),
+        "profiles": [dict(item) for item in profiles] if isinstance(profiles, list) else [],
+    }
 
 
 def _save_raw(data: dict[str, Any]) -> None:
-    import json
-
     p = remote_gpu_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(p.parent, 0o700)
-    except OSError:
-        pass
     payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".remote_gpu.", suffix=".tmp", dir=str(p.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
+    with locked(p):
+        fd, tmp_name = tempfile.mkstemp(prefix=".remote_gpu.", suffix=".tmp", dir=str(p.parent))
+        tmp = Path(tmp_name)
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, p)
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, p)
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse((url or "").strip().rstrip("/"))
+    return (parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port)
 
 
 def _normalize_url(url: str) -> str:
     raw = (url or "").strip().rstrip("/")
     parsed = urlparse(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError("URL Worker phải bắt đầu bằng http:// hoặc https:// và có tên miền hợp lệ.")
+    if parsed.username or parsed.password:
+        raise ValueError("URL Worker không được chứa thông tin đăng nhập (user:pass@).")
+    if parsed.query or parsed.fragment:
+        raise ValueError("URL Worker không được chứa query (?...) hoặc fragment (#...).")
+    host = parsed.hostname.strip("[]")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified:
+            raise ValueError("Không cho phép URL trỏ tới địa chỉ link-local/metadata nội bộ.")
+    except ValueError as exc:
+        if "link-local" in str(exc):
+            raise
     return raw
 
 
@@ -171,7 +179,7 @@ def _ensure_week_bucket(prof: dict[str, Any]) -> None:
 
 
 def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -> bool:
-    """Cộng dồn thời gian chạy phiên hiện tại vào quota tuần (trả True nếu có thay đổi)."""
+    """Cộng dồn thời gian chạy phiên hiện tại vào quota tuần (tránh cộng giờ ảo khi Worker đã tự tắt)."""
     changed = False
     wk = _current_week()
     if prof.get("usage_week") != wk:
@@ -182,27 +190,47 @@ def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -
     now = int(time.time())
     last_sync = prof.get("session_last_sync")
     is_live = prof.get("launch_state") == "ready" and bool(prof.get("url"))
+    idle_m = int(prof.get("idle_minutes") if prof.get("idle_minutes") is not None else 15)
+    eff_now = now
+    expired = False
+    if is_live and idle_m > 0 and prof.get("last_checked"):
+        cap_end = int(prof["last_checked"]) + idle_m * 60
+        if now > cap_end:
+            eff_now = cap_end
+            if now > cap_end + 120:
+                expired = True
     if is_live and last_sync:
-        delta = max(0, min(now - int(last_sync), 1800))
+        delta = max(0, eff_now - int(last_sync))
         if delta > 0:
-            acc = KAGGLE_ACCELERATORS.get(str(prof.get("accelerator") or "gpu_t4"), KAGGLE_ACCELERATORS["gpu_t4"])
+            acc_id = normalize_accelerator(str(prof.get("accelerator") or "gpu_t4x2"))
+            acc = KAGGLE_ACCELERATORS[acc_id]
             pool = str(prof.get("session_quota_pool") or acc["quota_pool"])
             field = "tpu_seconds_week" if pool == "tpu" else "gpu_seconds_week"
             prof[field] = float(prof.get(field) or 0.0) + float(delta)
-            prof["session_last_sync"] = now
+            prof["session_last_sync"] = eff_now
             changed = True
-    if stop_session and (prof.get("session_started_at") is not None or prof.get("session_last_sync") is not None):
-        prof["session_started_at"] = None
-        prof["session_last_sync"] = None
-        prof["session_quota_pool"] = ""
-        changed = True
+    if stop_session or expired:
+        if expired and prof.get("launch_state") == "ready":
+            prof["launch_state"] = "stopped"
+            prof["launch_message"] = f"Hết mốc rảnh {idle_m}p (Worker tự ngắt hoặc mất kết nối)."
+            prof["last_ok"] = False
+            prof["last_idle_remaining_s"] = None
+            changed = True
+        if prof.get("session_started_at") is not None or prof.get("session_last_sync") is not None:
+            prof["session_started_at"] = None
+            prof["session_last_sync"] = None
+            prof["session_quota_pool"] = ""
+            changed = True
     return changed
 
 
 def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
     _ensure_week_bucket(prof)
-    acc_id = str(prof.get("accelerator") or "gpu_t4")
-    acc = KAGGLE_ACCELERATORS.get(acc_id, KAGGLE_ACCELERATORS["gpu_t4"])
+    raw_acc = str(prof.get("accelerator") or "gpu_t4x2")
+    acc_id = _ACCEL_ALIASES.get(raw_acc.lower(), raw_acc.lower())
+    if acc_id not in KAGGLE_ACCELERATORS:
+        acc_id = "gpu_t4x2"
+    acc = KAGGLE_ACCELERATORS[acc_id]
     now = int(time.time())
     started = prof.get("session_started_at")
     is_live = prof.get("launch_state") == "ready" and bool(started)
@@ -277,16 +305,19 @@ def update_profile_runtime(
     profile_id: str,
     *,
     enable_and_activate: bool = False,
+    flush_before_stop: bool = False,
     **fields: Any,
 ) -> dict[str, Any]:
-    """Cập nhật an toàn các trường runtime (url, token, launch_state, last_ok...) cho profile."""
+    """Cập nhật an toàn các trường runtime; hỗ trợ gán explicit None để xoá trường cũ."""
     with _LOCK:
         data = _load_raw()
         prof = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
         if prof is None:
             raise ValueError(f"Không tìm thấy profile GPU: {profile_id}")
+        if flush_before_stop:
+            _flush_usage_in_place(prof, stop_session=True)
         for key, val in fields.items():
-            if val is not None:
+            if val is not _UNSET:
                 prof[key] = val
         if enable_and_activate:
             data["active_id"] = str(prof["id"])
@@ -323,7 +354,7 @@ def public_state() -> dict[str, Any]:
 
 
 def _note_remote_success(profile_id: str) -> None:
-    """Cập nhật số request & đặt lại bộ đếm rảnh sau khi Worker xử lý xong tác vụ AI."""
+    """Cập nhật số request, mốc sống gần nhất & đặt lại bộ đếm rảnh sau khi Worker xử lý xong."""
     if not profile_id:
         return
     with _LOCK:
@@ -331,10 +362,34 @@ def _note_remote_success(profile_id: str) -> None:
         target = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
         if target is None:
             return
+        now = int(time.time())
         _flush_usage_in_place(target, stop_session=False)
+        target["last_checked"] = now
+        target["last_ok"] = True
+        target["last_error"] = ""
         target["last_requests_handled"] = int(target.get("last_requests_handled") or 0) + 1
         idle_m = int(target.get("idle_minutes") if target.get("idle_minutes") is not None else 15)
         target["last_idle_remaining_s"] = idle_m * 60 if idle_m > 0 else None
+        _save_raw(data)
+
+
+def _mark_remote_error(profile_id: str, err: str) -> None:
+    """Đánh dấu lỗi kết nối để ngắt mạch (tránh thử lại liên tục vào Worker đã tắt)."""
+    if not profile_id:
+        return
+    with _LOCK:
+        data = _load_raw()
+        target = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+        if target is None:
+            return
+        _flush_usage_in_place(target, stop_session=True)
+        target["last_ok"] = False
+        target["last_checked"] = int(time.time())
+        target["last_error"] = err[:240]
+        target["last_idle_remaining_s"] = None
+        if target.get("launch_state") == "ready":
+            target["launch_state"] = "error"
+            target["launch_message"] = err[:240]
         _save_raw(data)
 
 
@@ -389,10 +444,10 @@ def upsert_profile(
     kaggle_username: str = "",
     kaggle_key: str | None = None,
     kernel_slug: str = "autoclip-vn-gpu-worker",
-    accelerator: str = "gpu_t4",
+    accelerator: str = "gpu_t4x2",
     idle_minutes: int | str | None = 15,
 ) -> dict[str, Any]:
-    """Thêm mới hoặc cập nhật một profile GPU (giữ token/API key cũ nếu để trống khi sửa)."""
+    """Thêm mới hoặc cập nhật một profile GPU (giữ token/API key & URL sống cũ nếu để trống khi sửa)."""
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("Tên tài khoản / profile không được để trống.")
@@ -405,11 +460,13 @@ def upsert_profile(
     clean_acc = normalize_accelerator(accelerator)
     clean_idle = normalize_idle_minutes(idle_minutes)
     clean_url = _normalize_url(url) if (url or "").strip() else ""
+    pid = (profile_id or "").strip()
+    if pid and not _SAFE_ID_RE.fullmatch(pid):
+        raise ValueError("ID profile chỉ được chứa chữ cái, số, '-' hoặc '_'.")
 
     with _LOCK:
         data = _load_raw()
         profiles: list[dict[str, Any]] = data["profiles"]
-        pid = (profile_id or "").strip()
         existing = next((p for p in profiles if str(p.get("id")) == pid), None) if pid else None
 
         has_kkey = bool(clean_kkey) or (existing is not None and bool(existing.get("kaggle_key")))
@@ -420,7 +477,10 @@ def upsert_profile(
         if existing is not None:
             existing["name"] = clean_name
             existing["provider"] = clean_provider
-            existing["url"] = clean_url
+            if clean_url:
+                existing["url"] = clean_url
+            elif clean_provider == "kaggle" and existing.get("launch_state") != "ready":
+                existing["url"] = ""
             existing["note"] = clean_note
             existing["kernel_slug"] = clean_slug
             existing["accelerator"] = clean_acc
@@ -525,23 +585,29 @@ def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any
 
 
 def active_profile() -> dict[str, Any] | None:
-    """Trả về profile đang bật để offload AI, hoặc None nếu tắt / đang chạy pytest mặc định."""
-    if os.environ.get("AUTOCLIP_DISABLE_REMOTE_GPU") == "1":
+    """Trả về profile đang bật để offload AI, hoặc None nếu tắt / đang chạy pytest / Worker nội bộ."""
+    from .. import gpu_worker
+
+    if gpu_worker.REMOTE_DISABLED_CTX.get() or os.environ.get("AUTOCLIP_DISABLE_REMOTE_GPU") == "1":
         return None
     if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("AUTOCLIP_ALLOW_REMOTE_IN_TEST") != "1":
         return None
-    data = _load_raw()
-    if not data.get("enabled"):
-        return None
-    aid = str(data.get("active_id") or "")
-    for prof in data.get("profiles", []):
-        if str(prof.get("id")) == aid and prof.get("url"):
-            return prof
+    with _LOCK:
+        data = _load_raw()
+        if not data.get("enabled"):
+            return None
+        aid = str(data.get("active_id") or "")
+        for prof in data.get("profiles", []):
+            if str(prof.get("id")) == aid and prof.get("url"):
+                if str(prof.get("launch_state") or "") in ("stopped", "error"):
+                    return None
+                return dict(prof)
     return None
 
 
 def _http_client(timeout: float = 120.0) -> httpx.Client:
-    return httpx.Client(timeout=timeout, follow_redirects=True)
+    t = httpx.Timeout(connect=10.0, write=60.0, read=timeout, pool=10.0)
+    return httpx.Client(timeout=t, follow_redirects=False)
 
 
 def _headers(prof: dict[str, Any]) -> dict[str, str]:
@@ -556,7 +622,7 @@ def test_profile(
     token: str | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """Kiểm tra kết nối /health tới GPU Worker và lưu trạng thái kiểm tra gần nhất."""
+    """Kiểm tra kết nối /health tới GPU Worker và lưu trạng thái (chỉ dùng token đã lưu khi đúng origin)."""
     with _LOCK:
         data = _load_raw()
         prof = None
@@ -575,7 +641,18 @@ def test_profile(
     if not target_url:
         return {"ok": False, "error": "Chưa có URL Worker để kiểm tra."}
 
-    tok = token.strip() if (token is not None and token.strip()) else str((prof or {}).get("token") or "")
+    same_origin = bool(
+        prof is not None and prof.get("url") and _url_origin(target_url) == _url_origin(str(prof["url"]))
+    )
+    can_update_prof = prof is not None and prof.get("id") and (not url or same_origin)
+
+    if token is not None and token.strip():
+        tok = token.strip()
+    elif can_update_prof and prof is not None:
+        tok = str(prof.get("token") or "")
+    else:
+        tok = ""
+
     headers = {"Authorization": f"Bearer {tok}"} if tok else {}
     t0 = time.monotonic()
     result: dict[str, Any]
@@ -606,7 +683,7 @@ def test_profile(
     except Exception as exc:
         result = {"ok": False, "error": f"Không kết nối được tới Worker: {exc}"}
 
-    if prof is not None and prof.get("id"):
+    if can_update_prof and prof is not None:
         with _LOCK:
             data2 = _load_raw()
             target = next((p for p in data2["profiles"] if str(p.get("id")) == str(prof["id"])), None)
@@ -626,7 +703,8 @@ def test_profile(
                     if target.get("session_started_at") is None:
                         now = int(time.time())
                         up = int(result.get("uptime_s") or 0)
-                        acc_cfg = KAGGLE_ACCELERATORS.get(str(target.get("accelerator") or "gpu_t4"), KAGGLE_ACCELERATORS["gpu_t4"])
+                        acc_id = normalize_accelerator(str(target.get("accelerator") or "gpu_t4x2"))
+                        acc_cfg = KAGGLE_ACCELERATORS[acc_id]
                         target["session_started_at"] = now - up
                         target["session_last_sync"] = now
                         target["session_quota_pool"] = acc_cfg["quota_pool"]
@@ -640,6 +718,58 @@ def test_profile(
     return result
 
 
+def _encode_audio_slice(
+    src: Path,
+    tmp_dir: Path,
+    *,
+    start: float = 0.0,
+    duration: float | None = None,
+    mono_16k: bool = False,
+) -> tuple[Path, str, bool]:
+    """Cắt đúng đoạn [start, start+duration] & nén FLAC lossless tại máy để giảm băng thông tunnel.
+    Trả về (upload_path, mime_type, was_sliced).
+    """
+    src_p = Path(src)
+    try:
+        import soundfile as sf
+
+        if mono_16k:
+            info = sf.info(str(src_p))
+            if info.samplerate == 16000 and info.channels == 1:
+                a = max(0, int(round(start * 16000)))
+                frames = int(round(duration * 16000)) if duration is not None else -1
+                y, sr = sf.read(str(src_p), start=a, frames=frames, dtype="float32")
+            else:
+                import librosa
+
+                y, sr = librosa.load(str(src_p), sr=16000, mono=True, offset=max(0.0, float(start)), duration=duration)
+            if len(y) == 0:
+                return src_p, "audio/wav", False
+            out_flac = tmp_dir / "audio16k.flac"
+            sf.write(str(out_flac), y, int(sr), format="FLAC")
+            return out_flac, "audio/flac", True
+
+        info = sf.info(str(src_p))
+        a = max(0, int(round(start * info.samplerate)))
+        frames = int(round(duration * info.samplerate)) if duration is not None else -1
+        data, sr = sf.read(str(src_p), start=a, frames=frames, dtype="float32", always_2d=True)
+        if len(data) == 0:
+            return src_p, "audio/wav", False
+        out_flac = tmp_dir / "slice.flac"
+        sf.write(str(out_flac), data, int(sr), format="FLAC")
+        return out_flac, "audio/flac", True
+    except Exception:
+        return src_p, "audio/wav", False
+
+
+def _is_valid_audio_payload(payload: bytes) -> bool:
+    if len(payload) < 44:
+        return False
+    if payload[:4] == b"fLaC":
+        return True
+    return payload[:4] == b"RIFF" and payload[8:12] == b"WAVE"
+
+
 def separate_vocals_remote(
     mix: Path,
     out: Path,
@@ -648,31 +778,46 @@ def separate_vocals_remote(
     duration: float | None = None,
     timeout: float = 180.0,
 ) -> bool:
-    """Gửi audio lên Remote GPU Worker để tách giọng hát. Trả False nếu lỗi để fallback local."""
+    """Cắt đoạn cần tách, nén FLAC gửi Remote GPU Worker và giải mã ra WAV tại `out`."""
     prof = active_profile()
     if prof is None:
         return False
     base = str(prof["url"]).rstrip("/")
-    form: dict[str, str] = {"start": f"{float(start):.6f}"}
-    if duration is not None:
-        form["duration"] = f"{float(duration):.6f}"
+    pid = str(prof.get("id") or "")
     try:
-        with Path(mix).open("rb") as fh, _http_client(timeout=timeout) as client:
-            resp = client.post(
-                f"{base}/separate-vocals",
-                headers=_headers(prof),
-                files={"audio": (Path(mix).name, fh, "audio/wav")},
-                data=form,
-            )
+        import io
+        import soundfile as sf
+
+        with tempfile.TemporaryDirectory(prefix="ac_rem_sep_") as td:
+            up_path, mime, sliced = _encode_audio_slice(Path(mix), Path(td), start=start, duration=duration, mono_16k=False)
+            form: dict[str, str] = {"start": "0.0" if sliced else f"{float(start):.6f}", "out_format": "flac"}
+            if not sliced and duration is not None:
+                form["duration"] = f"{float(duration):.6f}"
+            up_kb = max(1, up_path.stat().st_size // 1024)
+            t0 = time.monotonic()
+            with up_path.open("rb") as fh, _http_client(timeout=timeout) as client:
+                resp = client.post(
+                    f"{base}/separate-vocals",
+                    headers=_headers(prof),
+                    files={"audio": (up_path.name, fh, mime)},
+                    data=form,
+                )
         resp.raise_for_status()
         payload = resp.content
-        if len(payload) < 44:
-            raise ValueError("File WAV trả về từ Remote GPU bị rỗng.")
-        atomic_replace(out, lambda tmp: tmp.write_bytes(payload))
-        _note_remote_success(str(prof.get("id") or ""))
-        console.print(f"[green]Tách giọng hát qua Remote GPU[/] ({prof.get('name')})")
+        if not _is_valid_audio_payload(payload):
+            raise ValueError("Dữ liệu trả về từ Remote GPU không phải audio FLAC/WAV hợp lệ.")
+        if payload[:4] == b"fLaC":
+            data, sr = sf.read(io.BytesIO(payload), dtype="float32", always_2d=True)
+            atomic_replace(out, lambda tmp: sf.write(str(tmp), data, int(sr), format="WAV"))
+        else:
+            atomic_replace(out, lambda tmp: tmp.write_bytes(payload))
+        _note_remote_success(pid)
+        dl_kb = max(1, len(payload) // 1024)
+        console.print(f"[green]Tách giọng hát qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB ↓{dl_kb}KB · {time.monotonic()-t0:.1f}s)")
         return True
     except Exception as exc:
+        if isinstance(exc, httpx.TransportError):
+            _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU tách giọng lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return False
 
@@ -684,33 +829,42 @@ def compute_pitch_remote(
     duration: float | None = None,
     timeout: float = 120.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Gửi vocals lên Remote GPU Worker để trích cao độ (f0). Trả None nếu lỗi để fallback local."""
+    """Nén đoạn vocals thành 16kHz mono FLAC gửi Remote Worker trích cao độ (f0)."""
     prof = active_profile()
     if prof is None:
         return None
     base = str(prof["url"]).rstrip("/")
-    form: dict[str, str] = {"start": f"{float(start):.6f}"}
-    if duration is not None:
-        form["duration"] = f"{float(duration):.6f}"
+    pid = str(prof.get("id") or "")
     try:
-        with Path(vocals).open("rb") as fh, _http_client(timeout=timeout) as client:
-            resp = client.post(
-                f"{base}/pitch",
-                headers=_headers(prof),
-                files={"audio": (Path(vocals).name, fh, "audio/wav")},
-                data=form,
-            )
+        with tempfile.TemporaryDirectory(prefix="ac_rem_pitch_") as td:
+            up_path, mime, sliced = _encode_audio_slice(Path(vocals), Path(td), start=start, duration=duration, mono_16k=True)
+            form: dict[str, str] = {"start": "0.0" if sliced else f"{float(start):.6f}", "raw": "1"}
+            if not sliced and duration is not None:
+                form["duration"] = f"{float(duration):.6f}"
+            up_kb = max(1, up_path.stat().st_size // 1024)
+            t0 = time.monotonic()
+            with up_path.open("rb") as fh, _http_client(timeout=timeout) as client:
+                resp = client.post(
+                    f"{base}/pitch",
+                    headers=_headers(prof),
+                    files={"audio": (up_path.name, fh, mime)},
+                    data=form,
+                )
         resp.raise_for_status()
         body = resp.json()
         times = np.asarray(body["times"], dtype=np.float64)
+        if sliced and float(start) != 0.0:
+            times = times + float(start)
         f0 = np.asarray(body["f0"], dtype=np.float32)
         conf = np.asarray(body["confidence"], dtype=np.float32)
         if len(times) == 0 or len(times) != len(f0) or len(times) != len(conf):
             raise ValueError("Dữ liệu pitch từ Remote GPU không khớp kích thước.")
-        _note_remote_success(str(prof.get("id") or ""))
-        console.print(f"[green]Phân tích cao độ qua Remote GPU[/] ({prof.get('name')})")
+        _note_remote_success(pid)
+        console.print(f"[green]Phân tích cao độ qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return times, f0, conf
     except Exception as exc:
+        if isinstance(exc, httpx.TransportError):
+            _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU pitch lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return None
 
@@ -721,19 +875,24 @@ def transcribe_remote(
     model_size: str = "medium",
     timeout: float = 180.0,
 ) -> tuple[list[Word], str] | None:
-    """Gửi audio lên Remote GPU Worker để nhận lời Whisper. Trả None nếu lỗi để fallback local."""
+    """Chuyển sang 16kHz mono FLAC và gửi lên Remote GPU Worker nhận lời Whisper."""
     prof = active_profile()
     if prof is None:
         return None
     base = str(prof["url"]).rstrip("/")
+    pid = str(prof.get("id") or "")
     try:
-        with Path(wav).open("rb") as fh, _http_client(timeout=timeout) as client:
-            resp = client.post(
-                f"{base}/transcribe",
-                headers=_headers(prof),
-                files={"audio": (Path(wav).name, fh, "audio/wav")},
-                data={"model_size": str(model_size)},
-            )
+        with tempfile.TemporaryDirectory(prefix="ac_rem_asr_") as td:
+            up_path, mime, _ = _encode_audio_slice(Path(wav), Path(td), start=0.0, duration=None, mono_16k=True)
+            up_kb = max(1, up_path.stat().st_size // 1024)
+            t0 = time.monotonic()
+            with up_path.open("rb") as fh, _http_client(timeout=timeout) as client:
+                resp = client.post(
+                    f"{base}/transcribe",
+                    headers=_headers(prof),
+                    files={"audio": (up_path.name, fh, mime)},
+                    data={"model_size": str(model_size)},
+                )
         resp.raise_for_status()
         body = resp.json()
         words = [
@@ -741,9 +900,11 @@ def transcribe_remote(
             for item in body.get("words", [])
         ]
         device = str(body.get("device") or "cuda")
-        _note_remote_success(str(prof.get("id") or ""))
-        console.print(f"[green]Nhận lời Whisper qua Remote GPU[/] ({prof.get('name')}, {len(words)} từ)")
+        _note_remote_success(pid)
+        console.print(f"[green]Nhận lời Whisper qua Remote GPU[/] ({prof.get('name')}, {device}, {len(words)} từ · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return words, device
     except Exception as exc:
+        if isinstance(exc, httpx.TransportError):
+            _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU transcribe lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return None

@@ -145,7 +145,7 @@ def test_worker_auth_and_remote_offload_e2e(isolated_data: Path, tmp_path: Path,
         _make_wav(out, sr=44100, sec=0.2, ch=2)
         return out
 
-    def fake_pitch(v: Path, model: str = "tiny", start: float = 0.0, duration=None, *, mix=None):
+    def fake_pitch(v: Path, model: str = "tiny", start: float = 0.0, duration=None, *, mix=None, gate: bool = True):
         t = np.asarray([0.0, 0.01, 0.02], dtype=np.float64)
         f0 = np.asarray([220.0, 221.0, 0.0], dtype=np.float32)
         cf = np.asarray([0.95, 0.92, 0.1], dtype=np.float32)
@@ -425,6 +425,9 @@ def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, m
     assert remote_gpu.normalize_idle_minutes(0) == 0
     assert remote_gpu.normalize_idle_minutes("22") == 22
 
+    assert remote_gpu.normalize_accelerator("gpu_t4") == "gpu_t4x2"
+    assert remote_gpu.normalize_accelerator("gpu_p100") == "gpu_t4x2"
+
     for acc_id in ("gpu_t4", "gpu_t4x2", "gpu_p100", "tpu_vm"):
         scr = kaggle_api.build_worker_script(
             callback_url="https://cb.pinggy.link/cb/p1",
@@ -435,6 +438,7 @@ def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, m
         )
         compile(scr, f"<kaggle_{acc_id}>", "exec")
         assert '"idle_minutes": 20' in scr
+        assert '--no-deps "faster-whisper>=1.1.0"' in scr
 
     # 2. Push TPU kernel + 400 retry fallback without machineShape
     calls: list[dict] = []
@@ -493,7 +497,8 @@ def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, m
     stc = TestClient(studio_app.app)
     r_rg = stc.get("/api/remote-gpu")
     assert r_rg.status_code == 200
-    assert len(r_rg.json()["accelerators"]) == 4
+    assert len(r_rg.json()["accelerators"]) == 2
+    assert {a["id"] for a in r_rg.json()["accelerators"]} == {"gpu_t4x2", "tpu_vm"}
     r_rst = stc.post(f"/api/remote-gpu/usage/reset/{pid}")
     assert r_rst.status_code == 200
     assert r_rst.json()["profiles"][0]["tpu_hours_week"] == 0.0
@@ -534,3 +539,145 @@ def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, m
     monkeypatch.setattr(gpu_worker, "_runtime_tunnel", ftun)
     assert wtc.post("/shutdown", headers={"Authorization": "Bearer wtok-h"}).status_code == 200
     assert fsrv.should_exit is True and ftun.stopped is True
+
+
+def test_security_flac_and_regression_guards(isolated_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+
+    # 1. follow_redirects=False on both remote client & kaggle API client
+    assert remote_gpu._http_client(timeout=10.0).follow_redirects is False
+    assert kaggle_api._kaggle_client(timeout=10.0).follow_redirects is False
+
+    # 2. test_profile must not leak stored bearer token or mutate state on cross-origin URL override
+    st = remote_gpu.upsert_profile(
+        name="Origin Guard",
+        provider="kaggle",
+        url="https://trusted-worker.pinggy.link",
+        token="top-secret-worker-token",
+        idle_minutes=15,
+    )
+    pid = st["active_id"]
+    remote_gpu.update_profile_runtime(pid, last_ok=True, last_idle_remaining_s=720)
+    seen_auth: list[str] = []
+
+    def ssrf_handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("authorization", ""))
+        return httpx.Response(200, json={"ok": True, "device": "cuda"})
+
+    monkeypatch.setattr(
+        remote_gpu,
+        "_http_client",
+        lambda timeout=15.0: httpx.Client(transport=httpx.MockTransport(ssrf_handler), timeout=timeout),
+    )
+    res_cross = remote_gpu.test_profile(pid, url="https://evil-attacker.example.com")
+    assert res_cross["ok"] is True
+    assert seen_auth == [""]
+
+    # Cross-origin URL override also leaves stored last_idle_remaining_s untouched; explicit None clears it
+    assert remote_gpu.get_profile(pid)["last_idle_remaining_s"] == 720
+    remote_gpu.update_profile_runtime(pid, last_idle_remaining_s=None)
+    assert remote_gpu.get_profile(pid)["last_idle_remaining_s"] is None
+
+    # 3. _stop_tunnel_proc never kills our own PGID and uses proc.terminate()
+    class SamePgProc:
+        pid = 999999
+        terminated = False
+
+        def poll(self):
+            return 0 if self.terminated else None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self.terminated = True
+
+    sp = SamePgProc()
+    killed_pgs: list[int] = []
+    monkeypatch.setattr(os, "getpgid", lambda pid: os.getpgrp(), raising=False)
+    monkeypatch.setattr(os, "killpg", lambda pg, sig: killed_pgs.append(pg), raising=False)
+    gpu_worker._stop_tunnel_proc(sp)
+    assert sp.terminated is True and killed_pgs == []
+
+    # 4. FLAC slice encoding + invalid non-audio payload rejection
+    wav_in = _make_wav(tmp_path / "long_src.wav", sr=44100, sec=3.0, ch=2)
+    encoded, mime, was_sliced = remote_gpu._encode_audio_slice(wav_in, tmp_path, start=1.0, duration=1.0)
+    assert was_sliced is True
+    assert mime in ("audio/flac", "audio/wav")
+    assert remote_gpu._is_valid_audio_payload(encoded.read_bytes()) is True
+    assert remote_gpu._is_valid_audio_payload(b"<html>502 bad gateway</html>") is False
+
+    # Worker /separate-vocals rejecting non-audio payload gracefully falls back without writing garbage
+    monkeypatch.setenv("AUTOCLIP_ALLOW_REMOTE_IN_TEST", "1")
+    monkeypatch.delenv("AUTOCLIP_DISABLE_REMOTE_GPU", raising=False)
+    remote_gpu.set_config(enabled=True, active_id=pid)
+    remote_gpu.update_profile_runtime(pid, enable_and_activate=True, url="https://mock.pinggy.link", token="tok")
+
+    def bad_audio_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"NOT_AUDIO_GARBAGE", headers={"content-type": "text/html"})
+
+    monkeypatch.setattr(
+        remote_gpu,
+        "_http_client",
+        lambda timeout=120.0: httpx.Client(transport=httpx.MockTransport(bad_audio_handler), timeout=timeout),
+    )
+    out_bad = tmp_path / "bad_vocals.wav"
+    assert remote_gpu.separate_vocals_remote(wav_in, out_bad, start=0.5, duration=1.0) is False
+    assert not out_bad.exists()
+
+    # 5. _window_name handles duration=None without crash
+    assert vocals._window_name(12.5, None) == "vocals_12.50_end.wav"
+
+    # 6. get_kernel_error_tail uses cleaned API key from raw kaggle.json
+    captured_auth: list[Any] = []
+
+    def err_handler(req: httpx.Request) -> httpx.Response:
+        captured_auth.append(req.headers.get("authorization"))
+        return httpx.Response(200, json={"log": json.dumps([{"stream_name": "stderr", "data": "BOOM"}])})
+
+    monkeypatch.setattr(
+        kaggle_api,
+        "_kaggle_client",
+        lambda timeout=20.0: httpx.Client(transport=httpx.MockTransport(err_handler), timeout=timeout),
+    )
+    tail = kaggle_api.get_kernel_error_tail("", '{"username":"thien","key":"legacy123"}', "autoclip-vn-gpu-worker")
+    assert "BOOM" in tail
+    assert captured_auth and str(captured_auth[0]).startswith("Basic ")
+
+    # 7. _without_remote tracks _active_requests to block idle shutdown while busy
+    assert gpu_worker._active_requests == 0
+    with gpu_worker._without_remote():
+        assert gpu_worker._active_requests == 1
+    assert gpu_worker._active_requests == 0
+
+    # 8. words_from_whisper_ex retries once without VAD when first VAD pass returns [] on rms > 1e-3
+    from autoclip_vn.models import Word as _Word
+    vad_calls: list[bool] = []
+
+    class _FakeSeg:
+        no_speech_prob = 0.05
+        avg_logprob = -0.2
+        text = "nỗi đau"
+
+        class _W:
+            word = "nỗi"
+            start = 0.2
+            end = 0.55
+
+        words = [_W()]
+
+    class _FakeModel:
+        def transcribe(self, audio, language="vi", **kw):
+            vad_calls.append(bool(kw.get("vad_filter")))
+            return ([] if kw.get("vad_filter") else [_FakeSeg()]), None
+
+    monkeypatch.setattr(lyrics, "_get_whisper_model", lambda m, d, c: _FakeModel())
+    monkeypatch.setattr(lyrics, "_load_whisper_audio", lambda p: np.ones(16000, dtype=np.float32) * 0.1)
+    monkeypatch.setenv("AUTOCLIP_DISABLE_REMOTE_GPU", "1")
+    w_list, w_dev = lyrics.words_from_whisper_ex(wav_in, model_size="medium", device="cpu")
+    assert w_dev == "cpu"
+    assert vad_calls == [True, False]
+    assert len(w_list) == 1 and w_list[0].w == "nỗi"
