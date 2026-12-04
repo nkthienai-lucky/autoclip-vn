@@ -3141,10 +3141,10 @@ function showWebhookSecretModal(wh){
     "const ts = headers['x-autoclip-timestamp'];",
     "const sig = headers['x-autoclip-signature'];",
     "const rawBody = typeof body === 'string' ? body : JSON.stringify(body);",
-    "const expected = crypto.createHmac('sha256', secret).update(ts + '.' + rawBody).digest('hex');",
-    "const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));"
+    "const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + rawBody).digest('hex');",
+    "const ok = typeof sig === 'string' && typeof ts === 'string' && Buffer.byteLength(sig) === Buffer.byteLength(expected) && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));"
   ].join('\n');
-  const makeSnippet='{{sha256(get(1.headers; "x-autoclip-timestamp") + "." + 1.rawBody; "hex"; "<SECRET>"; "text")}}';
+  const makeSnippet='sha256={{sha256(get(1.headers; "x-autoclip-timestamp") + "." + 1.rawBody; "hex"; "<SECRET>"; "text")}}';
   return showDlg((box,close)=>{
     box.innerHTML=`
       <h3 class="card-title" style="margin-bottom:8px">Webhook Signing Secret (chỉ hiện 1 lần)</h3>
@@ -3217,7 +3217,7 @@ async function openWebhookModal(existing=null){
         <div class="field">
           <label for="_wh_secret">Signing Secret (HMAC-SHA256)</label>
           <div class="wh-inbound-row">
-            <input id="_wh_secret" type="password" autocomplete="off" placeholder="${isEdit?'Để trống = giữ cũ (nhập >= 16 ký tự để đổi)':'Trống = tự sinh 64-hex (hoặc nhập >= 16 ký tự)'}">
+            <input id="_wh_secret" type="password" maxlength="256" autocomplete="off" placeholder="${isEdit?'Để trống = giữ cũ (nhập >= 16 ký tự để đổi)':'Trống = tự sinh 64-hex (hoặc nhập >= 16 ký tự)'}">
             ${isEdit?`<button type="button" class="btn sec sm" id="_wh_rotate">${ico('refresh')}Xoay Secret</button>`:''}
           </div>
           <div class="hint" style="margin:2px 0 0">${isEdit?'Bấm "Xoay Secret" để tạo mới ngay và xem secret mới 1 lần.':'Hệ thống ký payload bằng header <code>X-AutoClip-Signature</code>.'}</div>
