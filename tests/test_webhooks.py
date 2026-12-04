@@ -1680,3 +1680,125 @@ def test_get_posts_due_query(api_env, tmp_path: Path):
     assert [p["id"] for p in r_due_all.json()] == [p_early_due["id"], p_late_due["id"]]
 
 
+def test_docker_compose_dockerfile_and_tunnel_script_constraints(tmp_path: Path):
+    import os
+    import stat
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+
+    # 1. Dockerfile must copy notebooks/ alongside assets/ for /api/notebooks/{name}
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY assets ./assets" in dockerfile
+    assert "COPY notebooks ./notebooks" in dockerfile
+
+    # 2. docker-compose.n8n.yml constraints (PyYAML-free line/section checks)
+    compose_path = root / "docker-compose.n8n.yml"
+    assert compose_path.is_file()
+    compose = compose_path.read_text(encoding="utf-8")
+
+    m_n8n = re.search(r"(?ms)^  n8n:\n(.*?)(?=^  \S|\Z)", compose)
+    m_auto = re.search(r"(?ms)^  autoclip:\n(.*?)(?=^\S|\Z)", compose)
+    assert m_n8n is not None, "Missing n8n service in docker-compose.n8n.yml"
+    assert m_auto is not None, "Missing autoclip service in docker-compose.n8n.yml"
+
+    n8n_block = m_n8n.group(1)
+    auto_block = m_auto.group(1)
+
+    assert "docker.n8n.io/n8nio/n8n:latest" in n8n_block
+    assert "host.docker.internal:host-gateway" in n8n_block
+    assert "127.0.0.1:5678:5678" in n8n_block
+    assert "n8n_data" in n8n_block
+    assert "NODE_FUNCTION_ALLOW_BUILTIN=crypto" in n8n_block
+    assert "N8N_BLOCK_ENV_ACCESS_IN_NODE=false" in n8n_block
+    assert "N8N_SECURE_COOKIE=false" in n8n_block
+    assert "AUTOCLIP_BASE_URL" in n8n_block
+    assert "AUTOCLIP_INBOUND_SECRET" in n8n_block
+    assert "AUTOCLIP_WEBHOOK_SECRET" in n8n_block
+    assert "TELEGRAM_ALLOWED_CHAT_IDS" in n8n_block
+    assert "AUTOCLIP_TOKEN" not in n8n_block
+
+    assert re.search(r'profiles:\s*\[\s*["\']?full["\']?\s*\]', auto_block)
+    assert "127.0.0.1:8765:8765" in auto_block
+    assert "AUTOCLIP_TOKEN=${AUTOCLIP_TOKEN:?required}" in auto_block
+    assert "AUTOCLIP_INBOUND_SECRET" in auto_block
+    assert "AUTOCLIP_ALLOW_HOSTS=autoclip,localhost,127.0.0.1" in auto_block
+
+    # 3. .env.n8n.example documents required variables
+    env_ex = (root / ".env.n8n.example").read_text(encoding="utf-8")
+    for key in (
+        "AUTOCLIP_TOKEN=",
+        "AUTOCLIP_INBOUND_SECRET=",
+        "AUTOCLIP_WEBHOOK_SECRET=",
+        "AUTOCLIP_BASE_URL=",
+        "TELEGRAM_ALLOWED_CHAT_IDS=",
+    ):
+        assert key in env_ex
+
+    # 4. scripts/tunnel.sh executable & fail-closed safety gate for autoclip
+    tunnel = root / "scripts" / "tunnel.sh"
+    assert tunnel.is_file()
+    assert os.access(tunnel, os.X_OK)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    cf_log = tmp_path / "cf_args.txt"
+    fake_cf = fake_bin / "cloudflared"
+    fake_cf.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(cf_log)!r}\n", encoding="utf-8")
+    fake_cf.chmod(fake_cf.stat().st_mode | stat.S_IXUSR)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    base_env = {
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AUTOCLIP_DATA": str(data_dir),
+    }
+
+    # Empty data_dir & no env vars -> fail-closed
+    r_empty = subprocess.run([str(tunnel), "autoclip"], env=base_env, capture_output=True, text=True)
+    assert r_empty.returncode != 0
+    assert not cf_log.exists()
+
+    # Token only, missing inbound_secret -> fail-closed
+    r_tok_only = subprocess.run(
+        [str(tunnel), "autoclip"],
+        env={**base_env, "AUTOCLIP_TOKEN": "tok-123456"},
+        capture_output=True,
+        text=True,
+    )
+    assert r_tok_only.returncode != 0
+    assert not cf_log.exists()
+
+    # Short inbound_secret (< 16 chars) -> fail-closed
+    r_short_sec = subprocess.run(
+        [str(tunnel), "autoclip"],
+        env={**base_env, "AUTOCLIP_TOKEN": "tok-123456", "AUTOCLIP_INBOUND_SECRET": "too-short"},
+        capture_output=True,
+        text=True,
+    )
+    assert r_short_sec.returncode != 0
+    assert not cf_log.exists()
+
+    # Corrupt settings.json -> fail-closed
+    (data_dir / "settings.json").write_text("{corrupt", encoding="utf-8")
+    r_corrupt = subprocess.run([str(tunnel), "autoclip"], env=base_env, capture_output=True, text=True)
+    assert r_corrupt.returncode != 0
+    assert not cf_log.exists()
+
+    # Valid settings.json (access_token + inbound_secret >= 16) -> launches cloudflared on 8765
+    (data_dir / "settings.json").write_text(
+        json.dumps({"access_token": "tok-settings", "webhook": {"inbound_secret": "sec-0123456789abcdef"}}),
+        encoding="utf-8",
+    )
+    r_ok_auto = subprocess.run([str(tunnel), "autoclip"], env=base_env, capture_output=True, text=True)
+    assert r_ok_auto.returncode == 0, r_ok_auto.stderr
+    assert "tunnel --url http://127.0.0.1:8765" in cf_log.read_text(encoding="utf-8")
+
+    # n8n target -> launches cloudflared on 5678
+    r_ok_n8n = subprocess.run([str(tunnel), "n8n"], env=base_env, capture_output=True, text=True)
+    assert r_ok_n8n.returncode == 0, r_ok_n8n.stderr
+    assert "tunnel --url http://127.0.0.1:5678" in cf_log.read_text(encoding="utf-8")
+
+
+

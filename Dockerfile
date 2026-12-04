@@ -6,6 +6,7 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock README.md ./
 COPY autoclip_vn ./autoclip_vn
 COPY assets ./assets
+COPY notebooks ./notebooks
 RUN uv pip install --system --no-cache ".[onnx-cpu]" \
  && autoclip-vn models download
 ENV AUTOCLIP_DATA=/app/data

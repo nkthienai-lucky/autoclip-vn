@@ -1,0 +1,46 @@
+# Docker Compose cho n8n + AutoClip-VN
+# 1) Hybrid GPU (mặc định — autoclip chạy native trên host có GPU, n8n chạy Docker):
+#      docker compose -f docker-compose.n8n.yml --env-file .env.n8n up -d
+# 2) Full-Docker CPU ONNX (cả n8n và autoclip đều chạy Docker):
+#      docker compose -f docker-compose.n8n.yml --env-file .env.n8n --profile full up -d
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      - N8N_PORT=5678
+      - N8N_SECURE_COOKIE=false
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Ho_Chi_Minh}
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+      - AUTOCLIP_BASE_URL=${AUTOCLIP_BASE_URL:-http://host.docker.internal:8765}
+      - AUTOCLIP_PUBLIC_URL=${AUTOCLIP_PUBLIC_URL:-}
+      - AUTOCLIP_INBOUND_SECRET=${AUTOCLIP_INBOUND_SECRET:-}
+      - AUTOCLIP_WEBHOOK_SECRET=${AUTOCLIP_WEBHOOK_SECRET:-}
+      - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  autoclip:
+    profiles: ["full"]
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      - AUTOCLIP_TOKEN=${AUTOCLIP_TOKEN:?required}
+      - AUTOCLIP_INBOUND_SECRET=${AUTOCLIP_INBOUND_SECRET:-}
+      - AUTOCLIP_ALLOW_HOSTS=autoclip,localhost,127.0.0.1
+    volumes:
+      - ./data:/app/data
+      - ./out:/app/out
+
+volumes:
+  n8n_data:
