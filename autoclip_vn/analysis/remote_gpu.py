@@ -337,6 +337,7 @@ def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -
             prof["launch_state"] = "stopped"
             prof["launch_message"] = f"Hết mốc rảnh {idle_m}p (Worker tự ngắt hoặc mất kết nối)."
             prof["last_ok"] = False
+            prof["last_error"] = ""
             prof["last_idle_remaining_s"] = None
             changed = True
         if prof.get("session_started_at") is not None or prof.get("session_last_sync") is not None:
@@ -358,12 +359,16 @@ def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
             acc_id = "modal_t4"
         acc = MODAL_ACCELERATORS[acc_id]
         default_idle = 5
-    else:
+    elif prov == "kaggle":
         raw_acc = str(prof.get("accelerator") or "gpu_t4x2").lower()
         acc_id = _ACCEL_ALIASES.get(raw_acc, raw_acc)
         if acc_id not in KAGGLE_ACCELERATORS:
             acc_id = "gpu_t4x2"
         acc = KAGGLE_ACCELERATORS[acc_id]
+        default_idle = 15
+    else:
+        acc_id = ""
+        acc = {"label": "", "quota_pool": "", "weekly_limit_hours": 0}
         default_idle = 15
     now = int(time.time())
     started = prof.get("session_started_at")
@@ -516,7 +521,7 @@ def _note_remote_success(profile_id: str, elapsed_s: float = 0.0) -> None:
                 idle_m_m = int(target.get("idle_minutes") if target.get("idle_minutes") is not None else 5)
                 if gap <= idle_m_m * 60:
                     warm_gap_s = float(gap)
-            billed_s = max(1.0, float(elapsed_s)) + warm_gap_s
+            billed_s = max(1.0, float(elapsed_s), warm_gap_s)
             acc_id = normalize_accelerator(str(target.get("accelerator") or "modal_t4"), provider="modal")
             hourly = float(MODAL_ACCELERATORS[acc_id]["hourly_usd"])
             target["modal_active_seconds_month"] = float(target.get("modal_active_seconds_month") or 0.0) + billed_s
@@ -756,8 +761,8 @@ def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any
             with _http_client(timeout=timeout) as client:
                 client.post(f"{url}/shutdown", headers=_headers(prof))
             msg = "Đã gửi lệnh tắt Worker từ xa."
-        except Exception as exc:
-            msg = f"Đã đánh dấu dừng Worker ({exc})."
+        except Exception:
+            msg = "Đã dừng Worker (kết nối từ xa đã đóng trước đó)."
     with _LOCK:
         data = _load_raw()
         target = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
@@ -766,6 +771,7 @@ def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any
             target["launch_state"] = "stopped"
             target["launch_message"] = msg
             target["last_ok"] = False
+            target["last_error"] = ""
             target["last_idle_remaining_s"] = None
             _save_raw(data)
         return {
@@ -883,7 +889,10 @@ def test_profile(
                 _flush_usage_in_place(target, stop_session=not bool(result.get("ok")))
                 target["last_ok"] = bool(result.get("ok"))
                 target["last_checked"] = int(time.time())
-                target["last_gpu"] = str(result.get("gpu") or result.get("device") or "")
+                if result.get("gpu") or result.get("device"):
+                    target["last_gpu"] = str(result.get("gpu") or result.get("device") or "")
+                elif result.get("ok"):
+                    target["last_gpu"] = ""
                 target["last_error"] = "" if result.get("ok") else str(result.get("error") or "Lỗi kết nối")
                 if result.get("ok"):
                     target["last_uptime_s"] = result.get("uptime_s")
@@ -903,8 +912,8 @@ def test_profile(
                 else:
                     target["last_idle_remaining_s"] = None
                     if target.get("launch_state") == "ready":
-                        target["launch_state"] = "stopped"
-                        target["launch_message"] = str(result.get("error") or "Worker đã tắt")
+                        target["launch_state"] = "error"
+                        target["launch_message"] = str(result.get("error") or "Worker mất kết nối")
                 _save_raw(data2)
 
     return result
@@ -1008,7 +1017,9 @@ def separate_vocals_remote(
         console.print(f"[green]Tách giọng hát qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB ↓{dl_kb}KB · {time.monotonic()-t0:.1f}s)")
         return True
     except Exception as exc:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx.TransportError) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404, 530)
+        ):
             _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU tách giọng lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return False
@@ -1055,7 +1066,9 @@ def compute_pitch_remote(
         console.print(f"[green]Phân tích cao độ qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return times, f0, conf
     except Exception as exc:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx.TransportError) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404, 530)
+        ):
             _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU pitch lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return None
@@ -1096,7 +1109,9 @@ def transcribe_remote(
         console.print(f"[green]Nhận lời Whisper qua Remote GPU[/] ({prof.get('name')}, {device}, {len(words)} từ · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return words, device
     except Exception as exc:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx.TransportError) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403, 404, 530)
+        ):
             _mark_remote_error(pid, str(exc))
         console.print(f"[yellow]Remote GPU transcribe lỗi ({exc}) -> chuyển về xử lý tại máy.[/]")
         return None

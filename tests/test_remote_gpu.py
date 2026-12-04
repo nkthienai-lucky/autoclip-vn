@@ -881,3 +881,115 @@ def test_modal_credentials_script_cost_and_studio_api(isolated_data: Path, monke
     )
     assert r_v_fail.status_code == 200 and r_v_fail.json()["ok"] is False
     assert "as-secretleak99" not in r_v_fail.json()["error"]
+
+
+def test_phase1_redact_profile_non_kaggle_modal_clears_quota_fields():
+    from autoclip_vn.analysis import remote_gpu
+
+    for prov in ("colab", "server"):
+        redacted = remote_gpu._redact_profile(
+            {
+                "id": f"{prov}_1",
+                "provider": prov,
+                "name": prov.upper(),
+                "accelerator": "nvidia-tesla-t4",
+                "accelerator_label": "stale-label",
+                "quota_pool": "gpu",
+                "weekly_limit_hours": 30.0,
+            }
+        )
+        assert redacted["accelerator_label"] == ""
+        assert redacted["quota_pool"] == ""
+        assert redacted["weekly_limit_hours"] == 0
+
+
+def test_phase1_modal_redact_secrets_strips_ansi_escapes():
+    from autoclip_vn.analysis import modal_api
+
+    cleaned = modal_api._redact_secrets("\x1b[31merr as-secret999\x1b[0m", ["as-secret999"])
+    assert "\x1b[" not in cleaned
+    assert "as-secret999" not in cleaned
+    assert "***" in cleaned
+
+
+def test_phase1_modal_note_remote_success_no_warm_gap_double_count(isolated_data: Path, monkeypatch):
+    t0 = 1_700_000_000
+    monkeypatch.setattr(remote_gpu.time, "time", lambda: t0)
+    st = remote_gpu.upsert_profile(
+        name="Modal L4",
+        provider="modal",
+        url="https://demo--worker.modal.run",
+        accelerator="modal_l4",
+        idle_minutes=5,
+    )
+    pid = st["active_id"]
+
+    # First call: no prev_checked -> billed_s = max(1, 20.0, 0) = 20s
+    remote_gpu._note_remote_success(pid, elapsed_s=20.0)
+    p1 = remote_gpu.get_profile(pid)
+    assert p1["modal_active_seconds_month"] == pytest.approx(20.0, abs=0.5)
+
+    # Second call 30s later (within 5m warm window), elapsed_s=20s -> warm_gap_s=30s -> adds max(1, 20, 30)=30s (total 50s, not 70s)
+    monkeypatch.setattr(remote_gpu.time, "time", lambda: t0 + 30)
+    remote_gpu._note_remote_success(pid, elapsed_s=20.0)
+    p2 = remote_gpu.get_profile(pid)
+    assert p2["modal_active_seconds_month"] == pytest.approx(50.0, abs=0.5)
+
+
+def test_phase1_stop_profile_worker_unreachable_clears_last_error(isolated_data: Path, monkeypatch):
+    st = remote_gpu.upsert_profile(
+        name="Kaggle T4",
+        provider="kaggle",
+        url="https://nonexistent.invalid",
+        token="tok",
+    )
+    pid = st["active_id"]
+    remote_gpu.update_profile_runtime(pid, last_ok=False, last_error="Không kết nối được")
+
+    def broken_client(timeout: float = 15.0):
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("[Errno -2] Name or service not known", request=req)
+
+        return httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    monkeypatch.setattr(remote_gpu, "_http_client", broken_client)
+    res = remote_gpu.stop_profile_worker(pid)
+    assert res["active_id"] == pid
+    assert len(res["profiles"]) == 1
+    assert res["profiles"][0]["launch_state"] == "stopped"
+    assert res["profiles"][0]["last_error"] == ""
+    prof = remote_gpu.get_profile(pid)
+    assert prof["launch_state"] == "stopped"
+    assert prof["last_error"] == ""
+    assert "[Errno -2]" not in prof["launch_message"]
+    assert "đã đóng trước đó" in prof["launch_message"]
+
+
+def test_phase1_separate_vocals_remote_http_404_trips_error(isolated_data: Path, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AUTOCLIP_ALLOW_REMOTE_IN_TEST", "1")
+    monkeypatch.delenv("AUTOCLIP_DISABLE_REMOTE_GPU", raising=False)
+    st = remote_gpu.upsert_profile(
+        name="Kaggle HTTP404",
+        provider="kaggle",
+        url="https://worker.example.com",
+        token="tok",
+    )
+    pid = st["active_id"]
+    remote_gpu.set_config(enabled=True, active_id=pid)
+    remote_gpu.update_profile_runtime(pid, last_ok=True)
+    mix = _make_wav(tmp_path / "in.wav")
+
+    def http_404_client(timeout: float = 120.0):
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, json={"detail": "Not Found"}, request=req)
+
+        return httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    monkeypatch.setattr(remote_gpu, "_http_client", http_404_client)
+    ok = remote_gpu.separate_vocals_remote(mix, tmp_path / "out_vocals.wav")
+    assert ok is False
+    prof = remote_gpu.get_profile(pid)
+    assert prof["last_ok"] is False
+    assert "404" in prof["last_error"]
+
+

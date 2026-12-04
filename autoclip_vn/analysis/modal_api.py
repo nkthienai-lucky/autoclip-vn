@@ -98,7 +98,7 @@ def _extract_modal_url(text: str) -> str:
 
 
 def _redact_secrets(text: str, secrets_list: list[str]) -> str:
-    out = text or ""
+    out = _ANSI_RE.sub("", text or "")
     for sec in secrets_list:
         s = (sec or "").strip()
         if len(s) >= 6:
@@ -297,12 +297,26 @@ def launch_modal_profile(
 
         def _watch_deploy() -> None:
             chunks: list[str] = []
+            timed_out = threading.Event()
+
+            def _kill_on_timeout() -> None:
+                timed_out.set()
+                try:
+                    proc.terminate()
+                    time.sleep(1.5)
+                    if proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
+
+            timer = threading.Timer(float(timeout_s), _kill_on_timeout)
+            timer.daemon = True
+            timer.start()
             try:
                 assert proc.stdout is not None
-                deadline = time.monotonic() + float(timeout_s)
                 for line in proc.stdout:
                     chunks.append(line)
-                    if cancel_ev.is_set():
+                    if cancel_ev.is_set() or timed_out.is_set():
                         break
                     if len(chunks) == 1:
                         remote_gpu.update_profile_runtime(
@@ -310,9 +324,8 @@ def launch_modal_profile(
                             launch_state="running",
                             launch_message=f"Modal đang build container GPU {acc_cfg['modal_gpu']}…",
                         )
-                    if time.monotonic() > deadline:
-                        proc.terminate()
-                        raise TimeoutError(f"Quá thời gian deploy Modal ({int(timeout_s)}s).")
+                if timed_out.is_set():
+                    raise TimeoutError(f"Quá thời gian deploy Modal ({int(timeout_s)}s).")
                 rc = proc.wait(timeout=15)
                 if cancel_ev.is_set():
                     return
@@ -354,6 +367,7 @@ def launch_modal_profile(
                         last_error=msg[:240],
                     )
             finally:
+                timer.cancel()
                 with _SESSIONS_LOCK:
                     _ACTIVE_DEPLOYS.pop(profile_id, None)
                 shutil.rmtree(td, ignore_errors=True)
@@ -373,16 +387,26 @@ def stop_modal_profile(profile_id: str) -> dict[str, Any]:
     mtsec = str(prof.get("modal_token_secret") or "").strip()
     app_name = remote_gpu._clean_modal_app_name(str(prof.get("modal_app_name") or "autoclip-vn-gpu-worker"))
 
+    msg = "Đã dừng ứng dụng Modal (0 chi phí)."
     if mtid and mtsec and is_modal_installed():
         try:
             modal_cmd = find_modal_cmd()
-            subprocess.run(
+            proc = subprocess.run(
                 [*modal_cmd, "app", "stop", app_name],
                 env=_modal_env(mtid, mtsec),
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
+            if proc is not None and getattr(proc, "returncode", 0) != 0:
+                raw = _redact_secrets((proc.stderr or "") + "\n" + (proc.stdout or ""), [mtid, mtsec])
+                low = raw.lower()
+                if "not found" not in low and "already stopped" not in low and "stopped" not in low:
+                    tail = " | ".join(ln.strip() for ln in raw.splitlines()[-2:] if ln.strip())
+                    if tail:
+                        msg = f"Đã đánh dấu dừng Modal ({tail[:160]})."
+        except subprocess.TimeoutExpired:
+            msg = "Quá thời gian chờ `modal app stop`; đã đánh dấu dừng trên Studio."
         except Exception:
             pass
 
@@ -391,8 +415,9 @@ def stop_modal_profile(profile_id: str) -> dict[str, Any]:
         flush_before_stop=True,
         launch_state="stopped",
         last_ok=False,
+        last_error="",
         last_idle_remaining_s=None,
-        launch_message="Đã dừng ứng dụng Modal (0 chi phí).",
+        launch_message=msg,
     )
 
 
@@ -421,9 +446,12 @@ def install_modal_sdk(timeout_s: float = 180.0) -> dict[str, Any]:
             if uv_bin
             else [sys.executable, "-m", "pip", "install", "modal>=1.0"]
         )
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Quá thời gian cài Modal SDK ({int(timeout_s)}s); thử chạy bằng CLI.") from exc
         if proc.returncode != 0:
-            raw = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+            raw = _ANSI_RE.sub("", ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip())
             tail = " | ".join(ln.strip() for ln in raw.splitlines()[-4:] if ln.strip())
             raise RuntimeError(f"Cài Modal SDK thất bại: {tail or f'exit {proc.returncode}'}")
         importlib.invalidate_caches()
@@ -461,13 +489,20 @@ def verify_modal_token(
 
     modal_cmd = find_modal_cmd()
     t0 = time.monotonic()
-    proc = subprocess.run(
-        [*modal_cmd, "app", "list"],
-        env=_modal_env(clean_tid, clean_tsec),
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-    )
+    try:
+        proc = subprocess.run(
+            [*modal_cmd, "app", "list"],
+            env=_modal_env(clean_tid, clean_tsec),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "error": f"Quá thời gian kiểm tra Modal Token ({int(timeout_s)}s).",
+        }
     ms = round((time.monotonic() - t0) * 1000.0, 1)
     if proc.returncode == 0:
         return {
