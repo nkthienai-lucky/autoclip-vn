@@ -1,0 +1,249 @@
+{
+  "name": "AutoClip-VN 01 — Outbound Events (Verify HMAC, Respond 200, Sheets & Telegram)",
+  "flow": [
+    {
+      "id": 1,
+      "module": "gateway:CustomWebHook",
+      "version": 1,
+      "parameters": {
+        "hook": null,
+        "maxResults": 1
+      },
+      "mapper": {},
+      "metadata": {
+        "designer": {
+          "x": 0,
+          "y": 0,
+          "name": "Nhận Outbound Webhook (Bật Get request headers + JSON pass-through)"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "module": "builtin:BasicRouter",
+      "version": 1,
+      "mapper": null,
+      "metadata": {
+        "designer": {
+          "x": 280,
+          "y": 0
+        }
+      },
+      "routes": [
+        {
+          "flow": [
+            {
+              "id": 3,
+              "module": "gateway:WebhookRespond",
+              "version": 1,
+              "filter": {
+                "name": "Verify HMAC-SHA256 hợp lệ",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{get(1.headers; \"x-autoclip-signature\")}}",
+                      "b": "sha256={{sha256(get(1.headers; \"x-autoclip-timestamp\") + \".\" + 1.value; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>\"; \"text\")}}",
+                      "o": "text:equal"
+                    }
+                  ]
+                ]
+              },
+              "mapper": {
+                "status": "200",
+                "body": "{\"ok\":true}",
+                "headers": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ]
+              },
+              "metadata": {
+                "designer": {
+                  "x": 560,
+                  "y": -140,
+                  "name": "Trả 200 OK ngay"
+                }
+              }
+            },
+            {
+              "id": 4,
+              "module": "json:ParseJSON",
+              "version": 1,
+              "parameters": {
+                "type": ""
+              },
+              "mapper": {
+                "json": "{{1.value}}"
+              },
+              "metadata": {
+                "designer": {
+                  "x": 840,
+                  "y": -140,
+                  "name": "Parse Envelope JSON"
+                }
+              }
+            },
+            {
+              "id": 5,
+              "module": "builtin:BasicRouter",
+              "version": 1,
+              "mapper": null,
+              "metadata": {
+                "designer": {
+                  "x": 1120,
+                  "y": -140
+                }
+              },
+              "routes": [
+                {
+                  "flow": [
+                    {
+                      "id": 6,
+                      "module": "google-sheets:addRow",
+                      "version": 2,
+                      "filter": {
+                        "name": "Sự kiện Job / Post",
+                        "conditions": [
+                          [
+                            {
+                              "a": "{{4.event}}",
+                              "b": "job.done|job.failed|post.published|post.failed",
+                              "o": "text:contain"
+                            }
+                          ]
+                        ]
+                      },
+                      "parameters": {
+                        "__IMTCONN__": null
+                      },
+                      "mapper": {
+                        "from": "drive",
+                        "mode": "select",
+                        "spreadsheetId": "",
+                        "sheetId": "",
+                        "includesHeaders": true,
+                        "tableFirstRow": "A1:Z1",
+                        "values": {
+                          "0": "{{4.id}}",
+                          "1": "{{4.event}}",
+                          "2": "{{4.timestamp}}",
+                          "3": "{{4.data.job_id}}",
+                          "4": "{{4.data.post_id}}",
+                          "5": "{{4.data.title}}",
+                          "6": "{{4.data.status}}",
+                          "7": "{{4.data.video_url}}",
+                          "8": "{{4.data.error}}"
+                        }
+                      },
+                      "metadata": {
+                        "designer": {
+                          "x": 1400,
+                          "y": -260,
+                          "name": "Ghi nhật ký Google Sheets"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "flow": [
+                    {
+                      "id": 7,
+                      "module": "telegram:SendMessage",
+                      "version": 1,
+                      "filter": {
+                        "name": "Thông báo sự kiện quan trọng",
+                        "conditions": [
+                          [
+                            {
+                              "a": "{{4.event}}",
+                              "b": "job.done|job.failed|post.published|post.failed",
+                              "o": "text:contain"
+                            }
+                          ]
+                        ]
+                      },
+                      "parameters": {
+                        "__IMTCONN__": null
+                      },
+                      "mapper": {
+                        "chatId": "<REPLACE_WITH_TELEGRAM_CHAT_ID>",
+                        "text": "📣 AutoClip-VN: {{4.event}}\n• Tiêu đề: {{4.data.title}}\n• Trạng thái: {{4.data.status}}\n• Job #{{4.data.job_id}} | Post #{{4.data.post_id}}\n• Video: {{4.data.video_url}}\n• Lỗi: {{4.data.error}}",
+                        "parseMode": "",
+                        "disableNotification": false
+                      },
+                      "metadata": {
+                        "designer": {
+                          "x": 1400,
+                          "y": -20,
+                          "name": "Báo Telegram"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "flow": [
+            {
+              "id": 8,
+              "module": "gateway:WebhookRespond",
+              "version": 1,
+              "filter": {
+                "name": "Sai chữ ký HMAC",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{get(1.headers; \"x-autoclip-signature\")}}",
+                      "b": "sha256={{sha256(get(1.headers; \"x-autoclip-timestamp\") + \".\" + 1.value; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>\"; \"text\")}}",
+                      "o": "text:notequal"
+                    }
+                  ]
+                ]
+              },
+              "mapper": {
+                "status": "401",
+                "body": "{\"ok\":false,\"error\":\"invalid_signature\"}",
+                "headers": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ]
+              },
+              "metadata": {
+                "designer": {
+                  "x": 560,
+                  "y": 140,
+                  "name": "Trả 401 Invalid Signature"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "instant": true,
+    "version": 1,
+    "scenario": {
+      "roundtrips": 1,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "autoCommitTriggerLast": true,
+      "sequential": false,
+      "confidential": false,
+      "dataloss": false,
+      "dlq": false,
+      "freshVariables": false
+    },
+    "designer": {
+      "orphans": []
+    }
+  }
+}

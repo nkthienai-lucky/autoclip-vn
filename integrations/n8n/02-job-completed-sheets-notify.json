@@ -1,0 +1,247 @@
+{
+  "id": "autoclip-wf-02-events",
+  "name": "AutoClip-VN 02 — Nhận Outbound Webhook (Verify HMAC, Sheets & Telegram)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "autoclip-vn"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "b2a00002-0002-4000-8000-000000000001",
+      "name": "Lưu ý Verify HMAC & Link Video",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -240
+      ],
+      "parameters": {
+        "content": "## AutoClip-VN 02 — Outbound Events\n\n- **Webhook v2 (`rawBody: true`):** Đọc đúng byte gốc bằng `getBinaryDataBuffer(0, 'data')` để verify HMAC-SHA256 (`<= 300s` drift, `timingSafeEqual`).\n- **Trả HTTP 200 ngay lập tức:** Node `Respond 200 OK` chạy **trước** Google Sheets & Telegram để không bao giờ chạm timeout 10 giây của AutoClip dispatcher.\n- **Lưu ý bảo mật `/files/`:** Link `/files/<job_id>/video.mp4` yêu cầu đăng nhập Studio khi máy chủ bật bảo vệ truy cập.",
+        "height": 210,
+        "width": 540,
+        "color": 5
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000002",
+      "name": "Webhook Events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -340,
+        140
+      ],
+      "webhookId": "autoclip-wh-events-02",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "autoclip-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000003",
+      "name": "Verify HMAC & Parse Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        140
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst item = $input.first();\nconst rawHeaders = (item.json && item.json.headers) ? item.json.headers : {};\nconst headers = {};\nfor (const [k, v] of Object.entries(rawHeaders)) {\n  headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;\n}\n\nconst tsRaw = headers['x-autoclip-timestamp'];\nconst sig = headers['x-autoclip-signature'];\nconst secret = $env.AUTOCLIP_WEBHOOK_SECRET || '';\n\nlet rawBuf = null;\nif (item.binary && item.binary.data) {\n  rawBuf = await this.helpers.getBinaryDataBuffer(0, 'data');\n} else if (typeof item.json?.body === 'string') {\n  rawBuf = Buffer.from(item.json.body, 'utf8');\n} else {\n  rawBuf = Buffer.from(JSON.stringify(item.json?.body ?? item.json ?? {}), 'utf8');\n}\n\nlet valid = false;\nlet reason = '';\nconst nowSec = Math.floor(Date.now() / 1000);\n\nif (!secret) {\n  reason = 'missing_env_secret';\n} else if (typeof tsRaw !== 'string' || !/^\\d+$/.test(tsRaw)) {\n  reason = 'invalid_timestamp';\n} else if (Math.abs(nowSec - Number(tsRaw)) > 300) {\n  reason = 'timestamp_expired';\n} else if (typeof sig !== 'string' || !/^sha256=[0-9a-f]{64}$/i.test(sig)) {\n  reason = 'invalid_signature_format';\n} else {\n  const msgBuf = Buffer.concat([Buffer.from(tsRaw + '.', 'utf8'), rawBuf]);\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(msgBuf).digest('hex');\n  const expectedBuf = Buffer.from(expected, 'utf8');\n  const sigBuf = Buffer.from(sig.toLowerCase(), 'utf8');\n  if (\n    Buffer.byteLength(sig) === Buffer.byteLength(expected) &&\n    sigBuf.length === expectedBuf.length &&\n    crypto.timingSafeEqual(expectedBuf, sigBuf)\n  ) {\n    valid = true;\n  } else {\n    reason = 'signature_mismatch';\n  }\n}\n\nif (!valid) {\n  return [{ json: { valid: false, reason } }];\n}\n\nlet envelope = {};\ntry {\n  envelope = JSON.parse(rawBuf.toString('utf8'));\n} catch (err) {\n  return [{ json: { valid: false, reason: 'invalid_json' } }];\n}\n\nconst data = (envelope && typeof envelope.data === 'object' && envelope.data) ? envelope.data : {};\nconst baseUrl = ($env.AUTOCLIP_PUBLIC_URL || $env.AUTOCLIP_BASE_URL || 'http://127.0.0.1:8765').replace(/\\/+$/, '');\nconst videoUrl = data.video_url ? `${baseUrl}${data.video_url}` : '';\nconst coverUrl = data.cover_url ? `${baseUrl}${data.cover_url}` : '';\nconst exportUrl = data.export_url ? `${baseUrl}${data.export_url}` : '';\n\nconst eventName = String(envelope.event || headers['x-autoclip-event'] || 'unknown');\nconst lines = [`📣 Sự kiện AutoClip: ${eventName}`];\nif (data.job_id !== undefined) lines.push(`• Job #${data.job_id} (${data.kind || ''}) — ${data.status || ''}`);\nif (data.post_id !== undefined) lines.push(`• Post #${data.post_id} (${data.platform || ''}) — ${data.status || ''}`);\nif (data.title) lines.push(`• Tiêu đề: ${data.title}`);\nif (data.hook) lines.push(`• Hook: ${data.hook}`);\nif (videoUrl) lines.push(`• Video (cần đăng nhập Studio nếu bật xác thực): ${videoUrl}`);\nif (exportUrl) lines.push(`• Export ZIP: ${exportUrl}`);\nif (data.remote_url) lines.push(`• Link đăng: ${data.remote_url}`);\nif (data.error) lines.push(`• Lỗi: ${data.error}`);\n\nreturn [{\n  json: {\n    valid: true,\n    reason: '',\n    delivery_id: envelope.id || headers['x-autoclip-delivery'] || '',\n    event: eventName,\n    timestamp: envelope.timestamp || Number(tsRaw),\n    job_id: data.job_id ?? '',\n    post_id: data.post_id ?? '',\n    kind: data.kind || data.platform || '',\n    title: data.title || '',\n    status: data.status || '',\n    elapsed: data.elapsed ?? '',\n    video_url: videoUrl,\n    cover_url: coverUrl,\n    export_url: exportUrl,\n    error: data.error || '',\n    summary_text: lines.join('\\n'),\n    data,\n  },\n}];"
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000004",
+      "name": "Chữ ký hợp lệ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        180,
+        140
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-valid-hmac",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000005",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        40
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, event: $json.event, delivery_id: $json.delivery_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000006",
+      "name": "Respond 401 Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        280
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.reason || 'unauthorized' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000007",
+      "name": "Ghi Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        -60
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GOOGLE_SHEETS_ID || '' }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "AutoClipEvents"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "delivery_id": "={{ $json.delivery_id }}",
+            "event": "={{ $json.event }}",
+            "timestamp": "={{ $json.timestamp }}",
+            "job_id": "={{ $json.job_id }}",
+            "post_id": "={{ $json.post_id }}",
+            "kind": "={{ $json.kind }}",
+            "title": "={{ $json.title }}",
+            "status": "={{ $json.status }}",
+            "video_url": "={{ $json.video_url }}",
+            "error": "={{ $json.error }}"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b2a00002-0002-4000-8000-000000000008",
+      "name": "Báo Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        140
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '' }}",
+        "text": "={{ $json.summary_text }}",
+        "additionalFields": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Events": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & Parse Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & Parse Envelope": {
+      "main": [
+        [
+          {
+            "node": "Chữ ký hợp lệ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chữ ký hợp lệ?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 200 OK": {
+      "main": [
+        [
+          {
+            "node": "Ghi Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Báo Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

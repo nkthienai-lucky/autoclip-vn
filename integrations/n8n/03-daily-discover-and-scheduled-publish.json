@@ -1,0 +1,392 @@
+{
+  "id": "autoclip-wf-03-cron",
+  "name": "AutoClip-VN 03 — Cron Săn nguồn 08:00 & Đăng bài hẹn giờ (5 phút)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "autoclip-vn"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "b3a00003-0003-4000-8000-000000000001",
+      "name": "Lưu ý Cron & 1 Bot Telegram",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -380,
+        -260
+      ],
+      "parameters": {
+        "content": "## AutoClip-VN 03 — Cron Tự động hoá\n\n- **Nhánh trên (5 phút/lần):** Gọi `publish_due_posts` với `idempotency_key` theo cửa sổ 5 phút và timeout `120000` ms.\n- **Nhánh dưới (08:00 mỗi ngày):** Gọi `discover` (timeout `120000` ms), lọc top 5 ứng viên `pending` và gửi tóm tắt về Telegram kèm link tab *Tìm nguồn* trên Studio.\n- **Lưu ý Telegram:** Mỗi bot chỉ đăng ký được 1 webhook (nằm ở Workflow 1). Workflow 3 chỉ dùng `Send Message` (không thêm Telegram Trigger thứ 2).",
+        "height": 210,
+        "width": 560,
+        "color": 6
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000002",
+      "name": "Schedule 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -340,
+        20
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000003",
+      "name": "Sign publish_due_posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        20
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst nowSec = Math.floor(Date.now() / 1000);\nconst bucket = Math.floor(nowSec / 300);\nconst idempotency_key = `cron-publish-due-${bucket}`;\nconst bodyObj = {\n  action: 'publish_due_posts',\n  idempotency_key,\n  payload: { limit: 5 },\n};\nconst rawBody = JSON.stringify(bodyObj);\nconst secret = $env.AUTOCLIP_INBOUND_SECRET || '';\nif (!secret) {\n  throw new Error('Thiếu biến môi trường AUTOCLIP_INBOUND_SECRET');\n}\nconst ts = String(nowSec);\nconst sig = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + rawBody, 'utf8').digest('hex');\n\nreturn [{ json: { rawBody, ts, sig, idempotency_key } }];"
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000004",
+      "name": "Call publish_due_posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        180,
+        20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.AUTOCLIP_BASE_URL || 'http://host.docker.internal:8765').replace(/\\/+$/, '') + '/api/webhooks/trigger' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-AutoClip-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-AutoClip-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000005",
+      "name": "Có bài đăng hoặc lỗi?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-pub-res",
+              "leftValue": "={{ ($json.published_ids?.length || 0) + ($json.failed?.length || 0) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000006",
+      "name": "Telegram Publish Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        700,
+        20
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '' }}",
+        "text": "={{ '📤 AutoClip Đăng bài hẹn giờ:\\n• Đã đăng: ' + (($json.published_ids || []).join(', ') || '0') + '\\n• Bỏ qua (race): ' + (($json.skipped_ids || []).join(', ') || '0') + '\\n• Lỗi: ' + (($json.failed || []).map(f => '#' + f.post_id + ': ' + f.error).join('; ') || 'Không') }}",
+        "additionalFields": {}
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000007",
+      "name": "Daily 08:00 Discover",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -340,
+        280
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000008",
+      "name": "Sign Daily Discover",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        280
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst nowSec = Math.floor(Date.now() / 1000);\nconst dayStr = new Date(nowSec * 1000).toISOString().slice(0, 10);\nconst topic = ($env.AUTOCLIP_DISCOVER_TOPIC || 'nhạc chill acoustic việt').trim();\nconst idempotency_key = `cron-discover-${dayStr}`;\nconst bodyObj = {\n  action: 'discover',\n  idempotency_key,\n  payload: { topic, per_query: 10 },\n};\nconst rawBody = JSON.stringify(bodyObj);\nconst secret = $env.AUTOCLIP_INBOUND_SECRET || '';\nif (!secret) {\n  throw new Error('Thiếu biến môi trường AUTOCLIP_INBOUND_SECRET');\n}\nconst ts = String(nowSec);\nconst sig = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + rawBody, 'utf8').digest('hex');\n\nreturn [{ json: { rawBody, ts, sig, idempotency_key } }];"
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000009",
+      "name": "Call discover",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        180,
+        280
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.AUTOCLIP_BASE_URL || 'http://host.docker.internal:8765').replace(/\\/+$/, '') + '/api/webhooks/trigger' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-AutoClip-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-AutoClip-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000010",
+      "name": "Filter Pending Top 5",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        280
+      ],
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nconst candidates = Array.isArray(res.candidates) ? res.candidates : [];\nconst pendingTop5 = candidates.filter(c => c.status === 'pending').slice(0, 5);\nconst studioUrl = ($env.AUTOCLIP_PUBLIC_URL || $env.AUTOCLIP_BASE_URL || 'http://127.0.0.1:8765').replace(/\\/+$/, '');\n\nconst lines = pendingTop5.map((c, idx) => {\n  const score = (c.score !== undefined && c.score !== null) ? Number(c.score).toFixed(2) : '-';\n  return `${idx + 1}. [${score}] ${c.title || c.url} (ID #${c.id})`;\n});\n\nconst summary_text = pendingTop5.length\n  ? `🔎 Săn nguồn sáng nay (Discovery #${res.id || ''}):\\n` + lines.join('\\n') + `\\n\\n👉 Mở Studio tab Tìm nguồn để duyệt bản quyền: ${studioUrl}/#discover`\n  : '';\n\nreturn [{\n  json: {\n    discovery_id: res.id || null,\n    count: pendingTop5.length,\n    pendingTop5,\n    summary_text,\n  },\n}];"
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000011",
+      "name": "Có nguồn chờ duyệt?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        680,
+        280
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-disc-count",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b3a00003-0003-4000-8000-000000000012",
+      "name": "Telegram Discover Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        920,
+        280
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ ($env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '' }}",
+        "text": "={{ $json.summary_text }}",
+        "additionalFields": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Sign publish_due_posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign publish_due_posts": {
+      "main": [
+        [
+          {
+            "node": "Call publish_due_posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call publish_due_posts": {
+      "main": [
+        [
+          {
+            "node": "Có bài đăng hoặc lỗi?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Có bài đăng hoặc lỗi?": {
+      "main": [
+        [
+          {
+            "node": "Telegram Publish Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Daily 08:00 Discover": {
+      "main": [
+        [
+          {
+            "node": "Sign Daily Discover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Daily Discover": {
+      "main": [
+        [
+          {
+            "node": "Call discover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call discover": {
+      "main": [
+        [
+          {
+            "node": "Filter Pending Top 5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Pending Top 5": {
+      "main": [
+        [
+          {
+            "node": "Có nguồn chờ duyệt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Có nguồn chờ duyệt?": {
+      "main": [
+        [
+          {
+            "node": "Telegram Discover Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  }
+}

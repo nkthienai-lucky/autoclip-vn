@@ -1801,4 +1801,346 @@ def test_docker_compose_dockerfile_and_tunnel_script_constraints(tmp_path: Path)
     assert "tunnel --url http://127.0.0.1:5678" in cf_log.read_text(encoding="utf-8")
 
 
+# ---------- Task 7: n8n Workflows & Make.com Free Blueprints Schema + HMAC Parity ----------
+
+
+def test_n8n_workflows_schema_and_security():
+    root = Path(__file__).resolve().parents[1]
+    n8n_dir = root / "integrations" / "n8n"
+    expected_files = (
+        "01-telegram-ai-agent-trigger.json",
+        "02-job-completed-sheets-notify.json",
+        "03-daily-discover-and-scheduled-publish.json",
+    )
+    assert (n8n_dir / "README.md").is_file()
+
+    seen_wf_ids: set[str] = set()
+    seen_webhook_ids: set[str] = set()
+    workflows: dict[str, dict] = {}
+
+    for fname in expected_files:
+        fpath = n8n_dir / fname
+        assert fpath.is_file(), f"Missing {fpath}"
+        raw_text = fpath.read_text(encoding="utf-8")
+
+        # Security: no $vars (paid feature), no AUTOCLIP_TOKEN, no hardcoded hex secrets
+        assert "$vars" not in raw_text, f"$vars forbidden in {fname}"
+        assert "AUTOCLIP_TOKEN" not in raw_text, f"AUTOCLIP_TOKEN forbidden in {fname}"
+        assert not re.search(r"sha256=[0-9a-f]{64}", raw_text), f"Hardcoded signature in {fname}"
+
+        wf = json.loads(raw_text)
+        assert isinstance(wf, dict)
+        assert isinstance(wf.get("id"), str) and wf["id"].strip()
+        assert wf["id"] not in seen_wf_ids
+        seen_wf_ids.add(wf["id"])
+        assert isinstance(wf.get("name"), str) and wf["name"].strip()
+        assert wf.get("active") is False
+        assert wf.get("settings", {}).get("executionOrder") == "v1"
+        assert isinstance(wf.get("connections"), dict)
+        nodes = wf.get("nodes")
+        assert isinstance(nodes, list) and nodes
+
+        node_names: set[str] = set()
+        for node in nodes:
+            assert isinstance(node.get("id"), str) and node["id"].strip()
+            assert isinstance(node.get("name"), str) and node["name"].strip()
+            node_names.add(node["name"])
+            assert isinstance(node.get("type"), str) and node["type"].strip()
+            assert isinstance(node.get("typeVersion"), (int, float))
+            assert isinstance(node.get("position"), list) and len(node["position"]) == 2
+            assert isinstance(node.get("parameters"), dict)
+            if node["type"] == "n8n-nodes-base.webhook":
+                wh_id = node.get("webhookId")
+                assert isinstance(wh_id, str) and wh_id.strip(), f"Missing webhookId in {fname}"
+                assert wh_id not in seen_webhook_ids, f"Duplicate webhookId {wh_id}"
+                seen_webhook_ids.add(wh_id)
+
+        # Every connection key references a valid node name
+        for src_name, branches in wf["connections"].items():
+            assert src_name in node_names
+            for outputs in branches.values():
+                for group in outputs:
+                    for edge in group:
+                        assert edge["node"] in node_names
+
+        workflows[fname] = wf
+
+    # Workflow 1: dual entry (disabled Telegram Trigger + active /webhook/autoclip-intake), HMAC + concept rules
+    wf1 = workflows["01-telegram-ai-agent-trigger.json"]
+    wf1_nodes = {n["name"]: n for n in wf1["nodes"]}
+    tg_triggers = [n for n in wf1["nodes"] if n["type"] == "n8n-nodes-base.telegramTrigger"]
+    assert len(tg_triggers) == 1
+    assert tg_triggers[0].get("disabled") is True
+
+    wh1_nodes = [n for n in wf1["nodes"] if n["type"] == "n8n-nodes-base.webhook"]
+    assert len(wh1_nodes) == 1
+    assert wh1_nodes[0].get("disabled") is not True
+    assert wh1_nodes[0]["parameters"].get("path") == "autoclip-intake"
+    assert wh1_nodes[0]["parameters"].get("httpMethod") == "POST"
+
+    wf1_codes = [n for n in wf1["nodes"] if n["type"] == "n8n-nodes-base.code"]
+    wf1_js = "\n".join(n["parameters"].get("jsCode", "") for n in wf1_codes)
+    for token in (
+        "$env.AUTOCLIP_INBOUND_SECRET",
+        "$env.TELEGRAM_ALLOWED_CHAT_IDS",
+        "idempotency_key",
+        "X-AutoClip-Timestamp",
+        "X-AutoClip-Signature",
+        "sha256=",
+        "notcao",
+        "lyricvideo",
+        "sources",
+    ):
+        assert token in wf1_js, f"Missing {token!r} in Workflow 1 Code nodes"
+
+    wf1_http = [n for n in wf1["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
+    assert any(
+        "$env.AUTOCLIP_BASE_URL" in str(n["parameters"].get("url", ""))
+        and "/api/webhooks/trigger" in str(n["parameters"].get("url", ""))
+        for n in wf1_http
+    )
+
+    # Workflow 2: Webhook v2 rawBody + getBinaryDataBuffer + timingSafeEqual + Respond 200 BEFORE Sheets/Telegram
+    wf2 = workflows["02-job-completed-sheets-notify.json"]
+    wh2_nodes = [n for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.webhook"]
+    assert len(wh2_nodes) == 1
+    wh2 = wh2_nodes[0]
+    assert wh2["typeVersion"] >= 2
+    assert wh2["parameters"].get("path") == "autoclip-events"
+    assert wh2["parameters"].get("httpMethod") == "POST"
+    assert wh2["parameters"].get("responseMode") == "responseNode"
+    assert wh2["parameters"].get("options", {}).get("rawBody") is True
+
+    wf2_codes = [n for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.code"]
+    wf2_js = "\n".join(n["parameters"].get("jsCode", "") for n in wf2_codes)
+    for token in (
+        "getBinaryDataBuffer(0, 'data')",
+        "x-autoclip-timestamp",
+        "x-autoclip-signature",
+        "300",
+        "/^sha256=[0-9a-f]{64}$/i",
+        "Buffer.byteLength",
+        "crypto.timingSafeEqual",
+        "$env.AUTOCLIP_WEBHOOK_SECRET",
+        "$env.AUTOCLIP_PUBLIC_URL",
+        "$env.AUTOCLIP_BASE_URL",
+    ):
+        assert token in wf2_js, f"Missing {token!r} in Workflow 2 Code nodes"
+
+    wf2_by_name = {n["name"]: n for n in wf2["nodes"]}
+    respond_nodes = [n for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.respondToWebhook"]
+    assert len(respond_nodes) >= 2
+    resp_200 = next(
+        n for n in respond_nodes
+        if str(n["parameters"].get("options", {}).get("responseCode", 200)) == "200"
+        or "200" in n["name"]
+    )
+    resp_401 = next(
+        n for n in respond_nodes
+        if str(n["parameters"].get("options", {}).get("responseCode", "")) == "401"
+    )
+    assert resp_401["parameters"]["options"]["responseCode"] == 401
+
+    # Graph check: Respond 200 must execute BEFORE Google Sheets and Telegram (and be reachable without them)
+    conns2 = wf2["connections"]
+
+    def downstream_of(start_name: str, blocked: set[str] | None = None) -> set[str]:
+        visited: set[str] = set()
+        stack = [start_name]
+        while stack:
+            cur = stack.pop()
+            if cur in visited or (blocked and cur in blocked):
+                continue
+            visited.add(cur)
+            for out_groups in conns2.get(cur, {}).values():
+                for grp in out_groups:
+                    for edge in grp:
+                        stack.append(edge["node"])
+        return visited
+
+    slow_nodes = {
+        n["name"]
+        for n in wf2["nodes"]
+        if n["type"] in ("n8n-nodes-base.googleSheets", "n8n-nodes-base.telegram")
+    }
+    assert len(slow_nodes) >= 2
+    reach_without_slow = downstream_of(wh2["name"], blocked=slow_nodes)
+    assert resp_200["name"] in reach_without_slow
+    reach_after_200 = downstream_of(resp_200["name"])
+    assert slow_nodes.issubset(reach_after_200)
+    assert any("/files/" in str(n.get("parameters", {}).get("content", "")) for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.stickyNote")
+
+    # Workflow 3: 5-min publish_due_posts + 08:00 discover crons, 120000 ms timeout
+    wf3 = workflows["03-daily-discover-and-scheduled-publish.json"]
+    sched_nodes = [n for n in wf3["nodes"] if n["type"] == "n8n-nodes-base.scheduleTrigger"]
+    assert len(sched_nodes) == 2
+    sched_dump = json.dumps(sched_nodes)
+    assert "minutes" in sched_dump
+    assert '"minutesInterval": 5' in sched_dump
+    assert '"triggerAtHour": 8' in sched_dump
+
+    wf3_http = [n for n in wf3["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
+    assert len(wf3_http) >= 2
+    for req_node in wf3_http:
+        assert req_node["parameters"].get("options", {}).get("timeout") == 120000
+        assert "/api/webhooks/trigger" in str(req_node["parameters"].get("url", ""))
+
+    wf3_js = "\n".join(n["parameters"].get("jsCode", "") for n in wf3["nodes"] if n["type"] == "n8n-nodes-base.code")
+    for token in (
+        "publish_due_posts",
+        "discover",
+        "c.status === 'pending'",
+        ".slice(0, 5)",
+        "$env.AUTOCLIP_INBOUND_SECRET",
+    ):
+        assert token in wf3_js, f"Missing {token!r} in Workflow 3 Code nodes"
+
+
+def test_make_blueprints_schema_and_hmac_parity(api_env):
+    import hmac
+    from autoclip_vn.webhooks import dispatcher
+
+    root = Path(__file__).resolve().parents[1]
+    make_dir = root / "integrations" / "make"
+    bp_files = (
+        "01-outbound-events-sheets-telegram.blueprint.json",
+        "02-inbound-trigger-create-job.blueprint.json",
+    )
+
+    readme_path = make_dir / "README.md"
+    assert readme_path.is_file()
+    readme_text = readme_path.read_text(encoding="utf-8")
+    for expected_doc in ("1.000", "2 active", "15", "5 MB", "512 MB", "7 ngày"):
+        assert expected_doc in readme_text, f"Missing Make Free limit note {expected_doc!r}"
+
+    def _collect_modules(flow_list: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        for mod in flow_list:
+            out.append(mod)
+            for route in mod.get("routes", []):
+                out.extend(_collect_modules(route.get("flow", [])))
+        return out
+
+    blueprints: dict[str, dict] = {}
+    for fname in bp_files:
+        fpath = make_dir / fname
+        assert fpath.is_file(), f"Missing {fpath}"
+        raw_text = fpath.read_text(encoding="utf-8")
+        assert "$vars" not in raw_text
+        assert "AUTOCLIP_TOKEN" not in raw_text
+        assert not re.search(r"sha256=[0-9a-f]{64}", raw_text)
+
+        bp = json.loads(raw_text)
+        assert isinstance(bp.get("name"), str) and bp["name"].strip()
+        assert isinstance(bp.get("flow"), list) and bp["flow"]
+        meta = bp.get("metadata")
+        assert isinstance(meta, dict) and meta.get("version") == 1
+        assert isinstance(meta.get("scenario"), dict)
+
+        mods = _collect_modules(bp["flow"])
+        mod_names = [m["module"] for m in mods]
+        assert not any(
+            m.startswith("code:") or "custom-js" in m or "python" in m for m in mod_names
+        ), f"Paid code module forbidden in {fname}"
+
+        def _collect_strings(obj) -> list[str]:
+            if isinstance(obj, str):
+                return [obj]
+            if isinstance(obj, list):
+                return [s for item in obj for s in _collect_strings(item)]
+            if isinstance(obj, dict):
+                return [s for v in obj.values() for s in _collect_strings(v)]
+            return []
+
+        all_strings = "\n".join(_collect_strings(bp))
+        assert "sha256(" in all_strings and '"hex"' in all_strings and '"text"' in all_strings
+        assert "sha256=" in all_strings
+        blueprints[fname] = bp
+
+    bp1_mods = [m["module"] for m in _collect_modules(blueprints["01-outbound-events-sheets-telegram.blueprint.json"]["flow"])]
+    assert "gateway:CustomWebHook" in bp1_mods
+    assert "builtin:BasicRouter" in bp1_mods
+    assert "gateway:WebhookRespond" in bp1_mods
+    assert "json:ParseJSON" in bp1_mods
+    assert any(m.startswith("google-sheets:") for m in bp1_mods)
+    assert any(m.startswith("telegram:") for m in bp1_mods)
+
+    bp2_mods = [m["module"] for m in _collect_modules(blueprints["02-inbound-trigger-create-job.blueprint.json"]["flow"])]
+    assert "gateway:CustomWebHook" in bp2_mods
+    assert "util:SetMultipleVariables" in bp2_mods
+    assert "http:ActionSendData" in bp2_mods
+    assert "gateway:WebhookRespond" in bp2_mods
+    bp2_http = next(m for m in _collect_modules(blueprints["02-inbound-trigger-create-job.blueprint.json"]["flow"]) if m["module"] == "http:ActionSendData")
+    assert "/api/webhooks/trigger" in str(bp2_http.get("mapper", {}).get("url", ""))
+
+    # Live HMAC parity matching Make's built-in sha256(ts + "." + body; "hex"; secret; "text")
+    def make_sha256_hex(text: str, secret: str) -> str:
+        return hmac.new(secret.encode("utf-8"), text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    client, _data_dir, _appmod = api_env
+    inbound_secret = "make-inbound-secret-0123456789"
+    settings.save({"webhook": {"inbound_secret": inbound_secret}})
+
+    body_str = json.dumps(
+        {
+            "action": "create_job",
+            "idempotency_key": "make-bp2-test-key-1",
+            "payload": {"kind": "chorus", "sources": ["ytsearch1:nhac tre"]},
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    ts_str = str(int(time.time()))
+    make_sig = "sha256=" + make_sha256_hex(f"{ts_str}.{body_str}", inbound_secret)
+    r_in = client.post(
+        "/api/webhooks/trigger",
+        content=body_str.encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-AutoClip-Timestamp": ts_str,
+            "X-AutoClip-Signature": make_sig,
+        },
+    )
+    assert r_in.status_code == 200, r_in.text
+    assert r_in.json()["ok"] is True
+    assert len(r_in.json()["ids"]) == 1
+
+    # Replay same idempotency_key with fresh ts + Make signature -> X-Idempotent-Replay: true
+    ts_str2 = str(int(ts_str) + 1)
+    make_sig2 = "sha256=" + make_sha256_hex(f"{ts_str2}.{body_str}", inbound_secret)
+    r_rep = client.post(
+        "/api/webhooks/trigger",
+        content=body_str.encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-AutoClip-Timestamp": ts_str2,
+            "X-AutoClip-Signature": make_sig2,
+        },
+    )
+    assert r_rep.status_code == 200
+    assert r_rep.headers.get("x-idempotent-replay") == "true"
+
+    # Outbound parity: Make verification formula matches dispatcher.send_delivery() signed headers
+    out_secret = "make-outbound-secret-0123456789"
+    wh = create_webhook("make-out", "https://hook.eu2.make.com/test123", ["job.done"], secret=out_secret)
+    captured: list[tuple[dict[str, str], bytes]] = []
+
+    def cap_handler(req: httpx.Request) -> httpx.Response:
+        captured.append(({k.lower(): v for k, v in req.headers.items()}, req.content))
+        return httpx.Response(200, json={"ok": True})
+
+    did = enqueue_event("job.done", {"job_id": 77, "status": "done"})[0]
+    row = [r for r in claim_due(limit=10) if r["id"] == did][0]
+    res = dispatcher.send_delivery(row, transport=httpx.MockTransport(cap_handler))
+    assert res["status"] == "delivered"
+    assert len(captured) == 1
+    out_hdrs, out_bytes = captured[0]
+    expected_make_sig = "sha256=" + make_sha256_hex(
+        f"{out_hdrs['x-autoclip-timestamp']}.{out_bytes.decode('utf-8')}",
+        out_secret,
+    )
+    assert out_hdrs["x-autoclip-signature"] == expected_make_sig
+
+
+
 

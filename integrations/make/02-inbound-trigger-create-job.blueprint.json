@@ -1,0 +1,155 @@
+{
+  "name": "AutoClip-VN 02 — Inbound Trigger (Sign HMAC & Create Job)",
+  "flow": [
+    {
+      "id": 1,
+      "module": "gateway:CustomWebHook",
+      "version": 1,
+      "parameters": {
+        "hook": null,
+        "maxResults": 1
+      },
+      "mapper": {},
+      "metadata": {
+        "designer": {
+          "x": 0,
+          "y": 0,
+          "name": "Nhận yêu cầu tạo clip (Form / App ngoài)"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "module": "util:SetMultipleVariables",
+      "version": 1,
+      "mapper": {
+        "variables": [
+          {
+            "name": "ts",
+            "value": "{{formatDate(now; \"X\")}}"
+          },
+          {
+            "name": "raw_body",
+            "value": "{\"action\":\"create_job\",\"idempotency_key\":\"{{ifempty(1.idempotency_key; \"make-\" + formatDate(now; \"X\"))}}\",\"payload\":{\"kind\":\"{{ifempty(1.kind; \"chorus\")}}\",\"sources\":[\"{{1.source_url}}\"]}}"
+          }
+        ],
+        "scope": "roundtrip"
+      },
+      "metadata": {
+        "designer": {
+          "x": 280,
+          "y": 0,
+          "name": "Dựng timestamp & raw JSON body"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "module": "util:SetMultipleVariables",
+      "version": 1,
+      "mapper": {
+        "variables": [
+          {
+            "name": "signature",
+            "value": "sha256={{sha256(2.ts + \".\" + 2.raw_body; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>\"; \"text\")}}"
+          }
+        ],
+        "scope": "roundtrip"
+      },
+      "metadata": {
+        "designer": {
+          "x": 560,
+          "y": 0,
+          "name": "Tính chữ ký HMAC-SHA256"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "module": "http:ActionSendData",
+      "version": 3,
+      "parameters": {
+        "handleErrors": false,
+        "useNewZLibDeCompress": true
+      },
+      "mapper": {
+        "url": "https://<REPLACE_WITH_CLOUDFLARED_TUNNEL_HOST>/api/webhooks/trigger",
+        "method": "post",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "name": "X-AutoClip-Timestamp",
+            "value": "{{2.ts}}"
+          },
+          {
+            "name": "X-AutoClip-Signature",
+            "value": "{{3.signature}}"
+          }
+        ],
+        "qs": [],
+        "bodyType": "raw",
+        "contentType": "application/json",
+        "data": "{{2.raw_body}}",
+        "parseResponse": true,
+        "timeout": 120,
+        "shareCookies": false,
+        "rejectUnauthorized": true,
+        "followRedirect": true,
+        "useQuerystring": false,
+        "gzip": true,
+        "useMtls": false,
+        "ca": ""
+      },
+      "metadata": {
+        "designer": {
+          "x": 840,
+          "y": 0,
+          "name": "POST /api/webhooks/trigger (create_job)"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "module": "gateway:WebhookRespond",
+      "version": 1,
+      "mapper": {
+        "status": "200",
+        "body": "{{4.data}}",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ]
+      },
+      "metadata": {
+        "designer": {
+          "x": 1120,
+          "y": 0,
+          "name": "Trả kết quả job_ids"
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "instant": true,
+    "version": 1,
+    "scenario": {
+      "roundtrips": 1,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "autoCommitTriggerLast": true,
+      "sequential": false,
+      "confidential": false,
+      "dataloss": false,
+      "dlq": false,
+      "freshVariables": false
+    },
+    "designer": {
+      "orphans": []
+    }
+  }
+}
