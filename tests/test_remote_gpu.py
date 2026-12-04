@@ -375,3 +375,24 @@ def test_kaggle_api_auth_script_and_callback(isolated_data: Path, monkeypatch: p
     r_kstop = stc.post(f"/api/remote-gpu/kaggle/stop/{pid}")
     assert r_kstop.status_code == 200
     assert r_kstop.json()["profiles"][0]["launch_state"] == "stopped"
+
+
+def test_public_tunnel_falls_back_from_cloudflared_429(monkeypatch: pytest.MonkeyPatch):
+    class DummyProc:
+        def poll(self):
+            return None
+
+    monkeypatch.delenv("AUTOCLIP_TUNNEL_PROVIDER", raising=False)
+    monkeypatch.setattr(
+        gpu_worker,
+        "start_cloudflared_tunnel",
+        lambda port, timeout=15.0: (_ for _ in ()).throw(RuntimeError("status 429")),
+    )
+    monkeypatch.setattr(
+        gpu_worker,
+        "start_localhost_run_tunnel",
+        lambda port, timeout=20.0: (DummyProc(), "https://abc123.lhr.life"),
+    )
+    proc, url = gpu_worker.start_public_tunnel(8765)
+    assert isinstance(proc, DummyProc)
+    assert url == "https://abc123.lhr.life"

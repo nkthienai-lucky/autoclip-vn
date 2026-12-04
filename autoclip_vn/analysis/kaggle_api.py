@@ -82,6 +82,8 @@ if not os.path.isdir(REPO_DIR):
     run(f"git clone --depth 1 {{CFG['repo_url']}} {{REPO_DIR}}")
 else:
     run(f"git -C {{REPO_DIR}} pull --ff-only || true")
+if not shutil.which("ssh"):
+    run("apt-get -qq update && apt-get -qq install -y openssh-client >/dev/null || true")
 
 os.chdir(REPO_DIR)
 run('export PATH="$HOME/.local/bin:$PATH"; command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh')
@@ -100,7 +102,7 @@ os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = "1"
 os.environ["AUTOCLIP_WORKER_IDLE_MIN"] = str(cfg["idle_minutes"])
 gpu_worker.start_idle_watchdog()
 
-t_proc, public_url = gpu_worker.start_cloudflared_tunnel(8765)
+t_proc, public_url = gpu_worker.start_public_tunnel(8765)
 dev, gpu_name = gpu_worker._detect_gpu_info()
 
 server = uvicorn.Server(uvicorn.Config(gpu_worker.worker_app, host="0.0.0.0", port=8765, log_level="info"))
@@ -354,7 +356,7 @@ def launch_kaggle_profile(
 
     try:
         srv, port, done_ev = _start_callback_server(profile_id, callback_secret, _on_ready)
-        t_proc, cb_public_url = gpu_worker.start_cloudflared_tunnel(port)
+        t_proc, cb_public_url = gpu_worker.start_public_tunnel(port)
         cb_url = f"{cb_public_url.rstrip('/')}/cb/{profile_id}"
         script_text = build_worker_script(
             callback_url=cb_url,

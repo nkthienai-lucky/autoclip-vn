@@ -232,7 +232,7 @@ def ensure_cloudflared() -> str:
     return str(dest)
 
 
-def start_cloudflared_tunnel(port: int, timeout: float = 30.0) -> tuple[subprocess.Popen[str], str]:
+def start_cloudflared_tunnel(port: int, timeout: float = 15.0) -> tuple[subprocess.Popen[str], str]:
     """Khởi động Cloudflare Quick Tunnel trỏ về 127.0.0.1:port và trả về (process, https_url)."""
     bin_path = ensure_cloudflared()
     proc = subprocess.Popen(
@@ -244,15 +244,94 @@ def start_cloudflared_tunnel(port: int, timeout: float = 30.0) -> tuple[subproce
     )
     found_url: list[str] = []
     recent_lines: list[str] = []
+    failed: list[str] = []
     done = threading.Event()
 
     def _reader() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
-            recent_lines.append(line.rstrip())
+            s = line.rstrip()
+            recent_lines.append(s)
             if len(recent_lines) > 30:
                 recent_lines.pop(0)
             m = _CLOUDFLARE_URL_RE.search(line)
+            if m and not found_url:
+                found_url.append(m.group(0))
+                done.set()
+            elif not found_url and ("provisioning failed" in s.lower() or "status 429" in s):
+                failed.append(s)
+                done.set()
+
+    threading.Thread(target=_reader, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while not done.is_set() and time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.15)
+
+    if not found_url:
+        proc.terminate()
+        tail = "\n".join(recent_lines[-8:])
+        raise RuntimeError(f"Cloudflare Quick Tunnel thất bại ({failed[0] if failed else 'timeout'}).\n{tail}")
+    return proc, found_url[0]
+
+
+_LHR_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.lhr\.life")
+
+
+def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[str], str]:
+    """Khởi động HTTPS tunnel dự phòng qua `ssh nokey@localhost.run -- --output json`."""
+    import json
+
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        raise RuntimeError("Thiếu `ssh` để mở tunnel dự phòng localhost.run.")
+    cmd = [
+        ssh_bin,
+        "-T",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=20",
+        "-o", "ServerAliveCountMax=3",
+        "-R", f"80:127.0.0.1:{port}",
+        "nokey@localhost.run",
+        "--",
+        "--output", "json",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+    found_url: list[str] = []
+    recent_lines: list[str] = []
+    done = threading.Event()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            s = line.strip()
+            if s:
+                recent_lines.append(s)
+                if len(recent_lines) > 25:
+                    recent_lines.pop(0)
+            if not found_url and s.startswith("{"):
+                try:
+                    ev = json.loads(s)
+                    addr = str((ev.get("data") or {}).get("address") or "").strip()
+                    if addr and not addr.startswith("admin."):
+                        url = addr if addr.startswith("https://") else f"https://{addr}"
+                        found_url.append(url)
+                        done.set()
+                        continue
+                except Exception:
+                    pass
+            m = _LHR_URL_RE.search(line)
             if m and not found_url:
                 found_url.append(m.group(0))
                 done.set()
@@ -262,10 +341,30 @@ def start_cloudflared_tunnel(port: int, timeout: float = 30.0) -> tuple[subproce
     while not done.is_set() and time.monotonic() < deadline:
         if proc.poll() is not None:
             break
-        time.sleep(0.2)
+        time.sleep(0.15)
 
     if not found_url:
         proc.terminate()
         tail = "\n".join(recent_lines[-8:])
-        raise RuntimeError(f"Không lấy được link trycloudflare.com sau {timeout:.0f}s.\n{tail}")
+        raise RuntimeError(f"Không lấy được link localhost.run sau {timeout:.0f}s.\n{tail}")
     return proc, found_url[0]
+
+
+def start_public_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[str], str]:
+    """Mở HTTPS tunnel: thử cloudflared trước, tự chuyển sang localhost.run nếu bị 429/lỗi."""
+    pref = os.environ.get("AUTOCLIP_TUNNEL_PROVIDER", "auto").strip().lower()
+    if pref in ("localhost.run", "lhr"):
+        return start_localhost_run_tunnel(port, timeout=timeout)
+    if pref == "cloudflared":
+        return start_cloudflared_tunnel(port, timeout=timeout)
+
+    errs: list[str] = []
+    try:
+        return start_cloudflared_tunnel(port, timeout=min(12.0, timeout))
+    except Exception as exc:
+        errs.append(f"cloudflared: {exc}")
+    try:
+        return start_localhost_run_tunnel(port, timeout=timeout)
+    except Exception as exc:
+        errs.append(f"localhost.run: {exc}")
+    raise RuntimeError("Không mở được tunnel công khai:\n" + "\n".join(errs))

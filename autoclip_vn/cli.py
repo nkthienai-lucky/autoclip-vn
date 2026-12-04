@@ -898,9 +898,9 @@ def gpu_worker_cmd(
     tunnel_proc = None
     public_url = f"http://{host}:{port}"
     if tunnel:
-        console.print("[cyan]Đang mở Cloudflare Quick Tunnel…[/]")
+        console.print("[cyan]Đang mở link HTTPS công khai (cloudflared / localhost.run)…[/]")
         try:
-            tunnel_proc, public_url = gpu_worker.start_cloudflared_tunnel(port)
+            tunnel_proc, public_url = gpu_worker.start_public_tunnel(port)
         except Exception as exc:
             console.print(f"[red]Lỗi mở tunnel:[/] {exc}")
             raise typer.Exit(2)
