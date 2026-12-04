@@ -876,7 +876,8 @@ def gpu_worker_cmd(
     host: str = typer.Option("0.0.0.0", "--host", help="Địa chỉ bind cho GPU Worker"),
     port: int = typer.Option(8765, "--port", help="Cổng lắng nghe cho GPU Worker"),
     token: str = typer.Option("", "--token", help="Bearer token bảo mật (mặc định tự sinh ngẫu nhiên)"),
-    tunnel: bool = typer.Option(True, "--tunnel/--no-tunnel", help="Mở link HTTPS công khai qua Cloudflare Quick Tunnel"),
+    tunnel: bool = typer.Option(True, "--tunnel/--no-tunnel", help="Mở link HTTPS công khai qua Cloudflare / Pinggy"),
+    idle_minutes: int = typer.Option(15, "--idle-minutes", help="Tự tắt Worker nếu rảnh quá N phút (0 = tắt hẹn giờ)"),
     allow_no_token: bool = typer.Option(False, "--allow-no-token", help="Cho phép chạy không cần token (chỉ dùng nội bộ)"),
 ) -> None:
     """Chạy GPU Worker API (dùng trên Kaggle T4 / Colab / Server GPU để tăng tốc Studio tại máy)."""
@@ -894,11 +895,14 @@ def gpu_worker_cmd(
         os.environ["AUTOCLIP_WORKER_TOKEN"] = eff_token
     if allow_no_token:
         os.environ["AUTOCLIP_WORKER_ALLOW_NO_TOKEN"] = "1"
+    if idle_minutes > 0:
+        os.environ["AUTOCLIP_WORKER_IDLE_MIN"] = str(idle_minutes)
+        gpu_worker.start_idle_watchdog(float(idle_minutes))
 
     tunnel_proc = None
     public_url = f"http://{host}:{port}"
     if tunnel:
-        console.print("[cyan]Đang mở link HTTPS công khai (cloudflared / localhost.run)…[/]")
+        console.print("[cyan]Đang mở link HTTPS công khai (cloudflared / Pinggy / localhost.run)…[/]")
         try:
             tunnel_proc, public_url = gpu_worker.start_public_tunnel(port)
         except Exception as exc:

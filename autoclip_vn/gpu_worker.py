@@ -19,6 +19,7 @@ from typing import Any, Iterator
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .analysis import lyrics, onnx_ai, vocals
@@ -160,11 +161,16 @@ async def worker_separate_vocals(
         in_path = td_path / f"input{suffix}"
         await _save_upload(audio, in_path)
         eff_start = None if (duration is None and float(start) == 0.0) else float(start)
-        with _without_remote():
-            out_path = vocals.separate_vocals(in_path, work_dir, start=eff_start, duration=duration)
-        if not out_path.is_file() or out_path.stat().st_size < 44:
-            raise HTTPException(status_code=500, detail="Worker không xuất được file vocals.wav.")
-        return Response(content=out_path.read_bytes(), media_type="audio/wav")
+
+        def _run() -> bytes:
+            with _without_remote():
+                out_path = vocals.separate_vocals(in_path, work_dir, start=eff_start, duration=duration)
+            if not out_path.is_file() or out_path.stat().st_size < 44:
+                raise HTTPException(status_code=500, detail="Worker không xuất được file vocals.wav.")
+            return out_path.read_bytes()
+
+        data = await run_in_threadpool(_run)
+        return Response(content=data, media_type="audio/wav")
 
 
 @worker_app.post("/pitch")
@@ -179,8 +185,12 @@ async def worker_pitch(
     with tempfile.TemporaryDirectory(prefix="ac_worker_pitch_") as td:
         in_path = Path(td) / f"vocals{suffix}"
         await _save_upload(audio, in_path)
-        with _without_remote():
-            times, f0, conf = vocals.compute_pitch(in_path, start=float(start), duration=duration)
+
+        def _run():
+            with _without_remote():
+                return vocals.compute_pitch(in_path, start=float(start), duration=duration)
+
+        times, f0, conf = await run_in_threadpool(_run)
         return JSONResponse(
             {
                 "times": times.tolist(),
@@ -201,8 +211,12 @@ async def worker_transcribe(
     with tempfile.TemporaryDirectory(prefix="ac_worker_asr_") as td:
         in_path = Path(td) / f"audio{suffix}"
         await _save_upload(audio, in_path)
-        with _without_remote():
-            words, dev = lyrics.words_from_whisper_ex(in_path, model_size=model_size, device="auto")
+
+        def _run():
+            with _without_remote():
+                return lyrics.words_from_whisper_ex(in_path, model_size=model_size, device="auto")
+
+        words, dev = await run_in_threadpool(_run)
         return JSONResponse(
             {
                 "device": dev,
@@ -350,21 +364,111 @@ def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subpro
     return proc, found_url[0]
 
 
-def start_public_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[str], str]:
-    """Mở HTTPS tunnel: thử cloudflared trước, tự chuyển sang localhost.run nếu bị 429/lỗi."""
+_PINGGY_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.(?:pinggy-free\.link|pinggy\.link|free\.pinggy\.net)")
+
+
+def start_pinggy_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[Any], str]:
+    """Khởi động HTTPS tunnel tốc độ cao qua SSH PTY tới Pinggy (`a.pinggy.io`)."""
+    import select
+
+    try:
+        import pty
+    except ImportError as exc:
+        raise RuntimeError("Pinggy PTY chỉ hỗ trợ trên Linux/macOS.") from exc
+
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        raise RuntimeError("Thiếu `ssh` để mở tunnel Pinggy.")
+
+    mfd, sfd = pty.openpty()
+    cmd = [
+        ssh_bin,
+        "-p", "443",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "ServerAliveInterval=20",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ConnectTimeout=10",
+        "-R", f"0:127.0.0.1:{port}",
+        "a.pinggy.io",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=sfd,
+        stdout=sfd,
+        stderr=sfd,
+        start_new_session=True,
+        close_fds=True,
+    )
+    os.close(sfd)
+
+    found_url: list[str] = []
+    buf_holder = [""]
+    done = threading.Event()
+
+    def _reader() -> None:
+        sent_pw = False
+        try:
+            while True:
+                r, _, _ = select.select([mfd], [], [], 0.25)
+                if r:
+                    try:
+                        chunk = os.read(mfd, 4096).decode("utf-8", "ignore")
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf_holder[0] = (buf_holder[0] + chunk)[-8192:]
+                    if not sent_pw and "password" in buf_holder[0].lower():
+                        try:
+                            os.write(mfd, b"\n")
+                        except OSError:
+                            pass
+                        sent_pw = True
+                    m = _PINGGY_URL_RE.search(buf_holder[0])
+                    if m and not found_url:
+                        found_url.append(m.group(0))
+                        done.set()
+                elif proc.poll() is not None:
+                    break
+        finally:
+            try:
+                os.close(mfd)
+            except OSError:
+                pass
+
+    threading.Thread(target=_reader, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while not done.is_set() and time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.15)
+
+    if not found_url:
+        proc.terminate()
+        raise RuntimeError(f"Không lấy được link Pinggy sau {timeout:.0f}s.\n{buf_holder[0][-300:]}")
+    return proc, found_url[0]
+
+
+def start_public_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[Any], str]:
+    """Mở HTTPS tunnel: thử cloudflared trước -> Pinggy (băng thông cao) -> localhost.run."""
     pref = os.environ.get("AUTOCLIP_TUNNEL_PROVIDER", "auto").strip().lower()
+    if pref == "pinggy":
+        return start_pinggy_tunnel(port, timeout=timeout)
     if pref in ("localhost.run", "lhr"):
         return start_localhost_run_tunnel(port, timeout=timeout)
     if pref == "cloudflared":
         return start_cloudflared_tunnel(port, timeout=timeout)
 
     errs: list[str] = []
-    try:
-        return start_cloudflared_tunnel(port, timeout=min(12.0, timeout))
-    except Exception as exc:
-        errs.append(f"cloudflared: {exc}")
-    try:
-        return start_localhost_run_tunnel(port, timeout=timeout)
-    except Exception as exc:
-        errs.append(f"localhost.run: {exc}")
+    for name, fn, tout in (
+        ("cloudflared", start_cloudflared_tunnel, min(12.0, timeout)),
+        ("pinggy", start_pinggy_tunnel, timeout),
+        ("localhost.run", start_localhost_run_tunnel, timeout),
+    ):
+        try:
+            return fn(port, timeout=tout)
+        except Exception as exc:
+            errs.append(f"{name}: {exc}")
     raise RuntimeError("Không mở được tunnel công khai:\n" + "\n".join(errs))

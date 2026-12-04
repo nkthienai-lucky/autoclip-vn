@@ -45,7 +45,7 @@ def build_worker_script(
     callback_secret: str,
     worker_token: str,
     repo_url: str = DEFAULT_REPO_URL,
-    idle_minutes: int = 45,
+    idle_minutes: int = 15,
 ) -> str:
     """Sinh script Python chạy trên Kaggle Kernel GPU: cài venv -> bật Worker -> gửi link về máy."""
     runner_cfg = json.dumps(

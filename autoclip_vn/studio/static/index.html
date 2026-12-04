@@ -621,7 +621,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div>
         <h3 style="margin:0">Tăng tốc GPU từ xa (Kaggle T4 / Colab / Server)</h3>
-        <div class="hint" style="margin:4px 0 0">Dùng GPU miễn phí trên Kaggle/Colab cho các bước nặng (tách giọng, đo nốt cao, Whisper). Hỗ trợ lưu nhiều tài khoản Kaggle để chuyển đổi nhanh khi gần hết 30 giờ/tuần; nếu Worker tắt hoặc lỗi kết nối, máy sẽ tự chuyển về ONNX CPU cục bộ.</div>
+        <div class="hint" style="margin:4px 0 0">Dùng GPU miễn phí trên Kaggle/Colab cho các bước nặng (tách giọng, đo nốt cao, Whisper). Tự ngắt phiên Kaggle sau 15 phút nếu không dùng tới; hỗ trợ lưu nhiều tài khoản Kaggle để chuyển đổi nhanh và tự chuyển về ONNX CPU cục bộ nếu mất kết nối.</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <a class="btn sec" href="/api/notebooks/kaggle_gpu_worker.ipynb" download="kaggle_gpu_worker.ipynb">Tải Notebook GPU Worker</a>

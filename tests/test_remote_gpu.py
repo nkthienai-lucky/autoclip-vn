@@ -279,6 +279,7 @@ def test_kaggle_api_auth_script_and_callback(isolated_data: Path, monkeypatch: p
     )
     compile(script, "<kaggle_worker_script>", "exec")
     assert "AUTOCLIP_WORKER_TOKEN" in script
+    assert '"idle_minutes": 15' in script
     assert "gpufake" not in script
 
     # 3. Mock Kaggle REST API push + status
@@ -390,9 +391,23 @@ def test_public_tunnel_falls_back_from_cloudflared_429(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(
         gpu_worker,
+        "start_pinggy_tunnel",
+        lambda port, timeout=20.0: (DummyProc(), "https://fast.run.pinggy-free.link"),
+    )
+    monkeypatch.setattr(
+        gpu_worker,
         "start_localhost_run_tunnel",
         lambda port, timeout=20.0: (DummyProc(), "https://abc123.lhr.life"),
     )
     proc, url = gpu_worker.start_public_tunnel(8765)
     assert isinstance(proc, DummyProc)
-    assert url == "https://abc123.lhr.life"
+    assert url == "https://fast.run.pinggy-free.link"
+
+    # Also falls back to localhost.run if pinggy fails too
+    monkeypatch.setattr(
+        gpu_worker,
+        "start_pinggy_tunnel",
+        lambda port, timeout=20.0: (_ for _ in ()).throw(RuntimeError("pinggy down")),
+    )
+    _, url2 = gpu_worker.start_public_tunnel(8765)
+    assert url2 == "https://abc123.lhr.life"
