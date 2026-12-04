@@ -76,6 +76,7 @@ def _preload_cuda_dlls() -> None:
                 "cuda_runtime/lib/libcudart.so*",
                 "cublas/lib/libcublasLt.so*",
                 "cublas/lib/libcublas.so*",
+                "curand/lib/libcurand.so*",
                 "cufft/lib/libcufft.so*",
                 "cudnn/lib/libcudnn*.so*",
             ):

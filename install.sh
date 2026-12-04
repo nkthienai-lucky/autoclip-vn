@@ -187,7 +187,7 @@ if [ "$USE_UV" -eq 1 ]; then
     if [ "$MODE" = "onnx-gpu" ]; then
       # swift-f0 / faster-whisper kéo wheel onnxruntime CPU cùng cài đè lên onnxruntime-gpu -> gỡ CPU wheel & cài lại onnxruntime-gpu sạch
       uv pip uninstall --python .venv/bin/python onnxruntime || true
-      uv pip install --python .venv/bin/python --reinstall --no-deps "onnxruntime-gpu>=1.19"
+      uv pip install --python .venv/bin/python --reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
     fi
   fi
 else
@@ -204,7 +204,7 @@ else
     .venv/bin/pip install -e ".[$MODE]"
     if [ "$MODE" = "onnx-gpu" ]; then
       .venv/bin/pip uninstall -y onnxruntime || true
-      .venv/bin/pip install --force-reinstall --no-deps "onnxruntime-gpu>=1.19"
+      .venv/bin/pip install --force-reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
     fi
   fi
 fi

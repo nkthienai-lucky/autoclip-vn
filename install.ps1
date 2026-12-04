@@ -119,7 +119,7 @@ if ($UseUv) {
         & uv pip install --python .\.venv\Scripts\python.exe -e ".[$Mode]"
         if ($Mode -eq 'onnx-gpu') {
             try { & uv pip uninstall --python .\.venv\Scripts\python.exe onnxruntime } catch {}
-            & uv pip install --python .\.venv\Scripts\python.exe --reinstall --no-deps "onnxruntime-gpu>=1.19"
+            & uv pip install --python .\.venv\Scripts\python.exe --reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
         }
     }
 } else {
@@ -137,7 +137,7 @@ if ($UseUv) {
         & .\.venv\Scripts\pip.exe install -e ".[$Mode]"
         if ($Mode -eq 'onnx-gpu') {
             try { & .\.venv\Scripts\pip.exe uninstall -y onnxruntime } catch {}
-            & .\.venv\Scripts\pip.exe install --force-reinstall --no-deps "onnxruntime-gpu>=1.19"
+            & .\.venv\Scripts\pip.exe install --force-reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
         }
     }
 }
