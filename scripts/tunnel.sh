@@ -106,4 +106,13 @@ if [[ -z "$CF_BIN" ]]; then
 fi
 
 echo "Đang mở cloudflared tunnel tới http://127.0.0.1:${PORT} ($TARGET)..." >&2
+if [[ "$TARGET" == "autoclip" ]]; then
+  cat >&2 <<'EOF'
+Lưu ý cấu hình Host allowlist cho Studio (tránh 403 Host không hợp lệ):
+  Sau khi cloudflared hiển thị URL dạng https://<subdomain>.trycloudflare.com, hãy đặt:
+    AUTOCLIP_ALLOW_HOSTS=<subdomain>.trycloudflare.com,localhost,127.0.0.1
+  rồi khởi động lại Studio (`autoclip-vn serve`) để guard() cho phép host này.
+  (Bắt buộc ghi chính xác host — mọi ký tự đại diện '*' sẽ bị loại bỏ.)
+EOF
+fi
 exec "$CF_BIN" tunnel --url "http://127.0.0.1:${PORT}"

@@ -101,8 +101,10 @@ def _normalize(cfg: Any, spec: Any, defaults: Any, strict: bool, path: str = "")
         return out
     try:
         val = _check_value(spec, cfg)
-        if path == "webhook.inbound_secret" and val and len(val.strip()) < 16:
-            raise ValueError("phải có ít nhất 16 ký tự (hoặc để trống)")
+        if path == "webhook.inbound_secret" and val:
+            val = val.strip()
+            if len(val) < 16:
+                raise ValueError("phải có ít nhất 16 ký tự (hoặc để trống)")
         return val
     except ValueError as e:
         if strict:

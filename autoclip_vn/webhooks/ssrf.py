@@ -100,12 +100,12 @@ def validate_resolved_ip(ip_str: str, hostname: str = "") -> None:
             raise SSRFError(f"Địa chỉ nội bộ/riêng tư bị chặn (AUTOCLIP_WEBHOOK_BLOCK_PRIVATE=1): {ip_str}")
 
 
-def validate_webhook_url(url: str) -> str:
+def validate_webhook_url(url: str, *, max_length: int = MAX_URL_LENGTH) -> str:
     """Kiểm tra cú pháp URL webhook và chặn metadata/IP nguy hiểm trước khi lưu."""
     if not isinstance(url, str) or not url:
         raise SSRFError("URL webhook không được để trống")
-    if len(url) > MAX_URL_LENGTH:
-        raise SSRFError(f"URL webhook tối đa {MAX_URL_LENGTH} ký tự")
+    if len(url) > max_length:
+        raise SSRFError(f"URL webhook tối đa {max_length} ký tự")
     if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
         raise SSRFError("URL webhook không được chứa khoảng trắng, ký tự điều khiển hoặc '\\'")
 
@@ -124,6 +124,9 @@ def validate_webhook_url(url: str) -> str:
     if parsed.userinfo or "@" in authority or b"@" in parsed.netloc:
         raise SSRFError("URL webhook không được chứa '@' hoặc thông tin đăng nhập (userinfo)")
 
+    if parsed.port is not None and not (1 <= parsed.port <= 65535):
+        raise SSRFError(f"Cổng URL webhook không hợp lệ: {parsed.port}")
+
     host = parsed.host
     _check_hostname(host, _block_private_enabled())
 
@@ -131,7 +134,7 @@ def validate_webhook_url(url: str) -> str:
     try:
         ipaddress.ip_address(host_ip_cand)
     except ValueError:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:

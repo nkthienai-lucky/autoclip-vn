@@ -596,7 +596,7 @@ def _check_remote_source(src: str) -> str:
     if _YTSEARCH_RE.match(src):
         return src
     if _HTTP_URL_RE.match(src):
-        return webhooks.validate_webhook_url(src)
+        return webhooks.validate_webhook_url(src, max_length=2000)
     uploads_dir = (settings.DATA / "uploads").resolve()
     resolved = Path(src).resolve()
     if resolved == uploads_dir or not resolved.is_relative_to(uploads_dir) or not resolved.is_file():
@@ -1537,10 +1537,10 @@ def api_posts_export_pack_download(pid: int):
     return FileResponse(real, media_type="application/zip", filename=real.name, headers={"Cache-Control": "no-cache"})
 
 
-@app.post("/api/posts/{pid}/publish")
-def api_posts_publish(pid: int):
+def _publish_post_http(post_id: int) -> dict:
+    """Đăng bài và ánh xạ lỗi publish sang mã HTTP 404/409/422/502 dùng chung cho REST và webhook."""
     try:
-        return publish_post(pid)
+        return publish_post(post_id)
     except PublishConflictError as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
@@ -1548,6 +1548,11 @@ def api_posts_publish(pid: int):
         raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
     except PublishError as e:
         raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/posts/{pid}/publish")
+def api_posts_publish(pid: int):
+    return _publish_post_http(pid)
 
 
 @app.get("/api/publish/connectors")
@@ -1781,15 +1786,7 @@ def _trigger_approve_discover(payload: dict) -> dict:
 
 def _trigger_publish_post(payload: dict) -> dict:
     post_id = _require_int_field(payload, "post_id")
-    try:
-        post = publish_post(post_id)
-    except PublishConflictError as e:
-        raise HTTPException(409, str(e)) from e
-    except ValueError as e:
-        msg = str(e)
-        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
-    except PublishError as e:
-        raise HTTPException(502, str(e)) from e
+    post = _publish_post_http(post_id)
     return {"ok": True, "action": "publish_post", **post}
 
 

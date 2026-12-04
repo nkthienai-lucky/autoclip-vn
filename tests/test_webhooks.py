@@ -21,6 +21,7 @@ from autoclip_vn.studio import db
 from autoclip_vn.webhooks import (
     WEBHOOK_EVENTS,
     PinnedSyncBackend,
+    SSRFError,
     WebhookConflictError,
     WebhookNotFoundError,
     claim_due,
@@ -164,10 +165,25 @@ def test_ssrf_blocks_metadata_unwraps_ipv6_and_dns_rebinding(monkeypatch: pytest
         "http://ok.com\\@169.254.169.254/",
         "http://example.com/has space",
         "https://example.com/" + "a" * 490,
+        "http://example.com:0/hook",
+        "http://127.0.0.1:0/hook",
+        "http://example.com:99999/hook",
+        "http://127.0.0.1:99999/hook",
+        "http://example.com:99999999999/hook",
+        "http://127.0.0.1:99999999999/hook",
     ]
     for bad in bad_urls:
-        with pytest.raises(ValueError, match=r".+"):
+        with pytest.raises(SSRFError, match=r".+"):
             validate_webhook_url(bad)
+
+    # Custom max_length=2000 allows signed CDN URLs (> 500 and <= 2000 chars)
+    long_ok_url = "https://example.com/media.mp4?token=" + ("a" * 600)
+    assert len(long_ok_url) > 500
+    with pytest.raises(SSRFError):
+        validate_webhook_url(long_ok_url)
+    assert validate_webhook_url(long_ok_url, max_length=2000) == long_ok_url
+    with pytest.raises(SSRFError):
+        validate_webhook_url("https://example.com/" + ("a" * 2000), max_length=2000)
 
     # Direct IP unwrap checks (including Teredo & 6to4)
     for bad_ip in (
@@ -1144,14 +1160,23 @@ def test_outbound_webhook_api_lifecycle(api_env, monkeypatch: pytest.MonkeyPatch
     assert re.fullmatch(r"[0-9a-f]{64}", orig_secret)
     assert created["has_secret"] is True
 
-    # SSRF / bad event / short secret rejected with 422
-    assert (
-        client.post(
-            "/api/webhooks",
-            json={"name": "ssrf", "url": "http://169.254.169.254/latest/meta-data", "events": ["job.done"]},
-        ).status_code
-        == 422
-    )
+    # SSRF / out-of-range port / bad event / short secret rejected with 422 (never 500 OverflowError)
+    for bad_ssrf_url in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://example.com:0/hook",
+        "http://127.0.0.1:0/hook",
+        "http://example.com:99999/hook",
+        "http://127.0.0.1:99999/hook",
+        "http://example.com:99999999999/hook",
+        "http://127.0.0.1:99999999999/hook",
+    ):
+        assert (
+            client.post(
+                "/api/webhooks",
+                json={"name": "ssrf", "url": bad_ssrf_url, "events": ["job.done"]},
+            ).status_code
+            == 422
+        ), bad_ssrf_url
     assert (
         client.post(
             "/api/webhooks",
@@ -1529,6 +1554,29 @@ def test_inbound_trigger_idempotency_and_5_actions(api_env, tmp_path: Path, monk
     assert r_cj_ok.status_code == 200
     assert len(r_cj_ok.json()["ids"]) == 2
 
+    # Signed CDN HTTPS URL > 500 and <= 2000 chars accepted by _check_remote_source & create_job
+    long_cdn_url = "https://cdn.example.com/assets/video.mp4?sig=" + ("a" * 650)
+    assert 500 < len(long_cdn_url) <= 2000
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", int(port)))],
+        )
+        assert appmod_ref._check_remote_source(long_cdn_url) == long_cdn_url
+        r_cj_long = post_hmac({
+            "action": "create_job",
+            "idempotency_key": "cj-ok-long-url",
+            "payload": {"kind": "chorus", "sources": [long_cdn_url]},
+        })
+        assert r_cj_long.status_code == 200
+        assert len(r_cj_long.json()["ids"]) == 1
+    assert post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-err-too-long-url",
+        "payload": {"kind": "chorus", "sources": ["https://cdn.example.com/" + ("a" * 1990)]},
+    }).status_code == 422
+
     # 3. approve_discover: enforces copyright_confirmed=True explicitly
     assert post_hmac({
         "action": "approve_discover",
@@ -1585,6 +1633,38 @@ def test_inbound_trigger_idempotency_and_5_actions(api_env, tmp_path: Path, monk
         ).status_code
         == 409
     )
+
+    # 404 & 502 error mapping parity between REST /api/posts/{pid}/publish and trigger publish_post
+    assert post_hmac({
+        "action": "publish_post",
+        "idempotency_key": "pub-missing-404",
+        "payload": {"post_id": 999999},
+    }).status_code == 404
+    assert (
+        client.post(
+            "/api/posts/999999/publish",
+            headers={"Authorization": f"Bearer {tok}"},
+        ).status_code
+        == 404
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            appmod_ref,
+            "publish_post",
+            lambda _pid: (_ for _ in ()).throw(pub_service.PublishError("upstream 502")),
+        )
+        assert post_hmac({
+            "action": "publish_post",
+            "idempotency_key": "pub-err-502",
+            "payload": {"post_id": p_unapproved["id"]},
+        }).status_code == 502
+        assert (
+            client.post(
+                f"/api/posts/{p_unapproved['id']}/publish",
+                headers={"Authorization": f"Bearer {tok}"},
+            ).status_code
+            == 502
+        )
 
     # 5. publish_due_posts: atomic claim, skips raced post without double upload, redacts errors
     now = time.time()
@@ -1794,6 +1874,13 @@ def test_docker_compose_dockerfile_and_tunnel_script_constraints(tmp_path: Path)
     r_ok_auto = subprocess.run([str(tunnel), "autoclip"], env=base_env, capture_output=True, text=True)
     assert r_ok_auto.returncode == 0, r_ok_auto.stderr
     assert "tunnel --url http://127.0.0.1:8765" in cf_log.read_text(encoding="utf-8")
+    assert "AUTOCLIP_ALLOW_HOSTS=" in r_ok_auto.stderr
+    assert "trycloudflare.com" in r_ok_auto.stderr
+    assert "403" in r_ok_auto.stderr
+
+    make_readme = (root / "integrations" / "make" / "README.md").read_text(encoding="utf-8")
+    assert "AUTOCLIP_ALLOW_HOSTS=" in make_readme
+    assert "403" in make_readme
 
     # n8n target -> launches cloudflared on 5678
     r_ok_n8n = subprocess.run([str(tunnel), "n8n"], env=base_env, capture_output=True, text=True)
@@ -2183,5 +2270,27 @@ def test_make_blueprints_schema_and_hmac_parity(api_env):
     assert out_hdrs["x-autoclip-signature"] == expected_make_sig
 
 
+def test_webhook_ui_snippets_and_mobile_css():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "autoclip_vn" / "studio" / "static" / "index.html").read_text(encoding="utf-8")
 
+    m_make = re.search(r"const makeSnippet='([^']+)';", html)
+    assert m_make is not None, "Missing makeSnippet in index.html"
+    make_snippet = m_make.group(1)
+    assert "map(1.headers" in make_snippet
+    assert "1.value" in make_snippet
+    assert "1.rawBody" not in make_snippet
+    for expr in re.findall(r"\{\{(.*?)\}\}", make_snippet):
+        assert "+" not in expr, f"Invalid '+' in makeSnippet Make IML: {expr!r}"
+
+    m_n8n = re.search(r"const n8nSnippet=\[(.*?)\]\.join\('\\n'\);", html, re.S)
+    assert m_n8n is not None, "Missing n8nSnippet in index.html"
+    n8n_block = m_n8n.group(1)
+    assert "Webhook v2" in n8n_block
+    assert "rawBody: true" in n8n_block
+    assert "getBinaryDataBuffer(0, 'data')" in n8n_block
+
+    m_640 = re.search(r"@media\(max-width:640px\)\{(.*?)\n\}", html, re.S)
+    assert m_640 is not None
+    assert "#wh_card .wh-ep-main{flex:0 0 auto}" in m_640.group(1)
 

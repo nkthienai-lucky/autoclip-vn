@@ -138,6 +138,11 @@ def test_webhook_inbound_secret_validation_and_env_fallback(tmp_path, monkeypatc
     assert settings.public(loaded)["webhook"]["inbound_secret"] == "***"
 
     # Explicit valid secret in file overrides env and masks as '***' in public()
+    # Leading/trailing whitespace is stripped on save
+    saved_ws = settings.save({"webhook": {"inbound_secret": "  my_secret_16chars!  "}})
+    assert saved_ws["webhook"]["inbound_secret"] == "my_secret_16chars!"
+    assert settings.load()["webhook"]["inbound_secret"] == "my_secret_16chars!"
+
     saved = settings.save({"webhook": {"inbound_secret": "file-secret-abcdef123456"}})
     assert saved["webhook"]["inbound_secret"] == "file-secret-abcdef123456"
     assert settings.public()["webhook"]["inbound_secret"] == "***"

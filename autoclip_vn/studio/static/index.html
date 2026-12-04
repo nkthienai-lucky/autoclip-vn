@@ -336,6 +336,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   .card{padding:14px}
   .active-concept{flex-direction:column;align-items:flex-start}
   #wh_card .wh-ep{flex-direction:column;align-items:stretch}
+  #wh_card .wh-ep-main{flex:0 0 auto}
   #wh_card .wh-inbound-row{flex-direction:column;align-items:stretch}
   .wh-ev-grid{grid-template-columns:1fr}
 }
@@ -3140,11 +3141,12 @@ function showWebhookSecretModal(wh){
     "const crypto = require('crypto');",
     "const ts = headers['x-autoclip-timestamp'];",
     "const sig = headers['x-autoclip-signature'];",
+    "// Webhook v2: bắt buộc bật rawBody: true và đọc await this.helpers.getBinaryDataBuffer(0, 'data') (khoảng trắng json.dumps của Python khác JS JSON.stringify)",
     "const rawBody = typeof body === 'string' ? body : JSON.stringify(body);",
     "const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + rawBody).digest('hex');",
     "const ok = typeof sig === 'string' && typeof ts === 'string' && Buffer.byteLength(sig) === Buffer.byteLength(expected) && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));"
   ].join('\n');
-  const makeSnippet='sha256={{sha256(get(1.headers; "x-autoclip-timestamp") + "." + 1.rawBody; "hex"; "<SECRET>"; "text")}}';
+  const makeSnippet='sha256={{sha256(join(add(emptyarray; ifempty(get(map(1.headers; "value"; "name"; "x-autoclip-timestamp"); 1); get(1.headers; "x-autoclip-timestamp")); 1.value); "."); "hex"; "<SECRET>"; "text")}}';
   return showDlg((box,close)=>{
     box.innerHTML=`
       <h3 class="card-title" style="margin-bottom:8px">Webhook Signing Secret (chỉ hiện 1 lần)</h3>

@@ -209,9 +209,6 @@ def send_delivery(
 
     try:
         validate_webhook_url(url)
-        parsed_port = httpx.URL(url).port
-        if parsed_port is not None and not (1 <= parsed_port <= 65535):
-            raise SSRFError(f"Cổng URL webhook không hợp lệ: {parsed_port}")
 
         client_transport = transport if transport is not None else _build_pinned_transport()
         with httpx.Client(
@@ -284,18 +281,6 @@ def send_delivery(
             response_excerpt="",
             error=str(exc) or type(exc).__name__,
             permanent=True,
-        )
-    except (httpx.TimeoutException, httpx.RequestError, OSError) as exc:
-        latency_ms = max(0, int((time.monotonic() - start_mono) * 1000))
-        return _record_failure(
-            delivery_row,
-            secret=secret,
-            base_ts=base_ts,
-            latency_ms=latency_ms,
-            http_status=None,
-            response_excerpt="",
-            error=f"{type(exc).__name__}: {exc}",
-            permanent=False,
         )
     except Exception as exc:  # noqa: BLE001
         latency_ms = max(0, int((time.monotonic() - start_mono) * 1000))

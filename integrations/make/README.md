@@ -46,6 +46,10 @@ Thư mục `integrations/make/` cung cấp **2 Blueprint JSON** import trực ti
    ```bash
    ./scripts/tunnel.sh autoclip
    ```
-2. Import `integrations/make/02-inbound-trigger-create-job.blueprint.json`.
-3. Tạo Custom Webhook cho module 1, thay `<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>` trong module 4 bằng `webhook.inbound_secret` của Studio, và thay `<REPLACE_WITH_CLOUDFLARED_TUNNEL_HOST>` trong module 5 bằng domain `*.trycloudflare.com` vừa mở.
-4. Bật **Scheduling: ON** và thử gửi `POST` JSON `{"kind": "chorus", "source_url": "ytsearch1:nhac tre"}` vào webhook của Make để kiểm tra job mới được tạo kèm `idempotency_key`.
+2. Sau khi `cloudflared` in ra URL `https://<subdomain>.trycloudflare.com`, **bắt buộc** đặt biến môi trường cho phép chính xác domain đó và khởi động lại Studio để `guard()` không trả về `403 Host không hợp lệ` *(lưu ý: mọi ký tự đại diện `*` trong `AUTOCLIP_ALLOW_HOSTS` đều bị loại bỏ nên phải ghi host cụ thể)*:
+   ```bash
+   AUTOCLIP_ALLOW_HOSTS=<subdomain>.trycloudflare.com,localhost,127.0.0.1 autoclip-vn serve
+   ```
+3. Import `integrations/make/02-inbound-trigger-create-job.blueprint.json`.
+4. Tạo Custom Webhook cho module 1, thay `<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>` trong module 4 bằng `webhook.inbound_secret` của Studio, và thay `<REPLACE_WITH_CLOUDFLARED_TUNNEL_HOST>` trong module 5 bằng chính xác domain `<subdomain>.trycloudflare.com` vừa mở.
+5. Bật **Scheduling: ON** và thử gửi `POST` JSON `{"kind": "chorus", "source_url": "ytsearch1:nhac tre"}` vào webhook của Make để kiểm tra job mới được tạo kèm `idempotency_key`.
