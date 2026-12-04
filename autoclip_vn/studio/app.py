@@ -286,10 +286,13 @@ class RemoteGpuProfileIn(BaseModel):
     id: str = ""
     name: str
     provider: str = "kaggle"
-    url: str
+    url: str = ""
     token: str | None = None
     note: str = ""
     activate: bool = True
+    kaggle_username: str = ""
+    kaggle_key: str | None = None
+    kernel_slug: str = "autoclip-vn-gpu-worker"
 
 
 class RemoteGpuTestIn(BaseModel):
@@ -328,6 +331,9 @@ def upsert_remote_gpu_profile(body: RemoteGpuProfileIn):
             note=body.note,
             profile_id=body.id or None,
             activate=body.activate,
+            kaggle_username=body.kaggle_username,
+            kaggle_key=body.kaggle_key,
+            kernel_slug=body.kernel_slug,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
@@ -348,6 +354,30 @@ def test_remote_gpu_profile(body: RemoteGpuTestIn):
     from ..analysis import remote_gpu
 
     return remote_gpu.test_profile(body.id, url=body.url, token=body.token)
+
+
+@app.post("/api/remote-gpu/kaggle/start/{pid}")
+def start_kaggle_gpu_worker(pid: str):
+    from ..analysis import kaggle_api
+
+    try:
+        return kaggle_api.launch_kaggle_profile(pid)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/remote-gpu/kaggle/stop/{pid}")
+def stop_kaggle_gpu_worker(pid: str):
+    from ..analysis import kaggle_api
+
+    try:
+        return kaggle_api.stop_kaggle_profile(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
 
 
 @app.get("/api/notebooks/{name}")

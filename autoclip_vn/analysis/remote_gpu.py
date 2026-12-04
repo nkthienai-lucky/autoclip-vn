@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +24,7 @@ from ..models import Word
 console = Console()
 
 ALLOWED_PROVIDERS = ("kaggle", "colab", "server")
+_LOCK = threading.RLock()
 
 
 def remote_gpu_path() -> Path:
@@ -97,6 +101,11 @@ def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
         "url": str(prof.get("url") or ""),
         "note": str(prof.get("note") or ""),
         "has_token": bool(prof.get("token")),
+        "kaggle_username": str(prof.get("kaggle_username") or ""),
+        "has_kaggle_key": bool(prof.get("kaggle_key")),
+        "kernel_slug": str(prof.get("kernel_slug") or "autoclip-vn-gpu-worker"),
+        "launch_state": str(prof.get("launch_state") or ""),
+        "launch_message": str(prof.get("launch_message") or ""),
         "last_ok": prof.get("last_ok"),
         "last_gpu": str(prof.get("last_gpu") or ""),
         "last_checked": prof.get("last_checked"),
@@ -104,105 +113,222 @@ def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _clean_slug(slug: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9-]+", "-", (slug or "").strip()).strip("-").lower()
+    return cleaned or "autoclip-vn-gpu-worker"
+
+
+def parse_kaggle_json(username: str, api_key: str | None) -> tuple[str, str]:
+    """Tách (username, key/KGAT_token); hỗ trợ dán trực tiếp nội dung file kaggle.json."""
+    u = (username or "").strip()
+    k = (api_key or "").strip()
+    if k.startswith("{"):
+        try:
+            obj = json.loads(k)
+        except Exception as exc:
+            raise ValueError(f"Nội dung JSON Kaggle không hợp lệ: {exc}") from exc
+        if not isinstance(obj, dict) or not obj.get("key"):
+            raise ValueError("JSON Kaggle thiếu trường 'key'.")
+        k = str(obj["key"]).strip()
+        if obj.get("username") and not u:
+            u = str(obj["username"]).strip()
+    return u, k
+
+
+def get_profile(profile_id: str) -> dict[str, Any] | None:
+    """Lấy bản ghi profile nội bộ (gồm cả token & kaggle_key)."""
+    with _LOCK:
+        pid = (profile_id or "").strip()
+        for prof in _load_raw().get("profiles", []):
+            if str(prof.get("id")) == pid:
+                return dict(prof)
+    return None
+
+
+def update_profile_runtime(
+    profile_id: str,
+    *,
+    enable_and_activate: bool = False,
+    **fields: Any,
+) -> dict[str, Any]:
+    """Cập nhật an toàn các trường runtime (url, token, launch_state, last_ok...) cho profile."""
+    with _LOCK:
+        data = _load_raw()
+        prof = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+        if prof is None:
+            raise ValueError(f"Không tìm thấy profile GPU: {profile_id}")
+        for key, val in fields.items():
+            if val is not None:
+                prof[key] = val
+        if enable_and_activate:
+            data["active_id"] = str(prof["id"])
+            data["enabled"] = True
+        _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
+        }
+
+
 def load_state() -> dict[str, Any]:
     """Đọc toàn bộ trạng thái nội bộ (gồm cả token)."""
-    return _load_raw()
+    with _LOCK:
+        return _load_raw()
 
 
 def public_state() -> dict[str, Any]:
-    """Trạng thái an toàn để trả ra UI/API (đã ẩn token)."""
-    raw = _load_raw()
-    return {
-        "enabled": bool(raw["enabled"]),
-        "active_id": str(raw["active_id"]),
-        "profiles": [_redact_profile(p) for p in raw["profiles"]],
-    }
+    """Trạng thái an toàn để trả ra UI/API (đã ẩn token & kaggle_key)."""
+    with _LOCK:
+        raw = _load_raw()
+        return {
+            "enabled": bool(raw["enabled"]),
+            "active_id": str(raw["active_id"]),
+            "profiles": [_redact_profile(p) for p in raw["profiles"]],
+        }
 
 
 def set_config(*, enabled: bool | None = None, active_id: str | None = None) -> dict[str, Any]:
     """Bật/tắt chế độ Remote GPU hoặc chuyển đổi profile (đổi acc Kaggle/Colab/Server)."""
-    data = _load_raw()
-    if active_id is not None:
-        aid = str(active_id).strip()
-        if aid and not any(str(p.get("id")) == aid for p in data["profiles"]):
-            raise ValueError(f"Không tìm thấy profile GPU: {aid}")
-        data["active_id"] = aid
-    if enabled is not None:
-        data["enabled"] = bool(enabled)
-    _save_raw(data)
-    return public_state()
+    with _LOCK:
+        data = _load_raw()
+        if active_id is not None:
+            aid = str(active_id).strip()
+            if aid and not any(str(p.get("id")) == aid for p in data["profiles"]):
+                raise ValueError(f"Không tìm thấy profile GPU: {aid}")
+            data["active_id"] = aid
+        if enabled is not None:
+            data["enabled"] = bool(enabled)
+        _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
+        }
 
 
 def upsert_profile(
     *,
     name: str,
-    url: str,
+    url: str = "",
     provider: str = "kaggle",
     token: str | None = None,
     note: str = "",
     profile_id: str | None = None,
     activate: bool = True,
+    kaggle_username: str = "",
+    kaggle_key: str | None = None,
+    kernel_slug: str = "autoclip-vn-gpu-worker",
 ) -> dict[str, Any]:
-    """Thêm mới hoặc cập nhật một profile GPU (giữ nguyên token cũ nếu để trống khi sửa)."""
+    """Thêm mới hoặc cập nhật một profile GPU (giữ token/API key cũ nếu để trống khi sửa)."""
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValueError("Tên tài khoản / profile không được để trống.")
-    clean_url = _normalize_url(url)
     clean_provider = (provider or "kaggle").strip().lower()
     if clean_provider not in ALLOWED_PROVIDERS:
         raise ValueError(f"Provider phải là một trong: {', '.join(ALLOWED_PROVIDERS)}")
     clean_note = (note or "").strip()
+    clean_kuser, clean_kkey = parse_kaggle_json(kaggle_username, kaggle_key)
+    clean_slug = _clean_slug(kernel_slug)
+    clean_url = _normalize_url(url) if (url or "").strip() else ""
 
-    data = _load_raw()
-    profiles: list[dict[str, Any]] = data["profiles"]
-    pid = (profile_id or "").strip()
-    existing = next((p for p in profiles if str(p.get("id")) == pid), None) if pid else None
+    with _LOCK:
+        data = _load_raw()
+        profiles: list[dict[str, Any]] = data["profiles"]
+        pid = (profile_id or "").strip()
+        existing = next((p for p in profiles if str(p.get("id")) == pid), None) if pid else None
 
-    if existing is not None:
-        existing["name"] = clean_name
-        existing["provider"] = clean_provider
-        existing["url"] = clean_url
-        existing["note"] = clean_note
-        if token is not None and token.strip():
-            existing["token"] = token.strip()
-        target_id = str(existing["id"])
-    else:
-        target_id = pid or f"gpu-{uuid.uuid4().hex[:8]}"
-        profiles.append(
-            {
-                "id": target_id,
-                "name": clean_name,
-                "provider": clean_provider,
-                "url": clean_url,
-                "token": (token or "").strip(),
-                "note": clean_note,
-                "last_ok": None,
-                "last_gpu": "",
-                "last_checked": None,
-                "last_error": "",
-            }
-        )
+        has_kkey = bool(clean_kkey) or (existing is not None and bool(existing.get("kaggle_key")))
+        has_kuser = bool(clean_kuser) or (existing is not None and bool(existing.get("kaggle_username")))
+        if not clean_url and not (clean_provider == "kaggle" and has_kuser and has_kkey):
+            raise ValueError("Cần nhập Link Worker HTTPS hoặc đầy đủ Kaggle Username + API Key/Token.")
 
-    if activate or not data["active_id"]:
-        data["active_id"] = target_id
-    _save_raw(data)
-    return public_state()
+        if existing is not None:
+            existing["name"] = clean_name
+            existing["provider"] = clean_provider
+            existing["url"] = clean_url
+            existing["note"] = clean_note
+            existing["kernel_slug"] = clean_slug
+            if clean_kuser:
+                existing["kaggle_username"] = clean_kuser
+            if clean_kkey:
+                existing["kaggle_key"] = clean_kkey
+            if token is not None and token.strip():
+                existing["token"] = token.strip()
+            target_id = str(existing["id"])
+        else:
+            target_id = pid or f"gpu-{uuid.uuid4().hex[:8]}"
+            profiles.append(
+                {
+                    "id": target_id,
+                    "name": clean_name,
+                    "provider": clean_provider,
+                    "url": clean_url,
+                    "token": (token or "").strip(),
+                    "note": clean_note,
+                    "kaggle_username": clean_kuser,
+                    "kaggle_key": clean_kkey,
+                    "kernel_slug": clean_slug,
+                    "launch_state": "",
+                    "launch_message": "",
+                    "last_ok": None,
+                    "last_gpu": "",
+                    "last_checked": None,
+                    "last_error": "",
+                }
+            )
+
+        if activate or not data["active_id"]:
+            data["active_id"] = target_id
+        _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
+        }
 
 
 def delete_profile(profile_id: str) -> dict[str, Any]:
     """Xóa một profile GPU theo ID; nếu là profile đang chọn thì chuyển sang profile kế tiếp."""
-    pid = (profile_id or "").strip()
-    data = _load_raw()
-    before = len(data["profiles"])
-    data["profiles"] = [p for p in data["profiles"] if str(p.get("id")) != pid]
-    if len(data["profiles"]) == before:
-        raise ValueError(f"Không tìm thấy profile GPU: {pid}")
-    if data["active_id"] == pid:
-        data["active_id"] = str(data["profiles"][0]["id"]) if data["profiles"] else ""
-        if not data["active_id"]:
-            data["enabled"] = False
-    _save_raw(data)
-    return public_state()
+    with _LOCK:
+        pid = (profile_id or "").strip()
+        data = _load_raw()
+        before = len(data["profiles"])
+        data["profiles"] = [p for p in data["profiles"] if str(p.get("id")) != pid]
+        if len(data["profiles"]) == before:
+            raise ValueError(f"Không tìm thấy profile GPU: {pid}")
+        if data["active_id"] == pid:
+            data["active_id"] = str(data["profiles"][0]["id"]) if data["profiles"] else ""
+            if not data["active_id"]:
+                data["enabled"] = False
+        _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
+        }
+
+
+def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any]:
+    """Gửi lệnh POST /shutdown tới Worker đang chạy và cập nhật trạng thái đã dừng."""
+    prof = get_profile(profile_id)
+    if prof is None:
+        raise ValueError(f"Không tìm thấy profile GPU: {profile_id}")
+    url = str(prof.get("url") or "").strip().rstrip("/")
+    msg = "Đã dừng Worker."
+    if url:
+        try:
+            with _http_client(timeout=timeout) as client:
+                client.post(f"{url}/shutdown", headers=_headers(prof))
+            msg = "Đã gửi lệnh tắt Worker từ xa."
+        except Exception as exc:
+            msg = f"Đã đánh dấu dừng Worker ({exc})."
+    return update_profile_runtime(
+        profile_id,
+        launch_state="stopped",
+        launch_message=msg,
+        last_ok=False,
+    )
 
 
 def active_profile() -> dict[str, Any] | None:
@@ -238,15 +364,16 @@ def test_profile(
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Kiểm tra kết nối /health tới GPU Worker và lưu trạng thái kiểm tra gần nhất."""
-    data = _load_raw()
-    prof = None
-    if profile_id:
-        prof = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
-        if prof is None:
-            return {"ok": False, "error": f"Không tìm thấy profile {profile_id}"}
-    elif not url:
-        aid = str(data.get("active_id") or "")
-        prof = next((p for p in data["profiles"] if str(p.get("id")) == aid), None)
+    with _LOCK:
+        data = _load_raw()
+        prof = None
+        if profile_id:
+            prof = next((dict(p) for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+            if prof is None:
+                return {"ok": False, "error": f"Không tìm thấy profile {profile_id}"}
+        elif not url:
+            aid = str(data.get("active_id") or "")
+            prof = next((dict(p) for p in data["profiles"] if str(p.get("id")) == aid), None)
 
     try:
         target_url = _normalize_url(url) if url else str((prof or {}).get("url") or "").rstrip("/")
@@ -280,12 +407,14 @@ def test_profile(
     except Exception as exc:
         result = {"ok": False, "error": f"Không kết nối được tới Worker: {exc}"}
 
-    if prof is not None:
-        prof["last_ok"] = bool(result.get("ok"))
-        prof["last_checked"] = int(time.time())
-        prof["last_gpu"] = str(result.get("gpu") or result.get("device") or "")
-        prof["last_error"] = "" if result.get("ok") else str(result.get("error") or "Lỗi kết nối")
-        _save_raw(data)
+    if prof is not None and prof.get("id"):
+        update_profile_runtime(
+            str(prof["id"]),
+            last_ok=bool(result.get("ok")),
+            last_checked=int(time.time()),
+            last_gpu=str(result.get("gpu") or result.get("device") or ""),
+            last_error="" if result.get("ok") else str(result.get("error") or "Lỗi kết nối"),
+        )
 
     return result
 

@@ -14,7 +14,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from autoclip_vn import gpu_worker, settings
-from autoclip_vn.analysis import lyrics, remote_gpu, vocals
+from autoclip_vn.analysis import kaggle_api, lyrics, remote_gpu, vocals
 from autoclip_vn.config import ROOT
 from autoclip_vn.models import Word
 from autoclip_vn.studio import app as studio_app
@@ -262,3 +262,116 @@ def test_studio_remote_gpu_endpoints_and_notebooks(isolated_data: Path, monkeypa
     r_del = client.delete(f"/api/remote-gpu/profiles/{p2['id']}")
     assert r_del.status_code == 200
     assert len(r_del.json()["profiles"]) == 1
+
+
+def test_kaggle_api_auth_script_and_callback(isolated_data: Path, monkeypatch: pytest.MonkeyPatch):
+    # 1. Credential parsing (raw kaggle.json vs KGAT_ token)
+    u, k = kaggle_api.parse_kaggle_credentials("", '{"username":"thien","key":"legacy123"}')
+    assert (u, k) == ("thien", "legacy123")
+    assert "Authorization" in kaggle_api._auth_kwargs("thien", "KGAT_abc123")["headers"]
+    assert kaggle_api._auth_kwargs("thien", "legacy123")["auth"] == ("thien", "legacy123")
+
+    # 2. Generated worker script compiles cleanly as valid Python
+    script = kaggle_api.build_worker_script(
+        callback_url="https://cb.trycloudflare.com/cb/gpu-1",
+        callback_secret="sec-xyz",
+        worker_token="wtok-123",
+    )
+    compile(script, "<kaggle_worker_script>", "exec")
+    assert "AUTOCLIP_WORKER_TOKEN" in script
+    assert "gpufake" not in script
+
+    # 3. Mock Kaggle REST API push + status
+    seen_reqs: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_reqs.append(req)
+        if req.url.path.endswith("/kernels/push"):
+            body = json.loads(req.content.decode("utf-8"))
+            assert body["enableGpu"] is True
+            assert body["enableInternet"] is True
+            assert body["kernelType"] == "script"
+            assert body["slug"] == "thien/autoclip-vn-gpu-worker"
+            return httpx.Response(200, json={"ref": "thien/autoclip-vn-gpu-worker", "versionNumber": 1})
+        if req.url.path.endswith("/kernels/status"):
+            return httpx.Response(200, json={"status": "complete", "failureMessage": ""})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        kaggle_api,
+        "_kaggle_client",
+        lambda timeout=30.0: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+
+    push_out = kaggle_api.push_worker_kernel("thien", "KGAT_livekey", "autoclip-vn-gpu-worker", script)
+    assert push_out["ref"] == "thien/autoclip-vn-gpu-worker"
+    assert seen_reqs[0].headers["authorization"] == "Bearer KGAT_livekey"
+    st_out = kaggle_api.get_kernel_status("thien", "KGAT_livekey", "autoclip-vn-gpu-worker")
+    assert st_out["status"] == "complete"
+
+    # 4. Worker /shutdown auth
+    monkeypatch.setenv("AUTOCLIP_WORKER_TOKEN", "wtok-shutdown")
+    monkeypatch.setenv("AUTOCLIP_WORKER_NO_EXIT", "1")
+    wtc = TestClient(gpu_worker.worker_app)
+    assert wtc.post("/shutdown").status_code == 401
+    r_shut = wtc.post("/shutdown", headers={"Authorization": "Bearer wtok-shutdown"})
+    assert r_shut.status_code == 200 and r_shut.json()["stopping"] is True
+
+    # 5. Ephemeral callback server security & auto-activation
+    st = remote_gpu.upsert_profile(
+        name="Kaggle API Acc",
+        provider="kaggle",
+        kaggle_username="thien",
+        kaggle_key="KGAT_livekey",
+        kernel_slug="autoclip-vn-gpu-worker",
+    )
+    pid = st["active_id"]
+    p0 = st["profiles"][0]
+    assert p0["has_kaggle_key"] is True
+    assert "kaggle_key" not in p0
+    assert p0["url"] == ""
+
+    def fake_on_ready(payload: dict):
+        remote_gpu.update_profile_runtime(
+            pid,
+            enable_and_activate=True,
+            url=str(payload["url"]),
+            token="auto-wtok",
+            last_ok=True,
+            last_gpu=str(payload.get("gpu") or ""),
+            launch_state="ready",
+            launch_message="Connected",
+        )
+
+    srv, port, done = kaggle_api._start_callback_server(pid, "cb-secret-123", fake_on_ready)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        assert httpx.post(f"{base}/wrong", json={"secret": "cb-secret-123"}).status_code == 404
+        assert httpx.post(f"{base}/cb/{pid}", json={"secret": "bad"}).status_code == 403
+        ok = httpx.post(
+            f"{base}/cb/{pid}",
+            json={"secret": "cb-secret-123", "url": "https://t4-live.trycloudflare.com", "gpu": "Tesla T4"},
+        )
+        assert ok.status_code == 200 and done.is_set()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    after = remote_gpu.public_state()
+    assert after["enabled"] is True
+    assert after["active_id"] == pid
+    assert after["profiles"][0]["url"] == "https://t4-live.trycloudflare.com"
+    assert after["profiles"][0]["last_gpu"] == "Tesla T4"
+    assert after["profiles"][0]["has_token"] is True
+
+    # 6. Studio API endpoints for 1-click Kaggle start & stop
+    monkeypatch.setattr(settings, "load", lambda: {"access_token": ""})
+    monkeypatch.setattr(kaggle_api, "launch_kaggle_profile", lambda p: remote_gpu.update_profile_runtime(p, launch_state="queued"))
+    monkeypatch.setattr(kaggle_api, "stop_kaggle_profile", lambda p: remote_gpu.update_profile_runtime(p, launch_state="stopped"))
+    stc = TestClient(studio_app.app)
+    r_kstart = stc.post(f"/api/remote-gpu/kaggle/start/{pid}")
+    assert r_kstart.status_code == 200
+    assert r_kstart.json()["profiles"][0]["launch_state"] == "queued"
+    r_kstop = stc.post(f"/api/remote-gpu/kaggle/stop/{pid}")
+    assert r_kstop.status_code == 200
+    assert r_kstop.json()["profiles"][0]["launch_state"] == "stopped"

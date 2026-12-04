@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -25,6 +26,12 @@ from .analysis import lyrics, onnx_ai, vocals
 worker_app = FastAPI(title="AutoClip VN GPU Worker", version=__version__)
 
 _CLOUDFLARE_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_last_activity = time.monotonic()
+
+
+def _touch_activity() -> None:
+    global _last_activity
+    _last_activity = time.monotonic()
 
 
 @contextlib.contextmanager
@@ -83,6 +90,7 @@ async def _save_upload(upload: UploadFile, dst: Path) -> None:
 
 @worker_app.get("/health")
 def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
+    _touch_activity()
     device, gpu_name = _detect_gpu_info()
     return {
         "ok": True,
@@ -93,6 +101,49 @@ def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
     }
 
 
+@worker_app.post("/shutdown")
+def worker_shutdown(_: None = Depends(_require_auth)) -> dict[str, Any]:
+    """Tắt Worker từ xa (giúp giải phóng phiên Kaggle GPU ngay khi xong việc)."""
+    if os.environ.get("AUTOCLIP_WORKER_NO_EXIT") != "1":
+        def _stop_later() -> None:
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            except OSError:
+                pass
+
+        threading.Timer(0.3, _stop_later).start()
+    return {"ok": True, "stopping": True}
+
+
+def start_idle_watchdog(minutes: float | None = None) -> threading.Thread | None:
+    """Tự động gửi SIGTERM nếu Worker rảnh quá số phút quy định (AUTOCLIP_WORKER_IDLE_MIN)."""
+    if minutes is None:
+        raw = os.environ.get("AUTOCLIP_WORKER_IDLE_MIN", "").strip()
+        if not raw:
+            return None
+        try:
+            minutes = float(raw)
+        except ValueError:
+            return None
+    if minutes <= 0:
+        return None
+    limit_s = float(minutes) * 60.0
+
+    def _watch() -> None:
+        while True:
+            time.sleep(min(30.0, max(5.0, limit_s / 4.0)))
+            if (time.monotonic() - _last_activity) >= limit_s:
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    pass
+                return
+
+    t = threading.Thread(target=_watch, daemon=True)
+    t.start()
+    return t
+
+
 @worker_app.post("/separate-vocals")
 async def worker_separate_vocals(
     audio: UploadFile = File(...),
@@ -100,6 +151,7 @@ async def worker_separate_vocals(
     duration: float | None = Form(None),
     _: None = Depends(_require_auth),
 ) -> Response:
+    _touch_activity()
     suffix = Path(audio.filename or "mix.wav").suffix or ".wav"
     with tempfile.TemporaryDirectory(prefix="ac_worker_vocals_") as td:
         td_path = Path(td)
@@ -122,6 +174,7 @@ async def worker_pitch(
     duration: float | None = Form(None),
     _: None = Depends(_require_auth),
 ) -> JSONResponse:
+    _touch_activity()
     suffix = Path(audio.filename or "vocals.wav").suffix or ".wav"
     with tempfile.TemporaryDirectory(prefix="ac_worker_pitch_") as td:
         in_path = Path(td) / f"vocals{suffix}"
@@ -143,6 +196,7 @@ async def worker_transcribe(
     model_size: str = Form("medium"),
     _: None = Depends(_require_auth),
 ) -> JSONResponse:
+    _touch_activity()
     suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
     with tempfile.TemporaryDirectory(prefix="ac_worker_asr_") as td:
         in_path = Path(td) / f"audio{suffix}"

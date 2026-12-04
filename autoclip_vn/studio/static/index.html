@@ -645,13 +645,25 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       <div class="grid g-2-tight">
         <div class="field"><label for="rg_name">Tên tài khoản / gợi nhớ</label><input id="rg_name" placeholder="Ví dụ: Kaggle Acc 1 (Chính)"/></div>
         <div class="field"><label for="rg_provider">Nền tảng GPU</label><select id="rg_provider"><option value="kaggle">Kaggle (T4 / P100)</option><option value="colab">Google Colab</option><option value="server">Server / VPS GPU riêng</option></select></div>
-        <div class="field"><label for="rg_url">Link Worker HTTPS (Tunnel)</label><input id="rg_url" placeholder="https://abc-xyz.trycloudflare.com"/></div>
-        <div class="field"><label for="rg_token">Bearer Token</label><input id="rg_token" type="password" placeholder="Dán token (để trống nếu giữ token cũ khi sửa)"/></div>
+        <div class="field"><label for="rg_url">Link Worker HTTPS (để trống nếu dùng API Kaggle 1-click)</label><input id="rg_url" placeholder="Tự động điền khi bật qua Kaggle API hoặc dán tay"/></div>
+        <div class="field"><label for="rg_token">Bearer Token Worker (tự sinh nếu dùng API Kaggle)</label><input id="rg_token" type="password" placeholder="Dán token hoặc để trống"/></div>
       </div>
-      <div class="field" style="margin-top:8px"><label for="rg_note">Ghi chú (tuỳ chọn, vd: hạn tuần này)</label><input id="rg_note" placeholder="Ví dụ: còn 22h T4 tuần này"/></div>
+      <div id="rg_kaggle_box" style="margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(124,92,255,.04)">
+        <div class="hint" style="margin:0 0 8px">Điều khiển trực tiếp qua <b>Kaggle API</b> (không cần mở trình duyệt Kaggle): dán Username và Token <code>KGAT_...</code> hoặc toàn bộ JSON của <code>kaggle.json</code>.</div>
+        <div class="grid g-2-tight">
+          <div class="field"><label for="rg_kg_user">Kaggle Username</label><input id="rg_kg_user" placeholder="Ví dụ: nguyenvana"/></div>
+          <div class="field"><label for="rg_kg_key">Kaggle API Token (KGAT_... hoặc kaggle.json)</label><input id="rg_kg_key" type="password" placeholder="Để trống nếu giữ key đã lưu"/></div>
+        </div>
+        <div class="grid g-2-tight" style="margin-top:8px">
+          <div class="field"><label for="rg_kg_slug">Kernel Slug trên Kaggle</label><input id="rg_kg_slug" value="autoclip-vn-gpu-worker" placeholder="autoclip-vn-gpu-worker"/></div>
+          <div class="field"><label for="rg_note">Ghi chú (tuỳ chọn, vd: hạn tuần này)</label><input id="rg_note" placeholder="Ví dụ: còn 22h T4 tuần này"/></div>
+        </div>
+      </div>
+      <div id="rg_note_solo_wrap" class="field hide" style="margin-top:8px"><label for="rg_note_solo">Ghi chú (tuỳ chọn)</label><input id="rg_note_solo" placeholder="Ví dụ: Server GPU phòng lab"/></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
-        <button type="button" class="btn" id="rg_save">Lưu &amp; Chọn tài khoản này</button>
-        <button type="button" class="btn sec" id="rg_test_form">Thử kết nối</button>
+        <button type="button" class="btn" id="rg_save">Lưu tài khoản</button>
+        <button type="button" class="btn sec" id="rg_save_start">Lưu &amp; Khởi động GPU Kaggle</button>
+        <button type="button" class="btn ghost" id="rg_test_form">Thử kết nối</button>
         <span class="hint" id="rg_msg" style="margin:0"></span>
       </div>
     </div>
@@ -2308,17 +2320,34 @@ $('#conn_clr').onclick=async()=>{
 
 // ----- Remote GPU / Đổi tài khoản Kaggle -----
 let rgState={enabled:false,active_id:'',profiles:[]};
+let rgPollTimer=null;
+function syncRgProvider(){
+  const isKg=$('#rg_provider').value==='kaggle';
+  $('#rg_kaggle_box').classList.toggle('hide',!isKg);
+  $('#rg_note_solo_wrap').classList.toggle('hide',isKg);
+  $('#rg_save_start').classList.toggle('hide',!isKg);
+}
+$('#rg_provider').onchange=syncRgProvider;
 function clearRgForm(){
   $('#rg_id').value='';$('#rg_name').value='';$('#rg_provider').value='kaggle';
-  $('#rg_url').value='';$('#rg_token').value='';$('#rg_note').value='';
+  $('#rg_url').value='';$('#rg_token').value='';$('#rg_note').value='';$('#rg_note_solo').value='';
+  $('#rg_kg_user').value='';$('#rg_kg_key').value='';$('#rg_kg_slug').value='autoclip-vn-gpu-worker';
   $('#rg_form_title').textContent='Thêm tài khoản / GPU Worker';
   $('#rg_msg').textContent='';
+  syncRgProvider();
 }
 function fillRgForm(p){
   $('#rg_id').value=p.id||'';$('#rg_name').value=p.name||'';$('#rg_provider').value=p.provider||'kaggle';
-  $('#rg_url').value=p.url||'';$('#rg_token').value='';$('#rg_note').value=p.note||'';
+  $('#rg_url').value=p.url||'';$('#rg_token').value='';
+  $('#rg_note').value=p.note||'';$('#rg_note_solo').value=p.note||'';
+  $('#rg_kg_user').value=p.kaggle_username||'';$('#rg_kg_key').value='';
+  $('#rg_kg_slug').value=p.kernel_slug||'autoclip-vn-gpu-worker';
   $('#rg_form_title').textContent='Đang sửa: '+(p.name||p.id);
-  $('#rg_msg').textContent=p.has_token?'Đã có token lưu an toàn (để trống nếu giữ nguyên).':'Chưa có token.';
+  const parts=[];
+  if(p.has_kaggle_key)parts.push('Đã lưu Kaggle API Key');
+  if(p.has_token)parts.push('Đã lưu Worker Token');
+  $('#rg_msg').textContent=parts.length?(parts.join(' · ')+' (để trống nếu giữ nguyên).'):'Chưa có token/API key.';
+  syncRgProvider();
 }
 function renderRemoteGpu(){
   const st=rgState||{enabled:false,active_id:'',profiles:[]};
@@ -2331,50 +2360,82 @@ function renderRemoteGpu(){
   else{badge.textContent='Chưa chọn tài khoản đang dùng';badge.className='pill';}
   const box=$('#rg_profiles_list');
   if(!st.profiles||!st.profiles.length){
-    box.innerHTML='<div class="hint" style="margin:0">Chưa có tài khoản Kaggle/Colab nào. Tải Notebook GPU Worker ở trên, chạy trên Kaggle rồi dán Link + Token xuống dưới.</div>';
-    return;
-  }
-  box.innerHTML=st.profiles.map(p=>{
-    const isAct=p.id===st.active_id;
-    const stText=p.last_ok===true?`Sẵn sàng · ${p.last_gpu||'GPU'}`:(p.last_ok===false?`Lỗi: ${p.last_error||'Không kết nối được'}`:'Chưa kiểm tra');
-    const stCls=p.last_ok===true?'ok':(p.last_ok===false?'err':'');
-    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid ${isAct?'var(--pri)':'var(--line)'};border-radius:10px;background:${isAct?'rgba(124,92,255,.08)':'rgba(255,255,255,.015)'}">
-      <div style="min-width:200px;flex:1">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <b>${esc(p.name)}</b>
-          <span class="pill" style="text-transform:uppercase;font-size:11px">${esc(p.provider)}</span>
-          ${isAct?'<span class="pill ok" style="font-size:11px">Đang chọn</span>':''}
-          <span class="pill ${stCls}" style="font-size:11px">${esc(stText)}</span>
+    box.innerHTML='<div class="hint" style="margin:0">Chưa có tài khoản Kaggle/Colab nào. Nhập Kaggle Username + API Token (<code>KGAT_...</code> / <code>kaggle.json</code>) ở dưới rồi bấm <b>Lưu &amp; Khởi động GPU Kaggle</b>.</div>';
+  }else{
+    box.innerHTML=st.profiles.map(p=>{
+      const isAct=p.id===st.active_id;
+      const busy=['pushing','queued','running'].includes(p.launch_state||'');
+      const stText=p.last_ok===true?`Sẵn sàng · ${p.last_gpu||'GPU'}`:(busy?(p.launch_message||'Đang khởi động GPU Kaggle…'):(p.last_ok===false?`Lỗi: ${p.last_error||'Không kết nối được'}`:'Chưa bật Worker'));
+      const stCls=p.last_ok===true?'ok':(p.last_ok===false||p.launch_state==='error'?'err':'');
+      const canKg=p.provider==='kaggle'&&p.has_kaggle_key;
+      const meta=[p.kaggle_username?`@${p.kaggle_username}/${p.kernel_slug||'autoclip-vn-gpu-worker'}`:'',p.url||'(chưa có URL)',p.note||''].filter(Boolean).join(' · ');
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid ${isAct?'var(--pri)':'var(--line)'};border-radius:10px;background:${isAct?'rgba(124,92,255,.08)':'rgba(255,255,255,.015)'}">
+        <div style="min-width:200px;flex:1">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>${esc(p.name)}</b>
+            <span class="pill" style="text-transform:uppercase;font-size:11px">${esc(p.provider)}</span>
+            ${isAct?'<span class="pill ok" style="font-size:11px">Đang chọn</span>':''}
+            <span class="pill ${stCls}" style="font-size:11px">${esc(stText)}</span>
+          </div>
+          <div class="hint" style="margin:4px 0 0;word-break:break-all">${esc(meta)}</div>
+          ${p.launch_message&&!busy?`<div class="hint" style="margin:2px 0 0">${esc(p.launch_message)}</div>`:''}
         </div>
-        <div class="hint" style="margin:4px 0 0;word-break:break-all">${esc(p.url)}${p.note?' · '+esc(p.note):''}</div>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        ${isAct?'':`<button type="button" class="btn" data-rg-use="${esc(p.id)}">Dùng acc này</button>`}
-        <button type="button" class="btn sec" data-rg-test="${esc(p.id)}">Kiểm tra</button>
-        <button type="button" class="btn ghost" data-rg-edit="${esc(p.id)}">Sửa</button>
-        <button type="button" class="btn ghost" data-rg-del="${esc(p.id)}">Xoá</button>
-      </div>
-    </div>`;
-  }).join('');
-  box.querySelectorAll('[data-rg-use]').forEach(b=>b.onclick=async()=>{
-    try{rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{active_id:b.dataset.rgUse,enabled:true}});renderRemoteGpu();toast('Đã đổi tài khoản Remote GPU','ok');}catch(e){toast(e.message,'err')}
-  });
-  box.querySelectorAll('[data-rg-test]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
-    const r=await api('/api/remote-gpu/test',{method:'POST',body:{id:b.dataset.rgTest}});
-    if(r.ok)toast(`Kết nối OK (${r.latency_ms} ms): ${r.gpu||r.device}`,'ok');else toast(r.error||'Không kết nối được','err');
-    await loadRemoteGpu();
-  }));
-  box.querySelectorAll('[data-rg-edit]').forEach(b=>b.onclick=()=>{
-    const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgEdit);if(p)fillRgForm(p);
-  });
-  box.querySelectorAll('[data-rg-del]').forEach(b=>b.onclick=async()=>{
-    const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgDel);
-    if(!await uiConfirm('Xoá tài khoản GPU',`Xoá cấu hình "${p?p.name:b.dataset.rgDel}"?`,true))return;
-    try{rgState=await api(`/api/remote-gpu/profiles/${encodeURIComponent(b.dataset.rgDel)}`,{method:'DELETE'});if($('#rg_id').value===b.dataset.rgDel)clearRgForm();renderRemoteGpu();toast('Đã xoá cấu hình GPU','ok');}catch(e){toast(e.message,'err')}
-  });
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${canKg&&!busy?`<button type="button" class="btn" data-rg-kstart="${esc(p.id)}">Khởi động GPU Kaggle</button>`:''}
+          ${canKg&&(busy||p.url)?`<button type="button" class="btn ghost" data-rg-kstop="${esc(p.id)}">Tắt GPU</button>`:''}
+          ${isAct?'':`<button type="button" class="btn sec" data-rg-use="${esc(p.id)}">Dùng acc này</button>`}
+          ${p.url?`<button type="button" class="btn sec" data-rg-test="${esc(p.id)}">Kiểm tra</button>`:''}
+          <button type="button" class="btn ghost" data-rg-edit="${esc(p.id)}">Sửa</button>
+          <button type="button" class="btn ghost" data-rg-del="${esc(p.id)}">Xoá</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-rg-kstart]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
+      try{rgState=await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(b.dataset.rgKstart)}`,{method:'POST'});renderRemoteGpu();toast('Đã đẩy kernel lên Kaggle — đang chờ GPU sẵn sàng…','ok');}
+      catch(e){toast(e.message,'err');await loadRemoteGpu();}
+    }));
+    box.querySelectorAll('[data-rg-kstop]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
+      try{rgState=await api(`/api/remote-gpu/kaggle/stop/${encodeURIComponent(b.dataset.rgKstop)}`,{method:'POST'});renderRemoteGpu();toast('Đã gửi lệnh tắt GPU Worker','ok');}
+      catch(e){toast(e.message,'err');}
+    }));
+    box.querySelectorAll('[data-rg-use]').forEach(b=>b.onclick=async()=>{
+      try{rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{active_id:b.dataset.rgUse,enabled:true}});renderRemoteGpu();toast('Đã đổi tài khoản Remote GPU','ok');}catch(e){toast(e.message,'err')}
+    });
+    box.querySelectorAll('[data-rg-test]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
+      const r=await api('/api/remote-gpu/test',{method:'POST',body:{id:b.dataset.rgTest}});
+      if(r.ok)toast(`Kết nối OK (${r.latency_ms} ms): ${r.gpu||r.device}`,'ok');else toast(r.error||'Không kết nối được','err');
+      await loadRemoteGpu();
+    }));
+    box.querySelectorAll('[data-rg-edit]').forEach(b=>b.onclick=()=>{
+      const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgEdit);if(p)fillRgForm(p);
+    });
+    box.querySelectorAll('[data-rg-del]').forEach(b=>b.onclick=async()=>{
+      const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgDel);
+      if(!await uiConfirm('Xoá tài khoản GPU',`Xoá cấu hình "${p?p.name:b.dataset.rgDel}"?`,true))return;
+      try{rgState=await api(`/api/remote-gpu/profiles/${encodeURIComponent(b.dataset.rgDel)}`,{method:'DELETE'});if($('#rg_id').value===b.dataset.rgDel)clearRgForm();renderRemoteGpu();toast('Đã xoá cấu hình GPU','ok');}catch(e){toast(e.message,'err')}
+    });
+  }
+  const anyBusy=(st.profiles||[]).some(p=>['pushing','queued','running'].includes(p.launch_state||''));
+  if(anyBusy&&!rgPollTimer){rgPollTimer=setInterval(loadRemoteGpu,4000);}
+  else if(!anyBusy&&rgPollTimer){clearInterval(rgPollTimer);rgPollTimer=null;}
 }
 async function loadRemoteGpu(){
   try{rgState=await api('/api/remote-gpu');renderRemoteGpu();}catch{}
+}
+function rgFormPayload(){
+  const prov=$('#rg_provider').value;
+  return {
+    id:$('#rg_id').value,
+    name:$('#rg_name').value,
+    provider:prov,
+    url:$('#rg_url').value,
+    token:$('#rg_token').value,
+    note:prov==='kaggle'?$('#rg_note').value:$('#rg_note_solo').value,
+    kaggle_username:$('#rg_kg_user').value,
+    kaggle_key:$('#rg_kg_key').value,
+    kernel_slug:$('#rg_kg_slug').value||'autoclip-vn-gpu-worker',
+    activate:true,
+  };
 }
 $('#rg_enabled').onchange=async()=>{
   try{rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:$('#rg_enabled').checked}});renderRemoteGpu();}
@@ -2382,12 +2443,20 @@ $('#rg_enabled').onchange=async()=>{
 };
 $('#rg_reset').onclick=clearRgForm;
 $('#rg_save').onclick=()=>withBusy($('#rg_save'),async()=>{
-  const body={id:$('#rg_id').value,name:$('#rg_name').value,provider:$('#rg_provider').value,url:$('#rg_url').value,token:$('#rg_token').value,note:$('#rg_note').value,activate:true};
   try{
-    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body});
-    rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:true,active_id:rgState.active_id}});
-    clearRgForm();renderRemoteGpu();toast('Đã lưu & kích hoạt Remote GPU','ok');
+    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()});
+    rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:!!rgState.active_id,active_id:rgState.active_id}});
+    clearRgForm();renderRemoteGpu();toast('Đã lưu tài khoản Remote GPU','ok');
   }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message;toast(e.message,'err')}
+});
+$('#rg_save_start').onclick=()=>withBusy($('#rg_save_start'),async()=>{
+  try{
+    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()});
+    const pid=rgState.active_id;
+    clearRgForm();renderRemoteGpu();
+    rgState=await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(pid)}`,{method:'POST'});
+    renderRemoteGpu();toast('Đã đẩy kernel lên Kaggle — đang chờ GPU sẵn sàng…','ok');
+  }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message;toast(e.message,'err');await loadRemoteGpu();}
 });
 $('#rg_test_form').onclick=()=>withBusy($('#rg_test_form'),async()=>{
   $('#rg_msg').textContent='Đang kiểm tra /health…';
@@ -2397,6 +2466,7 @@ $('#rg_test_form').onclick=()=>withBusy($('#rg_test_form'),async()=>{
     if($('#rg_id').value)await loadRemoteGpu();
   }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message}
 });
+syncRgProvider();
 
 // ----- Boot + Tài nguyên + SSE -----
 function setSseState(cls,label){const s=$('#sse_st');if(!s)return;s.className='sse-pill '+cls;s.querySelector('span:last-child').textContent=label}
