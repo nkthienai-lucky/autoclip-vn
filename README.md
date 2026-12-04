@@ -17,18 +17,25 @@ Dữ liệu ở `data/` (SQLite + `settings.json`, khoá API được che khi g�
 
 **Tối ưu CPU (cài *Chỉ CPU*, Quét nốt cao = *Nhanh*):** làm mờ nền 1/4 độ phân giải (PSNR ~48 dB), mã hoá khối song song tôn trọng giới hạn luồng, tái sử dụng STFT/mel và cache `WhisperModel` LRU-1 trên CPU. Đo lạnh trên CPU 16 luồng (`CUDA_VISIBLE_DEVICES=""`): `chorus` 40s giảm từ `107.0s -> 44.2s` (**2.42×**), sửa caption trên timeline `1.42s` (0 khối encode lại), xuất `4:5` `8.37s`. Chi tiết: `docs/superpowers/bench/final-cpu-results.md`.
 
-## Cài đặt tự động (1 bước)
+## Cài đặt tự động (1 bước — từ clone hoặc cài thẳng 1 dòng)
 
-Script tự phát hiện CPU/GPU NVIDIA, cài gói ONNX nhẹ (không cần PyTorch) hoặc PyTorch GPU, tải sẵn model ONNX và bật giao diện tại `http://127.0.0.1:8765`:
+Script tự kiểm tra thư mục (nếu chưa có mã nguồn sẽ tự `git clone` từ GitHub), phát hiện CPU/GPU NVIDIA, cài gói ONNX nhẹ (không cần PyTorch) hoặc PyTorch GPU, tải sẵn model ONNX và bật giao diện tại `http://127.0.0.1:8765`:
 
 ```bash
-# Linux / macOS
+# Cách 1 — Chạy 1 dòng trên máy trắng (Linux / macOS, tự clone vào ./autoclip-vn)
+curl -LsSf https://raw.githubusercontent.com/nkthienai-lucky/autoclip-vn/main/install.sh | bash
+
+# Cách 2 — Tự git clone rồi cài tương tác / chỉ định chế độ
+git clone https://github.com/nkthienai-lucky/autoclip-vn.git
+cd autoclip-vn
 ./install.sh                    # hỏi tương tác hoặc tự chọn onnx-cpu / onnx-gpu
-./install.sh --mode onnx-cpu    # bản nhẹ ~700 MB cho máy không có GPU rời
+./install.sh --mode onnx-cpu    # bản nhẹ cho máy không có GPU rời
 ./start.sh                      # mở lại Studio ở những lần sau
 ```
 
-Trên **Windows**, nhấp đúp `install.bat` (hoặc chạy `powershell -ExecutionPolicy Bypass -File install.ps1`), lần sau mở bằng `start.bat`.
+Trên **Windows**:
+- Chạy 1 dòng trong PowerShell: `irm https://raw.githubusercontent.com/nkthienai-lucky/autoclip-vn/main/install.ps1 | iex`
+- Hoặc `git clone https://github.com/nkthienai-lucky/autoclip-vn.git && cd autoclip-vn` rồi nhấp đúp `install.bat` (lần sau mở bằng `start.bat`).
 
 | Chế độ | Dung lượng | Tách giọng & đo nốt | Đối tượng |
 | :--- | :---: | :--- | :--- |

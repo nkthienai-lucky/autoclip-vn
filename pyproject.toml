@@ -28,7 +28,14 @@ autoclip-vn = "autoclip_vn.cli:app"
 
 [project.optional-dependencies]
 onnx-cpu = ["onnxruntime>=1.19", "swift-f0>=0.2"]
-onnx-gpu = ["onnxruntime-gpu>=1.19", "swift-f0>=0.2"]
+onnx-gpu = [
+    "onnxruntime-gpu>=1.19",
+    "swift-f0>=0.2",
+    "nvidia-cuda-runtime-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cublas-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cudnn-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cufft-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.2"]

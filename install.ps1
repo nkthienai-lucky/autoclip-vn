@@ -3,12 +3,39 @@ param(
     [ValidateSet('', 'onnx-cpu', 'onnx-gpu', 'pytorch-gpu')]
     [string]$Mode = '',
     [int]$Port = 8765,
+    [string]$Dir = 'autoclip-vn',
+    [string]$RepoUrl = 'https://github.com/nkthienai-lucky/autoclip-vn.git',
     [switch]$NoStart
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$MyPath = $MyInvocation.MyCommand.Path
+if ($MyPath) {
+    $ScriptDir = Split-Path -Parent $MyPath
+} else {
+    $ScriptDir = (Get-Location).Path
+}
 Set-Location $ScriptDir
+
+if (-not (Test-Path "pyproject.toml")) {
+    Write-Host "Chua thay ma nguon Autoclip VN o day - chuan bi git clone tu $RepoUrl ..." -ForegroundColor Cyan
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw "Can cai git de tu clone ma nguon."
+    }
+    if ((Test-Path $Dir) -and (Test-Path (Join-Path $Dir "pyproject.toml"))) {
+        Write-Host "-> Da co san thu muc $Dir, dung luon."
+    } elseif (Test-Path $Dir) {
+        $Items = Get-ChildItem -Force $Dir
+        if ($Items.Count -gt 0) {
+            throw "Thu muc $Dir da ton tai va khong rong."
+        }
+        & git clone --depth 1 $RepoUrl $Dir
+    } else {
+        & git clone --depth 1 $RepoUrl $Dir
+    }
+    Set-Location $Dir
+    $ScriptDir = (Get-Location).Path
+}
 
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "  Autoclip VN - Cai dat tu dong (Windows)" -ForegroundColor Cyan
@@ -30,6 +57,7 @@ if ($NvidCmd) {
     } catch {}
 }
 
+Write-Host "Thu muc      : $ScriptDir"
 Write-Host "CPU / RAM    : $CpuCores luong · $RamGb GB RAM · Trong $FreeGb GB"
 if ($HasGpu) {
     Write-Host "GPU NVIDIA   : $GpuInfo" -ForegroundColor Green
@@ -48,9 +76,9 @@ $Recommended = if ($HasGpu) { 'onnx-gpu' } else { 'onnx-cpu' }
 if (-not $Mode) {
     Write-Host ""
     Write-Host "Chon cau hinh cai dat (khuyen nghi: $Recommended):"
-    Write-Host "  1) ONNX CPU      (~700 MB, khong can PyTorch - gon nhe cho may khong GPU roi)"
-    Write-Host "  2) ONNX GPU      (~1.5 GB, NVIDIA CUDA - tach giong & do not nhanh, khong can PyTorch)"
-    Write-Host "  3) PyTorch GPU   (~7.5 GB, danh cho dev - day du Demucs, torchfcpe & export ONNX)"
+    Write-Host "  1) ONNX CPU      (~850 MB, khong can PyTorch - gon nhe cho may khong GPU roi)"
+    Write-Host "  2) ONNX GPU      (~2.5 GB, NVIDIA CUDA - tach giong & do not nhanh, khong can PyTorch)"
+    Write-Host "  3) PyTorch GPU   (~7.7 GB, danh cho dev - day du Demucs, torchfcpe & export ONNX)"
     $DefaultNum = if ($Recommended -eq 'onnx-gpu') { '2' } else { '1' }
     $Choice = Read-Host "Nhap lua chon [1/2/3] (mac dinh $DefaultNum)"
     if (-not $Choice) { $Choice = $DefaultNum }
@@ -89,6 +117,10 @@ if ($UseUv) {
             & uv venv --python 3.12 .venv
         }
         & uv pip install --python .\.venv\Scripts\python.exe -e ".[$Mode]"
+        if ($Mode -eq 'onnx-gpu') {
+            try { & uv pip uninstall --python .\.venv\Scripts\python.exe onnxruntime } catch {}
+            & uv pip install --python .\.venv\Scripts\python.exe --reinstall --no-deps "onnxruntime-gpu>=1.19"
+        }
     }
 } else {
     Write-Host "Khong dung duoc uv, chuyen sang venv + pip..."
@@ -103,6 +135,10 @@ if ($UseUv) {
         & .\.venv\Scripts\pip.exe install torchcrepe torchfcpe onnx dora-search einops julius lameenc openunmix pyyaml tqdm nvidia-ml-py
     } else {
         & .\.venv\Scripts\pip.exe install -e ".[$Mode]"
+        if ($Mode -eq 'onnx-gpu') {
+            try { & .\.venv\Scripts\pip.exe uninstall -y onnxruntime } catch {}
+            & .\.venv\Scripts\pip.exe install --force-reinstall --no-deps "onnxruntime-gpu>=1.19"
+        }
     }
 }
 

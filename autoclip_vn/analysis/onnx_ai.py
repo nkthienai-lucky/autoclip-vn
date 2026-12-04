@@ -44,6 +44,47 @@ _SESS_LOCK = threading.Lock()
 _SESSIONS: dict[tuple[str, tuple[str, ...]], object] = {}
 _CUDA_CHECK_LOCK = threading.Lock()
 _CUDA_AVAILABLE_CACHE: bool | None = None
+_CUDA_DLLS_PRELOADED = False
+
+
+def _preload_cuda_dlls() -> None:
+    """Nạp trước thư viện CUDA 12 / cuDNN trong site-packages/nvidia/*/lib (khi chạy không kèm PyTorch)."""
+    global _CUDA_DLLS_PRELOADED
+    if _CUDA_DLLS_PRELOADED:
+        return
+    try:
+        import onnxruntime as ort
+
+        if hasattr(ort, "preload_dlls"):
+            try:
+                ort.preload_dlls(cuda=True, cudnn=True)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    if os.name == "posix":
+        import ctypes
+        import glob
+        import sysconfig
+
+        platlib = Path(sysconfig.get_path("platlib") or "")
+        nv_root = platlib / "nvidia"
+        if nv_root.is_dir():
+            rtld_global = getattr(ctypes, "RTLD_GLOBAL", 0)
+            for pattern in (
+                "cuda_runtime/lib/libcudart.so*",
+                "cublas/lib/libcublasLt.so*",
+                "cublas/lib/libcublas.so*",
+                "cufft/lib/libcufft.so*",
+                "cudnn/lib/libcudnn*.so*",
+            ):
+                for so in sorted(glob.glob(str(nv_root / pattern))):
+                    try:
+                        ctypes.CDLL(so, mode=rtld_global)
+                    except OSError:
+                        pass
+    _CUDA_DLLS_PRELOADED = True
 
 
 def onnx_available() -> bool:
@@ -61,6 +102,7 @@ def onnx_has_cuda() -> bool:
             return _CUDA_AVAILABLE_CACHE
         ok = False
         try:
+            _preload_cuda_dlls()
             import onnxruntime as ort
 
             ok = "CUDAExecutionProvider" in ort.get_available_providers()
@@ -86,6 +128,8 @@ def _session(model_path: Path):
     import onnxruntime as ort
 
     providers = tuple(onnx_providers())
+    if "CUDAExecutionProvider" in providers:
+        _preload_cuda_dlls()
     key = (str(model_path), providers)
     with _SESS_LOCK:
         sess = _SESSIONS.get(key)
@@ -98,6 +142,9 @@ def _session(model_path: Path):
             opts.intra_op_num_threads = n_threads
         try:
             sess = ort.InferenceSession(str(model_path), sess_options=opts, providers=list(providers))
+            if "CUDAExecutionProvider" in providers and "CUDAExecutionProvider" not in sess.get_providers():
+                # Tiếp tục bình thường với provider khả dụng (vd CPUExecutionProvider)
+                pass
         except Exception:  # noqa: BLE001
             if "CPUExecutionProvider" not in providers or len(providers) == 1:
                 raise

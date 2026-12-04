@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
-
 MODE=""
 PORT="${AUTOCLIP_PORT:-8765}"
 NO_START=0
+TARGET_DIR="${AUTOCLIP_DIR:-autoclip-vn}"
+REPO_URL="${AUTOCLIP_REPO_URL:-https://github.com/nkthienai-lucky/autoclip-vn.git}"
 
 usage() {
   cat <<'EOF'
 Autoclip VN — Trình cài đặt tự động (Linux / macOS)
 
 Cách dùng:
-  ./install.sh [--mode onnx-cpu|onnx-gpu|pytorch-gpu] [--port 8765] [--no-start]
+  ./install.sh [--mode onnx-cpu|onnx-gpu|pytorch-gpu] [--port 8765] [--dir autoclip-vn] [--no-start]
+
+Cài 1 dòng (tự git clone + cài đặt):
+  curl -LsSf https://raw.githubusercontent.com/nkthienai-lucky/autoclip-vn/main/install.sh | bash
 
 Tuỳ chọn:
   --mode <tên>   onnx-cpu | onnx-gpu | pytorch-gpu (mặc định: hỏi tương tác hoặc tự chọn theo GPU)
   --port <số>    Cổng chạy web Studio (mặc định: 8765)
+  --dir <thư_mục> Thư mục clone nếu chạy độc lập ngoài repo (mặc định: autoclip-vn)
   --no-start     Chỉ cài đặt & tải model, không tự khởi động Studio
   -h, --help     Hiện hướng dẫn này
 EOF
@@ -31,6 +34,10 @@ while [ $# -gt 0 ]; do
       ;;
     --port)
       PORT="${2:-8765}"
+      shift 2
+      ;;
+    --dir)
+      TARGET_DIR="${2:-autoclip-vn}"
       shift 2
       ;;
     --no-start)
@@ -48,6 +55,36 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+SRC_PATH="${BASH_SOURCE[0]:-}"
+if [ -n "$SRC_PATH" ] && [ -e "$SRC_PATH" ]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "$SRC_PATH")" && pwd)"
+else
+  SCRIPT_DIR="$PWD"
+fi
+
+if [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
+  cd "$SCRIPT_DIR"
+elif [ -f "$PWD/pyproject.toml" ]; then
+  cd "$PWD"
+  SCRIPT_DIR="$PWD"
+else
+  echo "Chưa thấy mã nguồn Autoclip VN ở đây — chuẩn bị git clone từ $REPO_URL ..."
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Lỗi: cần cài git để tự clone mã nguồn." >&2
+    exit 1
+  fi
+  if [ -d "$TARGET_DIR" ] && [ -f "$TARGET_DIR/pyproject.toml" ]; then
+    echo "-> Đã có sẵn thư mục $TARGET_DIR, dùng luôn."
+  elif [ -e "$TARGET_DIR" ] && [ -n "$(ls -A "$TARGET_DIR" 2>/dev/null || true)" ]; then
+    echo "Lỗi: thư mục $TARGET_DIR đã tồn tại và không rỗng (và không phải autoclip-vn)." >&2
+    exit 1
+  else
+    git clone --depth 1 "$REPO_URL" "$TARGET_DIR"
+  fi
+  cd "$TARGET_DIR"
+  SCRIPT_DIR="$PWD"
+fi
 
 echo "=================================================="
 echo "  Autoclip VN — Cài đặt tự động"
@@ -74,6 +111,7 @@ if command -v nvidia-smi >/dev/null 2>&1; then
   fi
 fi
 
+echo "Thư mục      : $SCRIPT_DIR"
 echo "Hệ điều hành : $OS_NAME ($(uname -m))"
 echo "CPU / RAM    : ${CPU_CORES} luồng · ~${RAM_GB} GB RAM · Trống ${DISK_FREE_GB} GB"
 if [ "$HAS_GPU" -eq 1 ]; then
@@ -100,9 +138,9 @@ if [ -z "$MODE" ]; then
   if [ -t 0 ]; then
     echo ""
     echo "Chọn cấu hình cài đặt (khuyến nghị: $RECOMMENDED):"
-    echo "  1) ONNX CPU      (~700 MB, không cần PyTorch — gọn nhẹ cho máy không GPU rời)"
-    echo "  2) ONNX GPU      (~1.5 GB, NVIDIA CUDA — tách giọng & đo nốt nhanh, không cần PyTorch)"
-    echo "  3) PyTorch GPU   (~7.5 GB, dành cho dev — đầy đủ Demucs, torchfcpe & export ONNX)"
+    echo "  1) ONNX CPU      (~850 MB, không cần PyTorch — gọn nhẹ cho máy không GPU rời)"
+    echo "  2) ONNX GPU      (~2.5 GB, NVIDIA CUDA — tách giọng & đo nốt nhanh, không cần PyTorch)"
+    echo "  3) PyTorch GPU   (~7.7 GB, dành cho dev — đầy đủ Demucs, torchfcpe & export ONNX)"
     DEFAULT_NUM="1"
     [ "$RECOMMENDED" = "onnx-gpu" ] && DEFAULT_NUM="2"
     printf "Nhập lựa chọn [1/2/3] (mặc định %s): " "$DEFAULT_NUM"
@@ -146,6 +184,11 @@ if [ "$USE_UV" -eq 1 ]; then
   else
     [ -d .venv ] || uv venv --python 3.12 .venv
     uv pip install --python .venv/bin/python -e ".[$MODE]"
+    if [ "$MODE" = "onnx-gpu" ]; then
+      # swift-f0 / faster-whisper kéo wheel onnxruntime CPU cùng cài đè lên onnxruntime-gpu -> gỡ CPU wheel & cài lại onnxruntime-gpu sạch
+      uv pip uninstall --python .venv/bin/python onnxruntime || true
+      uv pip install --python .venv/bin/python --reinstall --no-deps "onnxruntime-gpu>=1.19"
+    fi
   fi
 else
   echo "Không dùng được uv, chuyển sang python3 -m venv + pip..."
@@ -159,6 +202,10 @@ else
     .venv/bin/pip install torchcrepe torchfcpe onnx dora-search einops julius lameenc openunmix pyyaml tqdm nvidia-ml-py
   else
     .venv/bin/pip install -e ".[$MODE]"
+    if [ "$MODE" = "onnx-gpu" ]; then
+      .venv/bin/pip uninstall -y onnxruntime || true
+      .venv/bin/pip install --force-reinstall --no-deps "onnxruntime-gpu>=1.19"
+    fi
   fi
 fi
 
@@ -181,7 +228,7 @@ echo ""
 echo "=================================================="
 echo "  Cài đặt hoàn tất!"
 echo "  Mở Studio tại: $URL"
-echo "  Khởi động lại sau này bằng: ./start.sh"
+echo "  Khởi động lại sau này bằng: cd \"$SCRIPT_DIR\" && ./start.sh"
 echo "=================================================="
 
 if [ "$NO_START" -eq 0 ]; then
