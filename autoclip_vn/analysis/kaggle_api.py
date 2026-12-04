@@ -117,9 +117,12 @@ if not os.path.isfile(marker):
         sys_plat = sysconfig.get_path("platlib") or ""
         extra_libs = sorted(glob.glob(f"{{sys_plat}}/nvidia/*/lib")) + ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
         ld_prefix = ":".join([p for p in extra_libs if os.path.isdir(p)])
-        probe_env = f'LD_LIBRARY_PATH="{{ld_prefix}}:${{LD_LIBRARY_PATH:-}}"' if ld_prefix else ""
+        probe_env = dict(os.environ)
+        if ld_prefix:
+            probe_env["LD_LIBRARY_PATH"] = f"{{ld_prefix}}:{{probe_env.get('LD_LIBRARY_PATH', '')}}".strip(":")
         has_cuda = subprocess.run(
-            ["bash", "-lc", f'{{probe_env}} .venv/bin/python -c "from autoclip_vn.analysis import onnx_ai; raise SystemExit(0 if onnx_ai.onnx_has_cuda() else 1)"']
+            [".venv/bin/python", "-c", "from autoclip_vn.analysis import onnx_ai; raise SystemExit(0 if onnx_ai.onnx_has_cuda() else 1)"],
+            env=probe_env,
         ).returncode == 0
         if not has_cuda:
             print("CUDA system libs chua du -> cai bo sung onnxruntime-gpu[cuda,cudnn]...", flush=True)
@@ -198,11 +201,12 @@ run_env = dict(os.environ)
 if CFG.get("ld_extra"):
     run_env["LD_LIBRARY_PATH"] = f"{{CFG['ld_extra']}}:{{run_env.get('LD_LIBRARY_PATH', '')}}".strip(":")
 
-subprocess.run(
+res = subprocess.run(
     [f"{{REPO_DIR}}/.venv/bin/python", "-u", "-c", launch_worker, json.dumps(CFG)],
     env=run_env,
-    check=True,
 )
+if res.returncode not in (0, -15, 143):
+    raise SystemExit(res.returncode)
 '''
 
 
