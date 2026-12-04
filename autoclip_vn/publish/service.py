@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,10 @@ from .connectors import PublishConnector, PublishError, TikTokConnector, YouTube
 from .models import PLATFORMS, Post
 
 _HASHTAG_CLEAN = re.compile(r"[^\w\u00C0-\u1EF9]+", re.U)
+
+
+class PublishConflictError(ValueError):
+    """Bài đăng đang được xử lý, đã đăng, đã huỷ, hoặc chưa đến hạn."""
 
 
 def _job_project(job_id: int) -> tuple[dict, Path]:
@@ -194,7 +199,7 @@ def build_export_pack(post_id: int) -> Path:
     _require_approved(p)
     _, out_dir = _job_project(p["job_id"])
     dest = out_dir / f"publish_pack_{post_id}.zip"
-    tmp = out_dir / f".publish_pack_{post_id}.{os.getpid()}.part"
+    tmp = out_dir / f".publish_pack_{post_id}.{uuid.uuid4().hex}.part"
 
     metadata = {
         "post_id": p["id"],
@@ -238,47 +243,64 @@ def publish_post(
     *,
     connector: PublishConnector | None = None,
     transport: httpx.BaseTransport | None = None,
+    require_due_now: float | None = None,
 ) -> dict:
-    p = _require_post(post_id)
-    _require_approved(p)
-    _, out_dir = _job_project(p["job_id"])
+    p = store.claim_for_publish(post_id, require_due_now=require_due_now)
+    if p is None:
+        cur = store.get_post(post_id)
+        if cur is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        if not cur.get("copyright_ack") or cur.get("approved_at") is None:
+            raise ValueError("Bài đăng chưa được duyệt hoặc chưa xác nhận bản quyền (approved_at + copyright_ack).")
+        if cur["status"] in ("publishing", "published", "canceled"):
+            raise PublishConflictError(f"Bài đăng #{post_id} đang ở trạng thái '{cur['status']}', không thể đăng")
+        if require_due_now is not None:
+            raise PublishConflictError(f"Bài đăng #{post_id} chưa đến hạn hoặc không ở trạng thái hẹn giờ")
+        raise PublishConflictError(f"Bài đăng #{post_id} đang được xử lý bởi tiến trình khác")
+
+    try:
+        _, out_dir = _job_project(p["job_id"])
+    except BaseException:
+        prev_status = "scheduled" if p.get("scheduled_at") is not None else "approved"
+        store.update_post(post_id, status=prev_status)
+        raise
     video_path = out_dir / "video.mp4"
 
-    if p["platform"] == "export":
-        pack = build_export_pack(post_id)
-        out = store.update_post(
-            post_id,
-            status="published",
-            published_at=time.time(),
-            export_path=str(pack),
-            error="",
-        )
-        assert out is not None
-        return out
-
-    store.update_post(post_id, status="publishing", error="")
-    creds = secrets.get_secret(p["platform"])
-    if connector is None:
-        if p["platform"] == "youtube":
-            connector = YouTubeShortsConnector(transport=transport)
-        elif p["platform"] == "tiktok":
-            connector = TikTokConnector(transport=transport)
-        else:
-            raise ValueError(f"Nền tảng không hỗ trợ kết nối trực tiếp: {p['platform']}")
-
-    post_obj = Post(
-        id=p["id"],
-        job_id=p["job_id"],
-        platform=p["platform"],
-        title=p["title"],
-        description=p["description"],
-        hashtags=list(p["hashtags"]),
-        scheduled_at=p["scheduled_at"],
-        status="publishing",
-        copyright_ack=bool(p["copyright_ack"]),
-        approved_at=p["approved_at"],
-    )
+    creds: dict[str, str] = {}
     try:
+        if p["platform"] == "export":
+            pack = build_export_pack(post_id)
+            out = store.update_post(
+                post_id,
+                status="published",
+                published_at=time.time(),
+                export_path=str(pack),
+                error="",
+            )
+            assert out is not None
+            return out
+
+        creds = secrets.get_secret(p["platform"])
+        if connector is None:
+            if p["platform"] == "youtube":
+                connector = YouTubeShortsConnector(transport=transport)
+            elif p["platform"] == "tiktok":
+                connector = TikTokConnector(transport=transport)
+            else:
+                raise ValueError(f"Nền tảng không hỗ trợ kết nối trực tiếp: {p['platform']}")
+
+        post_obj = Post(
+            id=p["id"],
+            job_id=p["job_id"],
+            platform=p["platform"],
+            title=p["title"],
+            description=p["description"],
+            hashtags=list(p["hashtags"]),
+            scheduled_at=p["scheduled_at"],
+            status="publishing",
+            copyright_ack=bool(p["copyright_ack"]),
+            approved_at=p["approved_at"],
+        )
         res = connector.publish(post_obj, video_path, creds)
     except Exception as e:  # noqa: BLE001
         msg = secrets.redact(str(e), tuple(creds.values()))

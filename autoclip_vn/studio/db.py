@@ -44,35 +44,64 @@ CREATE TABLE IF NOT EXISTS drafts (
 """
 
 
+def _chmod_600(path: Path) -> None:
+    try:
+        if path.exists():
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def conn() -> sqlite3.Connection:
     global _conn
     with _lock:
         if _conn is None:
             settings.DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _conn = sqlite3.connect(settings.DATA / "studio.db", check_same_thread=False, timeout=30)
-            _conn.row_factory = sqlite3.Row
-            _conn.execute("PRAGMA journal_mode=WAL")
-            _conn.execute("PRAGMA busy_timeout=30000")
-            _conn.executescript(SCHEMA)
-            _ensure_sched_schema(_conn)
-            _ensure_discover_schema(_conn)
-            _ensure_publish_schema(_conn)
-            cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
-            for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
-                             ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
-                if col not in cols:
+            try:
+                os.chmod(settings.DATA, 0o700)
+            except OSError:
+                pass
+            db_path = settings.DATA / "studio.db"
+            c = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
+            try:
+                c.row_factory = sqlite3.Row
+                for attempt in range(6):
                     try:
-                        _conn.execute(f"ALTER TABLE jobs ADD COLUMN {ddl}")
-                    except sqlite3.OperationalError as e:  # tiến trình khác (Studio/CLI) vừa thêm
+                        c.execute("PRAGMA busy_timeout=30000")
+                        c.execute("PRAGMA foreign_keys=ON")
+                        c.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as e:
+                        msg = str(e).lower()
+                        if ("locked" in msg or "busy" in msg) and attempt < 5:
+                            time.sleep(0.05 * (attempt + 1))
+                            continue
+                        raise
+                c.executescript(SCHEMA)
+                _ensure_sched_schema(c)
+                _ensure_discover_schema(c)
+                _ensure_publish_schema(c)
+                cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
+                for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
+                                 ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
+                    if col not in cols:
+                        try:
+                            c.execute(f"ALTER TABLE jobs ADD COLUMN {ddl}")
+                        except sqlite3.OperationalError as e:  # tiến trình khác (Studio/CLI) vừa thêm
+                            if "duplicate column name" not in str(e):
+                                raise
+                if "plan_fp" not in {r["name"] for r in c.execute("PRAGMA table_info(edit_head)")}:
+                    try:
+                        c.execute("ALTER TABLE edit_head ADD COLUMN plan_fp TEXT")
+                    except sqlite3.OperationalError as e:
                         if "duplicate column name" not in str(e):
                             raise
-            if "plan_fp" not in {r["name"] for r in _conn.execute("PRAGMA table_info(edit_head)")}:
-                try:
-                    _conn.execute("ALTER TABLE edit_head ADD COLUMN plan_fp TEXT")
-                except sqlite3.OperationalError as e:
-                    if "duplicate column name" not in str(e):
-                        raise
-            os.chmod(settings.DATA / "studio.db", 0o600)
+            except BaseException:
+                c.close()
+                raise
+            for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+                _chmod_600(p)
+            _conn = c
         return _conn
 
 
@@ -81,8 +110,8 @@ def transaction() -> Iterator[sqlite3.Connection]:
     """Giao dịch ghi `BEGIN IMMEDIATE`: đọc-so-ghi nguyên tử giữa các luồng và tiến trình (WAL + busy_timeout)."""
     with _lock:
         c = conn()
-        if c.in_transaction:  # lần ghi trước hỏng giữa chừng
-            c.rollback()
+        if c.in_transaction:
+            raise RuntimeError("Không hỗ trợ lồng db.transaction()")
         c.execute("BEGIN IMMEDIATE")
         try:
             yield c

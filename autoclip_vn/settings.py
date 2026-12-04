@@ -33,8 +33,9 @@ DEFAULTS: dict[str, Any] = {
     "music": {"dir": "", "volume_db": -18},
     "brand": {"name": "TÊN KÊNH", "tagline": "ÂM NHẠC • SHOWBIZ • CONCERT"},
     "access_token": "",  # đặt khi mở ra mạng/server
+    "webhook": {"inbound_secret": ""},  # khoá HMAC-SHA256 cho POST /api/webhooks/trigger
 }
-SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token")
+SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token", "webhook.inbound_secret")
 WHISPER = {"tiny", "base", "small", "medium", "large-v2", "large-v3"}
 
 # (kiểu, ràng buộc) cho từng khoá
@@ -56,6 +57,7 @@ SPEC: dict[str, Any] = {
     "music": {"dir": ("str", 1000), "volume_db": ("int", (-40, -6))},
     "brand": {"name": ("str", 80), "tagline": ("str", 120)},
     "access_token": ("str", 128),
+    "webhook": {"inbound_secret": ("str", 128)},
 }
 
 
@@ -98,7 +100,10 @@ def _normalize(cfg: Any, spec: Any, defaults: Any, strict: bool, path: str = "")
                 raise ValueError(f"{path or 'cài đặt'}: khoá không hợp lệ {sorted(extra)}")
         return out
     try:
-        return _check_value(spec, cfg)
+        val = _check_value(spec, cfg)
+        if path == "webhook.inbound_secret" and val and len(val.strip()) < 16:
+            raise ValueError("phải có ít nhất 16 ký tự (hoặc để trống)")
+        return val
     except ValueError as e:
         if strict:
             raise ValueError(f"{path}: {e}") from e
@@ -140,6 +145,10 @@ def load() -> dict:
         cfg["llm"]["api_key"] = os.getenv("LLM_API_KEY", "")
     if not cfg["access_token"] and os.getenv("AUTOCLIP_TOKEN"):
         cfg["access_token"] = os.getenv("AUTOCLIP_TOKEN", "")
+    if not cfg["webhook"]["inbound_secret"]:
+        env_sec = os.getenv("AUTOCLIP_INBOUND_SECRET", "").strip()
+        if len(env_sec) >= 16:
+            cfg["webhook"]["inbound_secret"] = env_sec
     return cfg
 
 
@@ -185,14 +194,17 @@ def save(patch: dict) -> dict:
         if not isinstance(clear, list) or any(c not in SECRET_PATHS for c in clear):
             raise ValueError(f"_clear chỉ nhận {list(SECRET_PATHS)}")
         new = _deep_update(cur, patch)
-        new = _normalize(new, SPEC, DEFAULTS, strict=True)
         for path in SECRET_PATHS:
             try:
                 sent = _get(patch, path)
             except (KeyError, TypeError):
                 sent = None
             if sent in (None, "", "***"):
-                _set(new, path, _get(cur, path))
+                try:
+                    _set(new, path, _get(cur, path))
+                except (KeyError, TypeError):
+                    pass
+        new = _normalize(new, SPEC, DEFAULTS, strict=True)
         for sect in ("llm", "stt", "tts"):
             if new[sect]["base_url"].rstrip("/") != cur[sect]["base_url"].rstrip("/"):
                 sent = (patch.get(sect) or {}).get("api_key") if isinstance(patch.get(sect), dict) else None

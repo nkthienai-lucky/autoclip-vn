@@ -198,3 +198,146 @@ def test_publish_api_cli_and_serve_auth_guard(pub_env, monkeypatch):
     assert res_cli.exit_code == 0 and '"published": 1' in res_cli.output
     res_list = runner.invoke(cli.app, ["publish", "list"])
     assert res_list.exit_code == 0 and "API Clip" in res_list.output
+
+
+def test_publish_list_due_and_atomic_claim_race(tmp_path, monkeypatch):
+    import threading
+
+    from autoclip_vn.publish import service as pub_service
+
+    monkeypatch.setattr(settings, "DATA", tmp_path / "data")
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+
+    out_dir = tmp_path / "out" / "proj_due"
+    out_dir.mkdir(parents=True)
+    (out_dir / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42DEMO_VIDEO")
+    jid = db.create("chorus", "https://www.youtube.com/watch?v=due1", {}, out_dir=str(out_dir), title="Due Clip")
+    db.update(jid, status="done", result={"qa": {"ok": True}})
+
+    now = 1_750_000_000.0
+
+    # 1. Unapproved scheduled post must be excluded by due=True
+    p_unapproved = create_post(jid, platform="export", title="Unapproved", scheduled_at=now - 60)
+    assert p_unapproved["status"] == "draft"
+
+    # 2. Approved future post must be excluded when scheduled_at > now
+    p_future = create_post(jid, platform="export", title="Future", scheduled_at=now + 300)
+    approve_post(p_future["id"], copyright_ack=True)
+
+    # 3. Approved unscheduled post must be excluded by due=True
+    p_unsched = create_post(jid, platform="export", title="ApprovedOnly")
+    approve_post(p_unsched["id"], copyright_ack=True)
+
+    # 4. Approved due posts ordered (scheduled_at ASC, id ASC)
+    p_due_later = create_post(jid, platform="export", title="DueLater", scheduled_at=now - 10)
+    approve_post(p_due_later["id"], copyright_ack=True)
+    p_due_first = create_post(jid, platform="export", title="DueFirst", scheduled_at=now - 100)
+    approve_post(p_due_first["id"], copyright_ack=True)
+    p_due_tie = create_post(jid, platform="export", title="DueTie", scheduled_at=now - 10)
+    approve_post(p_due_tie["id"], copyright_ack=True)
+
+    with pytest.raises(ValueError):
+        pub_store.list_posts(status="draft", due=True, now=now)
+
+    due_rows = pub_store.list_posts(status="scheduled", due=True, now=now)
+    assert [r["id"] for r in due_rows] == [p_due_first["id"], p_due_later["id"], p_due_tie["id"]]
+    # Empty status with due=True enforces scheduled due filtering as well
+    due_rows_empty_status = pub_store.list_posts(due=True, now=now)
+    assert [r["id"] for r in due_rows_empty_status] == [p_due_first["id"], p_due_later["id"], p_due_tie["id"]]
+
+    # 5. claim_for_publish guards unapproved / not-due / concurrent race / already published
+    assert pub_store.claim_for_publish(p_unapproved["id"]) is None
+    assert pub_store.claim_for_publish(p_future["id"], require_due_now=now) is None
+    assert pub_store.claim_for_publish(p_unsched["id"], require_due_now=now) is None
+
+    claimed = pub_store.claim_for_publish(p_due_first["id"], require_due_now=now)
+    assert claimed is not None and claimed["status"] == "publishing"
+    # Second claim on publishing row returns None
+    assert pub_store.claim_for_publish(p_due_first["id"], require_due_now=now) is None
+    assert pub_store.claim_for_publish(p_due_first["id"]) is None
+
+    # publish_post on publishing row raises PublishConflictError (subclass of ValueError)
+    with pytest.raises(pub_service.PublishConflictError) as exc_pub:
+        publish_post(p_due_first["id"])
+    assert isinstance(exc_pub.value, ValueError)
+
+    # publish_post with require_due_now on future post raises PublishConflictError
+    with pytest.raises(pub_service.PublishConflictError):
+        publish_post(p_future["id"], require_due_now=now)
+
+    # publish_post on unapproved post raises plain ValueError (not PublishConflictError)
+    with pytest.raises(ValueError) as exc_unapp:
+        publish_post(p_unapproved["id"])
+    assert not isinstance(exc_unapp.value, pub_service.PublishConflictError)
+
+    # Multi-thread claim race on p_due_later -> strictly one winner
+    winners: list[dict | None] = []
+    barrier = threading.Barrier(4)
+
+    def _race():
+        barrier.wait()
+        winners.append(pub_store.claim_for_publish(p_due_later["id"], require_due_now=now))
+
+    threads = [threading.Thread(target=_race) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(1 for w in winners if w is not None) == 1
+
+    # recover_stale_publishing moves publishing rows to failed (both standalone and with conn=)
+    recovered = pub_store.recover_stale_publishing()
+    recovered_ids = {r["id"] for r in recovered}
+    assert recovered_ids == {p_due_first["id"], p_due_later["id"]}
+    for r in recovered:
+        assert r["status"] == "failed"
+        assert r["error"] == "Server dừng giữa chừng khi đang đăng"
+
+    # Explicit conn= inside db.transaction() must not nest transactions
+    with db.transaction() as c:
+        pub_store.update_post(p_due_tie["id"], conn=c, status="publishing")
+        rec2 = pub_store.recover_stale_publishing(conn=c)
+        assert [r["id"] for r in rec2] == [p_due_tie["id"]]
+    assert pub_store.get_post(p_due_tie["id"])["status"] == "failed"
+
+    # Published row cannot be claimed again and publish_post raises PublishConflictError
+    p_done = create_post(jid, platform="export", title="DoneOnce")
+    approve_post(p_done["id"], copyright_ack=True)
+    pub = publish_post(p_done["id"])
+    assert pub["status"] == "published"
+    assert pub_store.claim_for_publish(p_done["id"]) is None
+    with pytest.raises(pub_service.PublishConflictError):
+        publish_post(p_done["id"])
+
+    # Canceled approved row cannot be claimed and publish_post raises PublishConflictError
+    p_canceled = create_post(jid, platform="export", title="CanceledPost")
+    approve_post(p_canceled["id"], copyright_ack=True)
+    pub_service.cancel_post(p_canceled["id"])
+    assert pub_store.claim_for_publish(p_canceled["id"]) is None
+    with pytest.raises(pub_service.PublishConflictError):
+        publish_post(p_canceled["id"])
+
+    # Failure in build_export_pack() inside publish_post marks status='failed' instead of leaving 'publishing'
+    p_exp_fail = create_post(jid, platform="export", title="ExportFail")
+    approve_post(p_exp_fail["id"], copyright_ack=True)
+    monkeypatch.setattr(pub_service, "build_export_pack", lambda pid: (_ for _ in ()).throw(OSError("disk-full")))
+    with pytest.raises(PublishError, match="disk-full"):
+        publish_post(p_exp_fail["id"])
+    assert pub_store.get_post(p_exp_fail["id"])["status"] == "failed"
+
+    # Failure in secrets.get_secret() inside publish_post marks status='failed' instead of leaving 'publishing'
+    p_sec_fail = create_post(jid, platform="youtube", title="SecFail")
+    approve_post(p_sec_fail["id"], copyright_ack=True)
+    monkeypatch.setattr(pub_secrets, "get_secret", lambda plat: (_ for _ in ()).throw(RuntimeError("vault-secret-boom")))
+    with pytest.raises(PublishError, match="vault-secret-boom"):
+        publish_post(p_sec_fail["id"])
+    assert pub_store.get_post(p_sec_fail["id"])["status"] == "failed"
+
+    # Missing video.mp4 during publish_post restores approved/scheduled rather than leaving 'publishing'
+    p_missing_vid = create_post(jid, platform="export", title="MissingVid", scheduled_at=now - 5)
+    approve_post(p_missing_vid["id"], copyright_ack=True)
+    (out_dir / "video.mp4").unlink()
+    with pytest.raises(ValueError, match="video.mp4"):
+        publish_post(p_missing_vid["id"])
+    assert pub_store.get_post(p_missing_vid["id"])["status"] == "scheduled"

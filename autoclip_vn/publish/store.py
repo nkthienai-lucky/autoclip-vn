@@ -100,22 +100,47 @@ def create_post(
     return out
 
 
-def get_post(pid: int) -> dict | None:
+def get_post(pid: int, *, conn: sqlite3.Connection | None = None) -> dict | None:
+    if conn is not None:
+        row = conn.execute("SELECT * FROM posts WHERE id=?", (int(pid),)).fetchone()
+        return _row_to_dict(row) if row is not None else None
     db = _db()
     with db._lock:
         row = db.conn().execute("SELECT * FROM posts WHERE id=?", (int(pid),)).fetchone()
         return _row_to_dict(row) if row is not None else None
 
 
-def list_posts(status: str = "", platform: str = "", limit: int = 100) -> list[dict]:
+def list_posts(
+    status: str = "",
+    platform: str = "",
+    limit: int = 100,
+    *,
+    due: bool = False,
+    now: float | None = None,
+) -> list[dict]:
     db = _db()
     clauses: list[str] = []
     args: list = []
-    if status:
-        if status not in STATUSES:
-            raise ValueError(f"Trạng thái không hợp lệ: {status}")
-        clauses.append("status=?")
-        args.append(status)
+    if due:
+        if status and status != "scheduled":
+            raise ValueError(f"Lọc bài đến hạn (due=True) chỉ hỗ trợ status='scheduled', nhận: {status}")
+        ts = time.time() if now is None else float(now)
+        clauses.extend([
+            "status='scheduled'",
+            "copyright_ack=1",
+            "approved_at IS NOT NULL",
+            "scheduled_at IS NOT NULL",
+            "scheduled_at <= ?",
+        ])
+        args.append(ts)
+        order_by = "ORDER BY scheduled_at ASC, id ASC"
+    else:
+        if status:
+            if status not in STATUSES:
+                raise ValueError(f"Trạng thái không hợp lệ: {status}")
+            clauses.append("status=?")
+            args.append(status)
+        order_by = "ORDER BY id DESC"
     if platform:
         if platform not in PLATFORMS:
             raise ValueError(f"Nền tảng không hợp lệ: {platform}")
@@ -124,7 +149,7 @@ def list_posts(status: str = "", platform: str = "", limit: int = 100) -> list[d
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     args.append(max(1, min(500, int(limit))))
     with db._lock:
-        rows = db.conn().execute(f"SELECT * FROM posts {where} ORDER BY id DESC LIMIT ?", args).fetchall()
+        rows = db.conn().execute(f"SELECT * FROM posts {where} {order_by} LIMIT ?", args).fetchall()
         return [_row_to_dict(r) for r in rows]
 
 
@@ -145,9 +170,9 @@ _UPDATABLE = frozenset({
 })
 
 
-def update_post(pid: int, **fields) -> dict | None:
+def update_post(pid: int, *, conn: sqlite3.Connection | None = None, **fields) -> dict | None:
     if not fields:
-        return get_post(pid)
+        return get_post(pid, conn=conn)
     if "hashtags" in fields:
         fields["hashtags_json"] = json.dumps(list(fields.pop("hashtags") or []), ensure_ascii=False)
     bad = set(fields) - _UPDATABLE
@@ -156,14 +181,62 @@ def update_post(pid: int, **fields) -> dict | None:
     fields["updated_at"] = time.time()
     cols = ", ".join(f"{k}=?" for k in fields)
     vals = [*fields.values(), int(pid)]
-    db = _db()
-    with db._lock:
-        c = db.conn()
+
+    def _apply(c: sqlite3.Connection) -> dict | None:
         cur = c.execute(f"UPDATE posts SET {cols} WHERE id=?", vals)
-        c.commit()
         if cur.rowcount == 0:
             return None
-    return get_post(pid)
+        row = c.execute("SELECT * FROM posts WHERE id=?", (int(pid),)).fetchone()
+        return _row_to_dict(row) if row is not None else None
+
+    if conn is not None:
+        return _apply(conn)
+    with _db().transaction() as c:
+        return _apply(c)
+
+
+def claim_for_publish(pid: int, *, require_due_now: float | None = None) -> dict | None:
+    """Chiếm quyền đăng bài nguyên tử (`status='publishing'`); trả `None` nếu không đủ điều kiện hoặc đã bị claim."""
+    now = time.time()
+    sql = (
+        "UPDATE posts SET status='publishing', error='', updated_at=? "
+        "WHERE id=? AND copyright_ack=1 AND approved_at IS NOT NULL "
+        "AND status NOT IN ('publishing','published','canceled')"
+    )
+    args: list = [now, int(pid)]
+    if require_due_now is not None:
+        sql += " AND status='scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ?"
+        args.append(float(require_due_now))
+    with _db().transaction() as c:
+        cur = c.execute(sql, args)
+        if cur.rowcount == 0:
+            return None
+        row = c.execute("SELECT * FROM posts WHERE id=?", (int(pid),)).fetchone()
+        return _row_to_dict(row) if row is not None else None
+
+
+def recover_stale_publishing(*, conn: sqlite3.Connection | None = None) -> list[dict]:
+    """Đưa các bài kẹt `status='publishing'` sau khi server tắt đột ngột về `failed`."""
+    err_msg = "Server dừng giữa chừng khi đang đăng"
+    now = time.time()
+
+    def _run(c: sqlite3.Connection) -> list[dict]:
+        rows = c.execute("SELECT id FROM posts WHERE status='publishing' ORDER BY id ASC").fetchall()
+        if not rows:
+            return []
+        ids = [int(r["id"]) for r in rows]
+        marks = ",".join("?" * len(ids))
+        c.execute(
+            f"UPDATE posts SET status='failed', error=?, updated_at=? WHERE id IN ({marks}) AND status='publishing'",
+            (err_msg, now, *ids),
+        )
+        updated = c.execute(f"SELECT * FROM posts WHERE id IN ({marks}) ORDER BY id ASC", ids).fetchall()
+        return [_row_to_dict(r) for r in updated]
+
+    if conn is not None:
+        return _run(conn)
+    with _db().transaction() as c:
+        return _run(c)
 
 
 def delete_post(pid: int) -> bool:

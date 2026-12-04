@@ -114,3 +114,98 @@ def test_settings_test_stt_endpoint(client, monkeypatch):
     r_ok = client.post("/api/settings/test-stt")
     assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
     assert seen == {"url": "https://stt.example/v1/audio/transcriptions", "auth": "Bearer k-stt-123", "model": "whisper-1"}
+
+
+def test_webhook_inbound_secret_validation_and_env_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(settings, "_corrupt", False)
+    monkeypatch.delenv("AUTOCLIP_INBOUND_SECRET", raising=False)
+
+    # Rejects non-empty secret shorter than 16 chars (and whitespace-only)
+    with pytest.raises(ValueError):
+        settings.save({"webhook": {"inbound_secret": "too-short-123"}})
+    with pytest.raises(ValueError):
+        settings.save({"webhook": {"inbound_secret": "   "}})
+
+    # Env fallback ignored if < 16 chars; applied when >= 16 chars and file value empty
+    monkeypatch.setenv("AUTOCLIP_INBOUND_SECRET", "short")
+    assert settings.load()["webhook"]["inbound_secret"] == ""
+
+    monkeypatch.setenv("AUTOCLIP_INBOUND_SECRET", "  env-secret-0123456789  ")
+    loaded = settings.load()
+    assert loaded["webhook"]["inbound_secret"] == "env-secret-0123456789"
+    assert settings.public(loaded)["webhook"]["inbound_secret"] == "***"
+
+    # Explicit valid secret in file overrides env and masks as '***' in public()
+    saved = settings.save({"webhook": {"inbound_secret": "file-secret-abcdef123456"}})
+    assert saved["webhook"]["inbound_secret"] == "file-secret-abcdef123456"
+    assert settings.public()["webhook"]["inbound_secret"] == "***"
+
+    # Submitting '***' or None keeps existing secret rather than failing < 16 validation
+    kept = settings.save({"webhook": {"inbound_secret": "***"}, "device": "cpu"})
+    assert kept["webhook"]["inbound_secret"] == "file-secret-abcdef123456"
+    kept_none = settings.save({"webhook": {"inbound_secret": None}})
+    assert kept_none["webhook"]["inbound_secret"] == "file-secret-abcdef123456"
+
+    # Clearing removes saved secret (and without env var resolves to '')
+    monkeypatch.delenv("AUTOCLIP_INBOUND_SECRET", raising=False)
+    cleared = settings.save({"_clear": ["webhook.inbound_secret"]})
+    assert cleared["webhook"]["inbound_secret"] == ""
+    assert settings.public(cleared)["webhook"]["inbound_secret"] == ""
+
+    # Corrupt settings.json must ignore AUTOCLIP_INBOUND_SECRET fallback
+    monkeypatch.setenv("AUTOCLIP_INBOUND_SECRET", "env-secret-0123456789")
+    settings.SETTINGS_FILE.write_text("{bad json", encoding="utf-8")
+    settings.SETTINGS_FILE.with_suffix(".bak").unlink(missing_ok=True)
+    corrupt_cfg = settings.load()
+    assert settings.corrupt() is True
+    assert corrupt_cfg["webhook"]["inbound_secret"] == ""
+
+
+def test_db_nested_transaction_raises_runtime_error(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setattr(settings, "DATA", tmp_path)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+
+    c = db.conn()
+    assert c.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert str(c.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+    assert (os.stat(tmp_path / "studio.db").st_mode & 0o777) == 0o600
+
+    with db.transaction() as outer:
+        outer.execute(
+            "INSERT INTO jobs(kind,source,options,created) VALUES(?,?,?,?)",
+            ("single", "ytsearch1:outer1", "{}", 1.0),
+        )
+        with pytest.raises(RuntimeError, match="lồng"):
+            with db.transaction():
+                pass
+        # Outer transaction must remain intact and commit cleanly
+        assert outer.in_transaction
+        outer.execute(
+            "INSERT INTO jobs(kind,source,options,created) VALUES(?,?,?,?)",
+            ("single", "ytsearch1:outer2", "{}", 2.0),
+        )
+
+    sources = {j["source"] for j in db.list_jobs()}
+    assert {"ytsearch1:outer1", "ytsearch1:outer2"} <= sources
+
+    # Re-opening db.conn() while -wal/-shm exist resets their permissions to 0600 best-effort
+    for suf in ("-wal", "-shm"):
+        p = tmp_path / f"studio.db{suf}"
+        assert p.exists()
+        os.chmod(p, 0o644)
+    monkeypatch.setattr(db, "_conn", None)
+    c2 = db.conn()
+    try:
+        for suf in ("", "-wal", "-shm"):
+            p = tmp_path / f"studio.db{suf}"
+            assert p.exists() and (os.stat(p).st_mode & 0o777) == 0o600
+    finally:
+        c2.close()
+        c.close()
+        monkeypatch.setattr(db, "_conn", None)
