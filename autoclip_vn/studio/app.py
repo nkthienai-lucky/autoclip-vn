@@ -274,7 +274,7 @@ def system():
 
 
 # ---------- Remote GPU Profiles (Kaggle / Colab / Server) ----------
-_ALLOWED_NOTEBOOKS = {"kaggle_gpu_worker.ipynb", "kaggle_studio.ipynb"}
+_ALLOWED_NOTEBOOKS = {"kaggle_gpu_worker.ipynb", "kaggle_studio.ipynb", "modal_gpu_worker.py"}
 
 
 class RemoteGpuConfigIn(BaseModel):
@@ -293,6 +293,9 @@ class RemoteGpuProfileIn(BaseModel):
     kaggle_username: str = ""
     kaggle_key: str | None = None
     kernel_slug: str = "autoclip-vn-gpu-worker"
+    modal_token_id: str | None = None
+    modal_token_secret: str | None = None
+    modal_app_name: str = "autoclip-vn-gpu-worker"
     accelerator: str = "gpu_t4x2"
     idle_minutes: int = 15
 
@@ -305,10 +308,12 @@ class RemoteGpuTestIn(BaseModel):
 
 @app.get("/api/remote-gpu")
 def get_remote_gpu():
-    from ..analysis import remote_gpu
+    from ..analysis import modal_api, remote_gpu
 
     st = remote_gpu.public_state()
     st["accelerators"] = list(remote_gpu.KAGGLE_ACCELERATORS.values())
+    st["modal_accelerators"] = list(remote_gpu.MODAL_ACCELERATORS.values())
+    st["modal_sdk_installed"] = modal_api.is_modal_installed()
     return st
 
 
@@ -338,6 +343,9 @@ def upsert_remote_gpu_profile(body: RemoteGpuProfileIn):
             kaggle_username=body.kaggle_username,
             kaggle_key=body.kaggle_key,
             kernel_slug=body.kernel_slug,
+            modal_token_id=body.modal_token_id,
+            modal_token_secret=body.modal_token_secret,
+            modal_app_name=body.modal_app_name,
             accelerator=body.accelerator,
             idle_minutes=body.idle_minutes,
         )
@@ -380,6 +388,30 @@ def stop_kaggle_gpu_worker(pid: str):
 
     try:
         return kaggle_api.stop_kaggle_profile(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/remote-gpu/modal/start/{pid}")
+def start_modal_gpu_worker(pid: str):
+    from ..analysis import modal_api
+
+    try:
+        return modal_api.launch_modal_profile(pid)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/remote-gpu/modal/stop/{pid}")
+def stop_modal_gpu_worker(pid: str):
+    from ..analysis import modal_api
+
+    try:
+        return modal_api.stop_modal_profile(pid)
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
     except Exception as e:

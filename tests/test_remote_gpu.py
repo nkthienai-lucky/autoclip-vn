@@ -14,7 +14,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from autoclip_vn import gpu_worker, settings
-from autoclip_vn.analysis import kaggle_api, lyrics, remote_gpu, vocals
+from autoclip_vn.analysis import kaggle_api, lyrics, modal_api, remote_gpu, vocals
 from autoclip_vn.config import ROOT
 from autoclip_vn.models import Word
 from autoclip_vn.studio import app as studio_app
@@ -681,3 +681,155 @@ def test_security_flac_and_regression_guards(isolated_data: Path, tmp_path: Path
     assert w_dev == "cpu"
     assert vad_calls == [True, False]
     assert len(w_list) == 1 and w_list[0].w == "nỗi"
+
+
+def test_modal_credentials_script_cost_and_studio_api(isolated_data: Path, monkeypatch: pytest.MonkeyPatch):
+    # 1. Credential parsing: direct, JSON, and ~/.modal.toml
+    assert remote_gpu.parse_modal_credentials("ak-12345678", "as-secret123") == ("ak-12345678", "as-secret123")
+    assert remote_gpu.parse_modal_credentials('{"token_id":"ak-json1","token_secret":"as-json2"}', "") == (
+        "ak-json1",
+        "as-json2",
+    )
+    toml_txt = '[default]\ntoken_id = "ak-toml99"\ntoken_secret = "as-toml88"\nactive = true\n'
+    assert remote_gpu.parse_modal_credentials(toml_txt, "") == ("ak-toml99", "as-toml88")
+
+    # 2. Modal GPU & scaledown_window validation
+    assert remote_gpu.normalize_accelerator("L4", provider="modal") == "modal_l4"
+    assert remote_gpu.normalize_accelerator("modal_a10g", provider="modal") == "modal_a10g"
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_accelerator("gpu_t4x2", provider="modal")
+    assert remote_gpu.normalize_idle_minutes("", provider="modal") == 5
+    assert remote_gpu.normalize_idle_minutes(20, provider="modal") == 20
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_idle_minutes(25, provider="modal")
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_idle_minutes(0, provider="modal")
+
+    # 3. Generated Modal v1.0+ app script compiles cleanly (local & git clone modes) without hardcoded secrets
+    for local_mode in (True, False):
+        scr = modal_api.build_modal_app_script(
+            app_name="My Modal Worker!",
+            gpu="modal_l4",
+            idle_minutes=10,
+            local_source=local_mode,
+        )
+        compile(scr, f"<modal_script_{local_mode}>", "exec")
+        assert "APP_NAME = 'my-modal-worker'" in scr
+        assert "GPU_TYPE = 'L4'" in scr
+        assert "SCALEDOWN_S = 600" in scr
+        assert "--no-deps" in scr
+        assert "autoclip-vn-models" in scr
+        assert "AUTOCLIP_DEPLOY_WORKER_TOKEN" in scr
+        assert "@modal.concurrent(max_inputs=4)" in scr
+        assert "@modal.asgi_app()" in scr
+
+    # Standalone script syntax check
+    standalone = (ROOT / "notebooks" / "modal_gpu_worker.py").read_text(encoding="utf-8")
+    compile(standalone, "<modal_gpu_worker.py>", "exec")
+
+    # 4. ANSI URL extraction
+    ansi_log = "\x1b[32m✓ Created web function worker_app => https://kym--autoclip-vn-gpu-worker-worker-app.modal.run\x1b[0m"
+    assert modal_api._extract_modal_url(ansi_log) == "https://kym--autoclip-vn-gpu-worker-worker-app.modal.run"
+
+    # 5. Upsert Modal profile, redaction, serverless usage (no idle wall-clock accrual / auto-expiry)
+    st = remote_gpu.upsert_profile(
+        name="Modal L4 Test",
+        provider="modal",
+        modal_token_id="ak-abcdef123456",
+        modal_token_secret="as-topsecretvalue",
+        modal_app_name="AutoClip Modal Test",
+        accelerator="modal_l4",
+        idle_minutes=5,
+    )
+    pid = st["active_id"]
+    p0 = st["profiles"][0]
+    assert p0["provider"] == "modal"
+    assert p0["has_modal_token"] is True
+    assert p0["modal_token_id_hint"] == "ak-abc…"
+    assert "modal_token_secret" not in p0 and "modal_token_id" not in p0
+    assert p0["modal_app_name"] == "autoclip-modal-test"
+
+    import time as _time
+    old_ts = int(_time.time()) - 3600
+    remote_gpu.update_profile_runtime(
+        pid,
+        enable_and_activate=True,
+        launch_state="ready",
+        url="https://kym--autoclip-modal-test-worker-app.modal.run",
+        last_ok=True,
+        last_checked=old_ts,
+        session_started_at=old_ts,
+        session_last_sync=old_ts,
+    )
+    st_public = remote_gpu.public_state()
+    p_pub = st_public["profiles"][0]
+    assert p_pub["launch_state"] == "ready"
+    assert p_pub["modal_cost_usd_month"] == 0.0
+
+    # Active AI request accrues ~elapsed_s cost
+    remote_gpu._note_remote_success(pid, elapsed_s=30.0)
+    p_after = remote_gpu.public_state()["profiles"][0]
+    assert p_after["modal_hours_month"] > 0.0
+    assert p_after["modal_cost_usd_month"] > 0.0
+
+    # 6. Studio API endpoints: metadata, mocked deploy/stop, reset usage, and standalone script download
+    monkeypatch.setattr(settings, "load", lambda: {"access_token": ""})
+    stc = TestClient(studio_app.app)
+    rg = stc.get("/api/remote-gpu")
+    assert rg.status_code == 200
+    j = rg.json()
+    assert len(j["modal_accelerators"]) == 4
+    assert isinstance(j["modal_sdk_installed"], bool)
+
+    rst = stc.post(f"/api/remote-gpu/usage/reset/{pid}")
+    assert rst.status_code == 200
+    assert rst.json()["profiles"][0]["modal_cost_usd_month"] == 0.0
+
+    nb = stc.get("/api/notebooks/modal_gpu_worker.py")
+    assert nb.status_code == 200 and "@modal.asgi_app()" in nb.text
+
+    class FakeModalProc:
+        def __init__(self, lines: list[str], rc: int = 0):
+            self.stdout = iter(lines)
+            self._rc = rc
+
+        def poll(self):
+            return self._rc
+
+        def wait(self, timeout=None):
+            return self._rc
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(modal_api, "find_modal_cmd", lambda: ["modal"])
+    monkeypatch.setattr(
+        modal_api.subprocess,
+        "Popen",
+        lambda *a, **kw: FakeModalProc(["✓ Deployed https://kym--autoclip-modal-test-worker-app.modal.run\n"], rc=0),
+    )
+    r_start = stc.post(f"/api/remote-gpu/modal/start/{pid}")
+    assert r_start.status_code == 200
+    # Wait briefly for background deploy watcher thread to record ready URL
+    for _ in range(30):
+        cur = remote_gpu.get_profile(pid)
+        if cur and cur.get("launch_state") == "ready":
+            break
+        _time.sleep(0.05)
+    cur = remote_gpu.get_profile(pid)
+    assert cur is not None and cur["launch_state"] == "ready"
+    assert cur["url"] == "https://kym--autoclip-modal-test-worker-app.modal.run"
+
+    stop_cmds: list[list[str]] = []
+    monkeypatch.setattr(
+        modal_api.subprocess,
+        "run",
+        lambda cmd, **kw: stop_cmds.append(list(cmd)),
+    )
+    r_stop = stc.post(f"/api/remote-gpu/modal/stop/{pid}")
+    assert r_stop.status_code == 200
+    assert r_stop.json()["profiles"][0]["launch_state"] == "stopped"
+    assert any(cmd[-3:] == ["app", "stop", "autoclip-modal-test"] for cmd in stop_cmds)

@@ -33,6 +33,7 @@ onnx-gpu = [
     "onnxruntime-gpu>=1.19,<1.24; sys_platform != 'linux' and sys_platform != 'win32'",
     "swift-f0>=0.2",
 ]
+modal = ["modal>=1.0"]
 
 [dependency-groups]
 dev = ["pytest>=8.2"]

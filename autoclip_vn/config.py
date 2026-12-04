@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 FONTS_DIR = ASSETS / "fonts"
-MODELS_DIR = ASSETS / "models"
+MODELS_DIR = Path(os.environ.get("AUTOCLIP_MODELS_DIR") or (ASSETS / "models"))
 
 OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30
 

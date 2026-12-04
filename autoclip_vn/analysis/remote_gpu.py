@@ -1,4 +1,4 @@
-"""Quản lý profile GPU từ xa (Kaggle / Colab / Server) và client gửi tác vụ AI nặng."""
+"""Quản lý profile GPU từ xa (Kaggle / Modal / Colab / Server) và client gửi tác vụ AI nặng."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from ..models import Word
 
 console = Console()
 
-ALLOWED_PROVIDERS = ("kaggle", "colab", "server")
+ALLOWED_PROVIDERS = ("kaggle", "modal", "colab", "server")
 _LOCK = threading.RLock()
 _UNSET = object()
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -59,13 +59,108 @@ _ACCEL_ALIASES = {
     "gpu_p100": "gpu_t4x2",
 }
 
+MODAL_ACCELERATORS: dict[str, dict[str, Any]] = {
+    "modal_t4": {
+        "id": "modal_t4",
+        "label": "Modal T4 (16 GB · ~$0.54/h)",
+        "modal_gpu": "T4",
+        "hourly_usd": 0.54,
+        "quota_pool": "modal",
+        "monthly_credit_usd": 30.0,
+        "note": "Rẻ nhất (~55h trong $30 free/tháng); tự scale về $0 khi rảnh, đủ nhanh cho MDX-NET + Whisper medium.",
+    },
+    "modal_l4": {
+        "id": "modal_l4",
+        "label": "Modal L4 (24 GB · ~$0.74/h)",
+        "modal_gpu": "L4",
+        "hourly_usd": 0.74,
+        "quota_pool": "modal",
+        "monthly_credit_usd": 30.0,
+        "note": "Cân bằng giá & tốc độ (~40h trong $30 free/tháng); nhanh hơn T4 ~2× cho ONNX & Whisper.",
+    },
+    "modal_a10g": {
+        "id": "modal_a10g",
+        "label": "Modal A10G (24 GB · ~$0.99/h)",
+        "modal_gpu": "A10G",
+        "hourly_usd": 0.99,
+        "quota_pool": "modal",
+        "monthly_credit_usd": 30.0,
+        "note": "Tốc độ cao (~30h trong $30 free/tháng); phù hợp Whisper large-v3 hoặc tách nhiều bài.",
+    },
+    "modal_l40s": {
+        "id": "modal_l40s",
+        "label": "Modal L40S (48 GB · ~$1.99/h)",
+        "modal_gpu": "L40S",
+        "hourly_usd": 1.99,
+        "quota_pool": "modal",
+        "monthly_credit_usd": 30.0,
+        "note": "Hiệu năng cực cao (~15h trong $30 free/tháng); scale-to-zero tự động khi rảnh.",
+    },
+}
+
+_MODAL_ACCEL_ALIASES = {
+    "t4": "modal_t4",
+    "l4": "modal_l4",
+    "a10g": "modal_a10g",
+    "a10": "modal_a10g",
+    "l40s": "modal_l40s",
+}
+
 
 def _current_week() -> str:
     # Kaggle reset quota hàng tuần vào 00:00 Thứ Bảy UTC -> dịch +2 ngày theo chuẩn tuần ISO
     return (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%G-W%V")
 
 
-def normalize_accelerator(acc: str | None) -> str:
+def _current_month() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def _clean_modal_app_name(name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9-]+", "-", (name or "").strip()).strip("-").lower()
+    return (cleaned or "autoclip-vn-gpu-worker")[:63].strip("-") or "autoclip-vn-gpu-worker"
+
+
+def parse_modal_credentials(token_id: str | None, token_secret: str | None) -> tuple[str, str]:
+    """Tách (token_id, token_secret); hỗ trợ dán thẳng JSON hoặc đoạn ~/.modal.toml."""
+    tid = (token_id or "").strip()
+    tsec = (token_secret or "").strip()
+    for raw in (tid, tsec):
+        if not raw:
+            continue
+        if raw.startswith("{"):
+            try:
+                obj = json.loads(raw)
+            except Exception as exc:
+                raise ValueError(f"Nội dung JSON Modal không hợp lệ: {exc}") from exc
+            if not isinstance(obj, dict):
+                raise ValueError("JSON Modal phải là đối tượng khóa/giá trị.")
+            if obj.get("token_id"):
+                tid = str(obj["token_id"]).strip()
+            if obj.get("token_secret"):
+                tsec = str(obj["token_secret"]).strip()
+            break
+        if "token_id" in raw and "token_secret" in raw and "=" in raw:
+            m_id = re.search(r'token_id\s*=\s*["\']([^"\']+)["\']', raw)
+            m_sec = re.search(r'token_secret\s*=\s*["\']([^"\']+)["\']', raw)
+            if m_id:
+                tid = m_id.group(1).strip()
+            if m_sec:
+                tsec = m_sec.group(1).strip()
+            break
+    if tid.startswith("token_id") or tsec.startswith("token_secret"):
+        raise ValueError("Cần dán giá trị ak-... / as-... (hoặc toàn bộ JSON / ~/.modal.toml).")
+    return tid, tsec
+
+
+def normalize_accelerator(acc: str | None, *, provider: str = "kaggle") -> str:
+    prov = (provider or "kaggle").strip().lower()
+    if prov == "modal":
+        key = (acc or "modal_t4").strip().lower()
+        key = _MODAL_ACCEL_ALIASES.get(key, key)
+        if key not in MODAL_ACCELERATORS:
+            raise ValueError(f"Modal GPU không hợp lệ: {key}. Chọn: {', '.join(MODAL_ACCELERATORS)}")
+        return key
     key = (acc or "gpu_t4x2").strip().lower()
     key = _ACCEL_ALIASES.get(key, key)
     if key not in KAGGLE_ACCELERATORS:
@@ -73,7 +168,18 @@ def normalize_accelerator(acc: str | None) -> str:
     return key
 
 
-def normalize_idle_minutes(val: int | str | None) -> int:
+def normalize_idle_minutes(val: int | str | None, *, provider: str = "kaggle") -> int:
+    prov = (provider or "kaggle").strip().lower()
+    if prov == "modal":
+        if val is None or val == "":
+            return 5
+        try:
+            m = int(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Thời gian scale-to-zero của Modal phải là số nguyên (phút).") from exc
+        if m < 1 or m > 20:
+            raise ValueError("Thời gian giữ ấm Modal (scaledown_window) phải từ 1 đến 20 phút.")
+        return m
     if val is None or val == "":
         return 15
     try:
@@ -178,15 +284,32 @@ def _ensure_week_bucket(prof: dict[str, Any]) -> None:
         prof["tpu_seconds_week"] = 0.0
 
 
+def _ensure_month_bucket(prof: dict[str, Any]) -> bool:
+    mo = _current_month()
+    if prof.get("usage_month") != mo:
+        prof["usage_month"] = mo
+        prof["modal_active_seconds_month"] = 0.0
+        prof["modal_cost_usd_month"] = 0.0
+        return True
+    return False
+
+
 def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -> bool:
-    """Cộng dồn thời gian chạy phiên hiện tại vào quota tuần (tránh cộng giờ ảo khi Worker đã tự tắt)."""
-    changed = False
+    """Cộng dồn thời gian chạy phiên hiện tại vào quota tuần (tránh cộng giờ ảo cho Modal scale-to-zero)."""
+    changed = _ensure_month_bucket(prof)
     wk = _current_week()
     if prof.get("usage_week") != wk:
         prof["usage_week"] = wk
         prof["gpu_seconds_week"] = 0.0
         prof["tpu_seconds_week"] = 0.0
         changed = True
+    if str(prof.get("provider") or "").lower() == "modal":
+        if stop_session and (prof.get("session_started_at") is not None or prof.get("session_last_sync") is not None):
+            prof["session_started_at"] = None
+            prof["session_last_sync"] = None
+            prof["session_quota_pool"] = ""
+            changed = True
+        return changed
     now = int(time.time())
     last_sync = prof.get("session_last_sync")
     is_live = prof.get("launch_state") == "ready" and bool(prof.get("url"))
@@ -226,32 +349,50 @@ def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -
 
 def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
     _ensure_week_bucket(prof)
-    raw_acc = str(prof.get("accelerator") or "gpu_t4x2")
-    acc_id = _ACCEL_ALIASES.get(raw_acc.lower(), raw_acc.lower())
-    if acc_id not in KAGGLE_ACCELERATORS:
-        acc_id = "gpu_t4x2"
-    acc = KAGGLE_ACCELERATORS[acc_id]
+    _ensure_month_bucket(prof)
+    prov = str(prof.get("provider") or "kaggle").lower()
+    if prov == "modal":
+        raw_acc = str(prof.get("accelerator") or "modal_t4").lower()
+        acc_id = _MODAL_ACCEL_ALIASES.get(raw_acc, raw_acc)
+        if acc_id not in MODAL_ACCELERATORS:
+            acc_id = "modal_t4"
+        acc = MODAL_ACCELERATORS[acc_id]
+        default_idle = 5
+    else:
+        raw_acc = str(prof.get("accelerator") or "gpu_t4x2").lower()
+        acc_id = _ACCEL_ALIASES.get(raw_acc, raw_acc)
+        if acc_id not in KAGGLE_ACCELERATORS:
+            acc_id = "gpu_t4x2"
+        acc = KAGGLE_ACCELERATORS[acc_id]
+        default_idle = 15
     now = int(time.time())
     started = prof.get("session_started_at")
     is_live = prof.get("launch_state") == "ready" and bool(started)
-    elapsed_s = max(0, now - int(started)) if is_live else int(prof.get("last_uptime_s") or 0)
+    elapsed_s = max(0, now - int(started)) if (is_live and prov != "modal") else int(prof.get("last_uptime_s") or 0)
     gpu_s = float(prof.get("gpu_seconds_week") or 0.0)
     tpu_s = float(prof.get("tpu_seconds_week") or 0.0)
+    modal_active_s = float(prof.get("modal_active_seconds_month") or 0.0)
+    tid = str(prof.get("modal_token_id") or "")
     return {
         "id": str(prof.get("id") or ""),
         "name": str(prof.get("name") or ""),
-        "provider": str(prof.get("provider") or "kaggle"),
+        "provider": prov,
         "url": str(prof.get("url") or ""),
         "note": str(prof.get("note") or ""),
         "has_token": bool(prof.get("token")),
         "kaggle_username": str(prof.get("kaggle_username") or ""),
         "has_kaggle_key": bool(prof.get("kaggle_key")),
         "kernel_slug": str(prof.get("kernel_slug") or "autoclip-vn-gpu-worker"),
+        "modal_app_name": str(prof.get("modal_app_name") or "autoclip-vn-gpu-worker"),
+        "has_modal_token": bool(tid and prof.get("modal_token_secret")),
+        "modal_token_id_hint": f"{tid[:6]}…" if len(tid) >= 8 else "",
         "accelerator": acc_id,
         "accelerator_label": acc["label"],
         "quota_pool": acc["quota_pool"],
-        "weekly_limit_hours": acc["weekly_limit_hours"],
-        "idle_minutes": int(prof.get("idle_minutes") if prof.get("idle_minutes") is not None else 15),
+        "weekly_limit_hours": int(acc.get("weekly_limit_hours") or 0),
+        "monthly_credit_usd": float(acc.get("monthly_credit_usd") or 0.0),
+        "modal_hourly_usd": float(acc.get("hourly_usd") or 0.0),
+        "idle_minutes": int(prof.get("idle_minutes") if prof.get("idle_minutes") is not None else default_idle),
         "launch_state": str(prof.get("launch_state") or ""),
         "launch_message": str(prof.get("launch_message") or ""),
         "last_ok": prof.get("last_ok"),
@@ -261,6 +402,9 @@ def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
         "usage_week": str(prof.get("usage_week") or _current_week()),
         "gpu_hours_week": round(gpu_s / 3600.0, 2),
         "tpu_hours_week": round(tpu_s / 3600.0, 2),
+        "usage_month": str(prof.get("usage_month") or _current_month()),
+        "modal_hours_month": round(modal_active_s / 3600.0, 3),
+        "modal_cost_usd_month": round(float(prof.get("modal_cost_usd_month") or 0.0), 3),
         "session_started_at": started,
         "session_elapsed_s": elapsed_s,
         "last_uptime_s": prof.get("last_uptime_s"),
@@ -353,8 +497,8 @@ def public_state() -> dict[str, Any]:
         }
 
 
-def _note_remote_success(profile_id: str) -> None:
-    """Cập nhật số request, mốc sống gần nhất & đặt lại bộ đếm rảnh sau khi Worker xử lý xong."""
+def _note_remote_success(profile_id: str, elapsed_s: float = 0.0) -> None:
+    """Cập nhật số request, mốc sống gần nhất & chi phí Modal / bộ đếm rảnh Kaggle sau khi Worker xử lý xong."""
     if not profile_id:
         return
     with _LOCK:
@@ -363,6 +507,26 @@ def _note_remote_success(profile_id: str) -> None:
         if target is None:
             return
         now = int(time.time())
+        if str(target.get("provider") or "").lower() == "modal":
+            _ensure_month_bucket(target)
+            prev_checked = target.get("last_checked")
+            warm_gap_s = 0.0
+            if prev_checked:
+                gap = max(0, now - int(prev_checked))
+                idle_m_m = int(target.get("idle_minutes") if target.get("idle_minutes") is not None else 5)
+                if gap <= idle_m_m * 60:
+                    warm_gap_s = float(gap)
+            billed_s = max(1.0, float(elapsed_s)) + warm_gap_s
+            acc_id = normalize_accelerator(str(target.get("accelerator") or "modal_t4"), provider="modal")
+            hourly = float(MODAL_ACCELERATORS[acc_id]["hourly_usd"])
+            target["modal_active_seconds_month"] = float(target.get("modal_active_seconds_month") or 0.0) + billed_s
+            target["modal_cost_usd_month"] = float(target.get("modal_cost_usd_month") or 0.0) + (billed_s / 3600.0) * hourly
+            target["last_checked"] = now
+            target["last_ok"] = True
+            target["last_error"] = ""
+            target["last_requests_handled"] = int(target.get("last_requests_handled") or 0) + 1
+            _save_raw(data)
+            return
         _flush_usage_in_place(target, stop_session=False)
         target["last_checked"] = now
         target["last_ok"] = True
@@ -394,7 +558,7 @@ def _mark_remote_error(profile_id: str, err: str) -> None:
 
 
 def reset_weekly_usage(profile_id: str) -> dict[str, Any]:
-    """Đặt lại bộ đếm giờ sử dụng GPU/TPU ước tính trong tuần về 0."""
+    """Đặt lại bộ đếm giờ / chi phí sử dụng ước tính về 0."""
     with _LOCK:
         data = _load_raw()
         prof = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
@@ -403,6 +567,9 @@ def reset_weekly_usage(profile_id: str) -> dict[str, Any]:
         prof["usage_week"] = _current_week()
         prof["gpu_seconds_week"] = 0.0
         prof["tpu_seconds_week"] = 0.0
+        prof["usage_month"] = _current_month()
+        prof["modal_active_seconds_month"] = 0.0
+        prof["modal_cost_usd_month"] = 0.0
         if prof.get("session_last_sync") is not None:
             prof["session_last_sync"] = int(time.time())
         _save_raw(data)
@@ -444,6 +611,9 @@ def upsert_profile(
     kaggle_username: str = "",
     kaggle_key: str | None = None,
     kernel_slug: str = "autoclip-vn-gpu-worker",
+    modal_token_id: str | None = None,
+    modal_token_secret: str | None = None,
+    modal_app_name: str = "autoclip-vn-gpu-worker",
     accelerator: str = "gpu_t4x2",
     idle_minutes: int | str | None = 15,
 ) -> dict[str, Any]:
@@ -457,8 +627,10 @@ def upsert_profile(
     clean_note = (note or "").strip()
     clean_kuser, clean_kkey = parse_kaggle_json(kaggle_username, kaggle_key)
     clean_slug = _clean_slug(kernel_slug)
-    clean_acc = normalize_accelerator(accelerator)
-    clean_idle = normalize_idle_minutes(idle_minutes)
+    clean_mtid, clean_mtsec = parse_modal_credentials(modal_token_id, modal_token_secret)
+    clean_mapp = _clean_modal_app_name(modal_app_name)
+    clean_acc = normalize_accelerator(accelerator, provider=clean_provider)
+    clean_idle = normalize_idle_minutes(idle_minutes, provider=clean_provider)
     clean_url = _normalize_url(url) if (url or "").strip() else ""
     pid = (profile_id or "").strip()
     if pid and not _SAFE_ID_RE.fullmatch(pid):
@@ -471,7 +643,15 @@ def upsert_profile(
 
         has_kkey = bool(clean_kkey) or (existing is not None and bool(existing.get("kaggle_key")))
         has_kuser = bool(clean_kuser) or (existing is not None and bool(existing.get("kaggle_username")))
-        if not clean_url and not (clean_provider == "kaggle" and has_kuser and has_kkey):
+        has_mtid = bool(clean_mtid) or (existing is not None and bool(existing.get("modal_token_id")))
+        has_mtsec = bool(clean_mtsec) or (existing is not None and bool(existing.get("modal_token_secret")))
+        if (
+            not clean_url
+            and not (clean_provider == "kaggle" and has_kuser and has_kkey)
+            and not (clean_provider == "modal" and has_mtid and has_mtsec)
+        ):
+            if clean_provider == "modal":
+                raise ValueError("Cần nhập Link Worker HTTPS hoặc đầy đủ Modal Token ID + Token Secret.")
             raise ValueError("Cần nhập Link Worker HTTPS hoặc đầy đủ Kaggle Username + API Key/Token.")
 
         if existing is not None:
@@ -479,16 +659,21 @@ def upsert_profile(
             existing["provider"] = clean_provider
             if clean_url:
                 existing["url"] = clean_url
-            elif clean_provider == "kaggle" and existing.get("launch_state") != "ready":
+            elif clean_provider in ("kaggle", "modal") and existing.get("launch_state") != "ready":
                 existing["url"] = ""
             existing["note"] = clean_note
             existing["kernel_slug"] = clean_slug
+            existing["modal_app_name"] = clean_mapp
             existing["accelerator"] = clean_acc
             existing["idle_minutes"] = clean_idle
             if clean_kuser:
                 existing["kaggle_username"] = clean_kuser
             if clean_kkey:
                 existing["kaggle_key"] = clean_kkey
+            if clean_mtid:
+                existing["modal_token_id"] = clean_mtid
+            if clean_mtsec:
+                existing["modal_token_secret"] = clean_mtsec
             if token is not None and token.strip():
                 existing["token"] = token.strip()
             target_id = str(existing["id"])
@@ -505,11 +690,17 @@ def upsert_profile(
                     "kaggle_username": clean_kuser,
                     "kaggle_key": clean_kkey,
                     "kernel_slug": clean_slug,
+                    "modal_token_id": clean_mtid,
+                    "modal_token_secret": clean_mtsec,
+                    "modal_app_name": clean_mapp,
                     "accelerator": clean_acc,
                     "idle_minutes": clean_idle,
                     "usage_week": _current_week(),
                     "gpu_seconds_week": 0.0,
                     "tpu_seconds_week": 0.0,
+                    "usage_month": _current_month(),
+                    "modal_active_seconds_month": 0.0,
+                    "modal_cost_usd_month": 0.0,
                     "session_started_at": None,
                     "session_quota_pool": "",
                     "session_last_sync": None,
@@ -654,10 +845,11 @@ def test_profile(
         tok = ""
 
     headers = {"Authorization": f"Bearer {tok}"} if tok else {}
+    eff_timeout = 60.0 if (prof is not None and str(prof.get("provider") or "").lower() == "modal" and timeout == 15.0) else timeout
     t0 = time.monotonic()
     result: dict[str, Any]
     try:
-        with _http_client(timeout=timeout) as client:
+        with _http_client(timeout=eff_timeout) as client:
             resp = client.get(f"{target_url}/health", headers=headers)
         latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if resp.status_code == 401:
@@ -700,7 +892,7 @@ def test_profile(
                         target["last_requests_handled"] = int(result["requests_handled"])
                     if target.get("launch_state") in ("", "stopped", "error"):
                         target["launch_state"] = "ready"
-                    if target.get("session_started_at") is None:
+                    if target.get("session_started_at") is None and str(target.get("provider") or "").lower() != "modal":
                         now = int(time.time())
                         up = int(result.get("uptime_s") or 0)
                         acc_id = normalize_accelerator(str(target.get("accelerator") or "gpu_t4x2"))
@@ -811,7 +1003,7 @@ def separate_vocals_remote(
             atomic_replace(out, lambda tmp: sf.write(str(tmp), data, int(sr), format="WAV"))
         else:
             atomic_replace(out, lambda tmp: tmp.write_bytes(payload))
-        _note_remote_success(pid)
+        _note_remote_success(pid, time.monotonic() - t0)
         dl_kb = max(1, len(payload) // 1024)
         console.print(f"[green]Tách giọng hát qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB ↓{dl_kb}KB · {time.monotonic()-t0:.1f}s)")
         return True
@@ -859,7 +1051,7 @@ def compute_pitch_remote(
         conf = np.asarray(body["confidence"], dtype=np.float32)
         if len(times) == 0 or len(times) != len(f0) or len(times) != len(conf):
             raise ValueError("Dữ liệu pitch từ Remote GPU không khớp kích thước.")
-        _note_remote_success(pid)
+        _note_remote_success(pid, time.monotonic() - t0)
         console.print(f"[green]Phân tích cao độ qua Remote GPU[/] ({prof.get('name')} · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return times, f0, conf
     except Exception as exc:
@@ -900,7 +1092,7 @@ def transcribe_remote(
             for item in body.get("words", [])
         ]
         device = str(body.get("device") or "cuda")
-        _note_remote_success(pid)
+        _note_remote_success(pid, time.monotonic() - t0)
         console.print(f"[green]Nhận lời Whisper qua Remote GPU[/] ({prof.get('name')}, {device}, {len(words)} từ · ↑{up_kb}KB · {time.monotonic()-t0:.1f}s)")
         return words, device
     except Exception as exc:
