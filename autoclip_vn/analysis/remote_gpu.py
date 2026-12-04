@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -25,6 +26,74 @@ console = Console()
 
 ALLOWED_PROVIDERS = ("kaggle", "colab", "server")
 _LOCK = threading.RLock()
+
+KAGGLE_ACCELERATORS: dict[str, dict[str, Any]] = {
+    "gpu_t4": {
+        "id": "gpu_t4",
+        "label": "GPU Tesla T4 (16 GB)",
+        "quota_pool": "gpu",
+        "weekly_limit_hours": 30,
+        "enable_gpu": True,
+        "enable_tpu": False,
+        "machine_shape": "NvidiaTeslaT4",
+        "note": "Ổn định nhất cho ONNX CUDA + Whisper; quota riêng ~30 giờ/tuần.",
+    },
+    "gpu_t4x2": {
+        "id": "gpu_t4x2",
+        "label": "GPU Tesla T4 ×2 (2×16 GB)",
+        "quota_pool": "gpu",
+        "weekly_limit_hours": 30,
+        "enable_gpu": True,
+        "enable_tpu": False,
+        "machine_shape": "NvidiaTeslaT4",
+        "note": "Hai GPU T4 (trừ quota GPU nhanh hơn ~2× nếu chạy phiên dài).",
+    },
+    "gpu_p100": {
+        "id": "gpu_p100",
+        "label": "GPU Tesla P100 (16 GB)",
+        "quota_pool": "gpu",
+        "weekly_limit_hours": 30,
+        "enable_gpu": True,
+        "enable_tpu": False,
+        "machine_shape": "NvidiaTeslaP100",
+        "note": "GPU đơn mạnh cho FP32; dùng chung quota GPU ~30 giờ/tuần.",
+    },
+    "tpu_vm": {
+        "id": "tpu_vm",
+        "label": "TPU VM (Quota riêng ~20 giờ/tuần)",
+        "quota_pool": "tpu",
+        "weekly_limit_hours": 20,
+        "enable_gpu": False,
+        "enable_tpu": True,
+        "machine_shape": "TpuV5E8",
+        "note": "Không tốn quota GPU; chạy ONNX đa luồng trên cụm vCPU của TPU VM.",
+    },
+}
+
+
+def _current_week() -> str:
+    return datetime.now(timezone.utc).strftime("%G-W%V")
+
+
+def normalize_accelerator(acc: str | None) -> str:
+    key = (acc or "gpu_t4").strip().lower()
+    if key not in KAGGLE_ACCELERATORS:
+        raise ValueError(f"Accelerator không hợp lệ: {key}. Chọn: {', '.join(KAGGLE_ACCELERATORS)}")
+    return key
+
+
+def normalize_idle_minutes(val: int | str | None) -> int:
+    if val is None or val == "":
+        return 15
+    try:
+        m = int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Thời gian tự ngắt phải là số nguyên (phút).") from exc
+    if m == 0:
+        return 0
+    if m < 5 or m > 180:
+        raise ValueError("Mốc tự ngắt phải là 0 (không tự ngắt) hoặc từ 5 đến 180 phút.")
+    return m
 
 
 def remote_gpu_path() -> Path:
@@ -93,7 +162,53 @@ def _normalize_url(url: str) -> str:
     return raw
 
 
+def _ensure_week_bucket(prof: dict[str, Any]) -> None:
+    wk = _current_week()
+    if prof.get("usage_week") != wk:
+        prof["usage_week"] = wk
+        prof["gpu_seconds_week"] = 0.0
+        prof["tpu_seconds_week"] = 0.0
+
+
+def _flush_usage_in_place(prof: dict[str, Any], *, stop_session: bool = False) -> bool:
+    """Cộng dồn thời gian chạy phiên hiện tại vào quota tuần (trả True nếu có thay đổi)."""
+    changed = False
+    wk = _current_week()
+    if prof.get("usage_week") != wk:
+        prof["usage_week"] = wk
+        prof["gpu_seconds_week"] = 0.0
+        prof["tpu_seconds_week"] = 0.0
+        changed = True
+    now = int(time.time())
+    last_sync = prof.get("session_last_sync")
+    is_live = prof.get("launch_state") == "ready" and bool(prof.get("url"))
+    if is_live and last_sync:
+        delta = max(0, min(now - int(last_sync), 1800))
+        if delta > 0:
+            acc = KAGGLE_ACCELERATORS.get(str(prof.get("accelerator") or "gpu_t4"), KAGGLE_ACCELERATORS["gpu_t4"])
+            pool = str(prof.get("session_quota_pool") or acc["quota_pool"])
+            field = "tpu_seconds_week" if pool == "tpu" else "gpu_seconds_week"
+            prof[field] = float(prof.get(field) or 0.0) + float(delta)
+            prof["session_last_sync"] = now
+            changed = True
+    if stop_session and (prof.get("session_started_at") is not None or prof.get("session_last_sync") is not None):
+        prof["session_started_at"] = None
+        prof["session_last_sync"] = None
+        prof["session_quota_pool"] = ""
+        changed = True
+    return changed
+
+
 def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
+    _ensure_week_bucket(prof)
+    acc_id = str(prof.get("accelerator") or "gpu_t4")
+    acc = KAGGLE_ACCELERATORS.get(acc_id, KAGGLE_ACCELERATORS["gpu_t4"])
+    now = int(time.time())
+    started = prof.get("session_started_at")
+    is_live = prof.get("launch_state") == "ready" and bool(started)
+    elapsed_s = max(0, now - int(started)) if is_live else int(prof.get("last_uptime_s") or 0)
+    gpu_s = float(prof.get("gpu_seconds_week") or 0.0)
+    tpu_s = float(prof.get("tpu_seconds_week") or 0.0)
     return {
         "id": str(prof.get("id") or ""),
         "name": str(prof.get("name") or ""),
@@ -104,12 +219,25 @@ def _redact_profile(prof: dict[str, Any]) -> dict[str, Any]:
         "kaggle_username": str(prof.get("kaggle_username") or ""),
         "has_kaggle_key": bool(prof.get("kaggle_key")),
         "kernel_slug": str(prof.get("kernel_slug") or "autoclip-vn-gpu-worker"),
+        "accelerator": acc_id,
+        "accelerator_label": acc["label"],
+        "quota_pool": acc["quota_pool"],
+        "weekly_limit_hours": acc["weekly_limit_hours"],
+        "idle_minutes": int(prof.get("idle_minutes") if prof.get("idle_minutes") is not None else 15),
         "launch_state": str(prof.get("launch_state") or ""),
         "launch_message": str(prof.get("launch_message") or ""),
         "last_ok": prof.get("last_ok"),
         "last_gpu": str(prof.get("last_gpu") or ""),
         "last_checked": prof.get("last_checked"),
         "last_error": str(prof.get("last_error") or ""),
+        "usage_week": str(prof.get("usage_week") or _current_week()),
+        "gpu_hours_week": round(gpu_s / 3600.0, 2),
+        "tpu_hours_week": round(tpu_s / 3600.0, 2),
+        "session_started_at": started,
+        "session_elapsed_s": elapsed_s,
+        "last_uptime_s": prof.get("last_uptime_s"),
+        "last_idle_remaining_s": prof.get("last_idle_remaining_s"),
+        "last_requests_handled": int(prof.get("last_requests_handled") or 0),
     }
 
 
@@ -178,13 +306,55 @@ def load_state() -> dict[str, Any]:
 
 
 def public_state() -> dict[str, Any]:
-    """Trạng thái an toàn để trả ra UI/API (đã ẩn token & kaggle_key)."""
+    """Trạng thái an toàn để trả ra UI/API (đã ẩn token & kaggle_key) kèm danh mục accelerator."""
     with _LOCK:
         raw = _load_raw()
+        changed = False
+        for prof in raw["profiles"]:
+            if _flush_usage_in_place(prof, stop_session=False):
+                changed = True
+        if changed:
+            _save_raw(raw)
         return {
             "enabled": bool(raw["enabled"]),
             "active_id": str(raw["active_id"]),
             "profiles": [_redact_profile(p) for p in raw["profiles"]],
+        }
+
+
+def _note_remote_success(profile_id: str) -> None:
+    """Cập nhật số request & đặt lại bộ đếm rảnh sau khi Worker xử lý xong tác vụ AI."""
+    if not profile_id:
+        return
+    with _LOCK:
+        data = _load_raw()
+        target = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+        if target is None:
+            return
+        _flush_usage_in_place(target, stop_session=False)
+        target["last_requests_handled"] = int(target.get("last_requests_handled") or 0) + 1
+        idle_m = int(target.get("idle_minutes") if target.get("idle_minutes") is not None else 15)
+        target["last_idle_remaining_s"] = idle_m * 60 if idle_m > 0 else None
+        _save_raw(data)
+
+
+def reset_weekly_usage(profile_id: str) -> dict[str, Any]:
+    """Đặt lại bộ đếm giờ sử dụng GPU/TPU ước tính trong tuần về 0."""
+    with _LOCK:
+        data = _load_raw()
+        prof = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+        if prof is None:
+            raise ValueError(f"Không tìm thấy profile GPU: {profile_id}")
+        prof["usage_week"] = _current_week()
+        prof["gpu_seconds_week"] = 0.0
+        prof["tpu_seconds_week"] = 0.0
+        if prof.get("session_last_sync") is not None:
+            prof["session_last_sync"] = int(time.time())
+        _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
         }
 
 
@@ -219,6 +389,8 @@ def upsert_profile(
     kaggle_username: str = "",
     kaggle_key: str | None = None,
     kernel_slug: str = "autoclip-vn-gpu-worker",
+    accelerator: str = "gpu_t4",
+    idle_minutes: int | str | None = 15,
 ) -> dict[str, Any]:
     """Thêm mới hoặc cập nhật một profile GPU (giữ token/API key cũ nếu để trống khi sửa)."""
     clean_name = (name or "").strip()
@@ -230,6 +402,8 @@ def upsert_profile(
     clean_note = (note or "").strip()
     clean_kuser, clean_kkey = parse_kaggle_json(kaggle_username, kaggle_key)
     clean_slug = _clean_slug(kernel_slug)
+    clean_acc = normalize_accelerator(accelerator)
+    clean_idle = normalize_idle_minutes(idle_minutes)
     clean_url = _normalize_url(url) if (url or "").strip() else ""
 
     with _LOCK:
@@ -249,6 +423,8 @@ def upsert_profile(
             existing["url"] = clean_url
             existing["note"] = clean_note
             existing["kernel_slug"] = clean_slug
+            existing["accelerator"] = clean_acc
+            existing["idle_minutes"] = clean_idle
             if clean_kuser:
                 existing["kaggle_username"] = clean_kuser
             if clean_kkey:
@@ -269,6 +445,14 @@ def upsert_profile(
                     "kaggle_username": clean_kuser,
                     "kaggle_key": clean_kkey,
                     "kernel_slug": clean_slug,
+                    "accelerator": clean_acc,
+                    "idle_minutes": clean_idle,
+                    "usage_week": _current_week(),
+                    "gpu_seconds_week": 0.0,
+                    "tpu_seconds_week": 0.0,
+                    "session_started_at": None,
+                    "session_quota_pool": "",
+                    "session_last_sync": None,
                     "launch_state": "",
                     "launch_message": "",
                     "last_ok": None,
@@ -310,7 +494,7 @@ def delete_profile(profile_id: str) -> dict[str, Any]:
 
 
 def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any]:
-    """Gửi lệnh POST /shutdown tới Worker đang chạy và cập nhật trạng thái đã dừng."""
+    """Gửi lệnh POST /shutdown tới Worker đang chạy, cộng dồn usage và cập nhật trạng thái đã dừng."""
     prof = get_profile(profile_id)
     if prof is None:
         raise ValueError(f"Không tìm thấy profile GPU: {profile_id}")
@@ -323,12 +507,21 @@ def stop_profile_worker(profile_id: str, timeout: float = 10.0) -> dict[str, Any
             msg = "Đã gửi lệnh tắt Worker từ xa."
         except Exception as exc:
             msg = f"Đã đánh dấu dừng Worker ({exc})."
-    return update_profile_runtime(
-        profile_id,
-        launch_state="stopped",
-        launch_message=msg,
-        last_ok=False,
-    )
+    with _LOCK:
+        data = _load_raw()
+        target = next((p for p in data["profiles"] if str(p.get("id")) == str(profile_id)), None)
+        if target is not None:
+            _flush_usage_in_place(target, stop_session=True)
+            target["launch_state"] = "stopped"
+            target["launch_message"] = msg
+            target["last_ok"] = False
+            target["last_idle_remaining_s"] = None
+            _save_raw(data)
+        return {
+            "enabled": bool(data["enabled"]),
+            "active_id": str(data["active_id"]),
+            "profiles": [_redact_profile(p) for p in data["profiles"]],
+        }
 
 
 def active_profile() -> dict[str, Any] | None:
@@ -401,6 +594,12 @@ def test_profile(
                 "latency_ms": latency_ms,
                 "device": str(info.get("device") or "unknown"),
                 "gpu": str(info.get("gpu") or ""),
+                "accelerator": str(info.get("accelerator") or ""),
+                "uptime_s": info.get("uptime_s"),
+                "idle_s": info.get("idle_s"),
+                "idle_limit_s": info.get("idle_limit_s"),
+                "idle_remaining_s": info.get("idle_remaining_s"),
+                "requests_handled": info.get("requests_handled"),
                 "models": info.get("models") or {},
                 "version": str(info.get("version") or ""),
             }
@@ -408,13 +607,35 @@ def test_profile(
         result = {"ok": False, "error": f"Không kết nối được tới Worker: {exc}"}
 
     if prof is not None and prof.get("id"):
-        update_profile_runtime(
-            str(prof["id"]),
-            last_ok=bool(result.get("ok")),
-            last_checked=int(time.time()),
-            last_gpu=str(result.get("gpu") or result.get("device") or ""),
-            last_error="" if result.get("ok") else str(result.get("error") or "Lỗi kết nối"),
-        )
+        with _LOCK:
+            data2 = _load_raw()
+            target = next((p for p in data2["profiles"] if str(p.get("id")) == str(prof["id"])), None)
+            if target is not None:
+                _flush_usage_in_place(target, stop_session=not bool(result.get("ok")))
+                target["last_ok"] = bool(result.get("ok"))
+                target["last_checked"] = int(time.time())
+                target["last_gpu"] = str(result.get("gpu") or result.get("device") or "")
+                target["last_error"] = "" if result.get("ok") else str(result.get("error") or "Lỗi kết nối")
+                if result.get("ok"):
+                    target["last_uptime_s"] = result.get("uptime_s")
+                    target["last_idle_remaining_s"] = result.get("idle_remaining_s")
+                    if result.get("requests_handled") is not None:
+                        target["last_requests_handled"] = int(result["requests_handled"])
+                    if target.get("launch_state") in ("", "stopped", "error"):
+                        target["launch_state"] = "ready"
+                    if target.get("session_started_at") is None:
+                        now = int(time.time())
+                        up = int(result.get("uptime_s") or 0)
+                        acc_cfg = KAGGLE_ACCELERATORS.get(str(target.get("accelerator") or "gpu_t4"), KAGGLE_ACCELERATORS["gpu_t4"])
+                        target["session_started_at"] = now - up
+                        target["session_last_sync"] = now
+                        target["session_quota_pool"] = acc_cfg["quota_pool"]
+                else:
+                    target["last_idle_remaining_s"] = None
+                    if target.get("launch_state") == "ready":
+                        target["launch_state"] = "stopped"
+                        target["launch_message"] = str(result.get("error") or "Worker đã tắt")
+                _save_raw(data2)
 
     return result
 
@@ -448,6 +669,7 @@ def separate_vocals_remote(
         if len(payload) < 44:
             raise ValueError("File WAV trả về từ Remote GPU bị rỗng.")
         atomic_replace(out, lambda tmp: tmp.write_bytes(payload))
+        _note_remote_success(str(prof.get("id") or ""))
         console.print(f"[green]Tách giọng hát qua Remote GPU[/] ({prof.get('name')})")
         return True
     except Exception as exc:
@@ -485,6 +707,7 @@ def compute_pitch_remote(
         conf = np.asarray(body["confidence"], dtype=np.float32)
         if len(times) == 0 or len(times) != len(f0) or len(times) != len(conf):
             raise ValueError("Dữ liệu pitch từ Remote GPU không khớp kích thước.")
+        _note_remote_success(str(prof.get("id") or ""))
         console.print(f"[green]Phân tích cao độ qua Remote GPU[/] ({prof.get('name')})")
         return times, f0, conf
     except Exception as exc:
@@ -518,6 +741,7 @@ def transcribe_remote(
             for item in body.get("words", [])
         ]
         device = str(body.get("device") or "cuda")
+        _note_remote_success(str(prof.get("id") or ""))
         console.print(f"[green]Nhận lời Whisper qua Remote GPU[/] ({prof.get('name')}, {len(words)} từ)")
         return words, device
     except Exception as exc:

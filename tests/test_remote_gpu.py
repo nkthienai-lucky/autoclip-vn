@@ -384,6 +384,7 @@ def test_public_tunnel_falls_back_from_cloudflared_429(monkeypatch: pytest.Monke
             return None
 
     monkeypatch.delenv("AUTOCLIP_TUNNEL_PROVIDER", raising=False)
+    monkeypatch.setattr(gpu_worker, "_has_local_cloudflared", lambda: True)
     monkeypatch.setattr(
         gpu_worker,
         "start_cloudflared_tunnel",
@@ -411,3 +412,101 @@ def test_public_tunnel_falls_back_from_cloudflared_429(monkeypatch: pytest.Monke
     )
     _, url2 = gpu_worker.start_public_tunnel(8765)
     assert url2 == "https://abc123.lhr.life"
+
+
+def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, monkeypatch: pytest.MonkeyPatch):
+    # 1. Idle minutes & accelerator validation
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_accelerator("invalid_xpu")
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_idle_minutes(3)
+    with pytest.raises(ValueError):
+        remote_gpu.normalize_idle_minutes(240)
+    assert remote_gpu.normalize_idle_minutes(0) == 0
+    assert remote_gpu.normalize_idle_minutes("22") == 22
+
+    for acc_id in ("gpu_t4", "gpu_t4x2", "gpu_p100", "tpu_vm"):
+        scr = kaggle_api.build_worker_script(
+            callback_url="https://cb.pinggy.link/cb/p1",
+            callback_secret="sec",
+            worker_token="wtok",
+            idle_minutes=20,
+            accelerator=acc_id,
+        )
+        compile(scr, f"<kaggle_{acc_id}>", "exec")
+        assert '"idle_minutes": 20' in scr
+
+    # 2. Push TPU kernel + 400 retry fallback without machineShape
+    calls: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/kernels/push"):
+            body = json.loads(req.content.decode("utf-8"))
+            calls.append(body)
+            if "machineShape" in body:
+                return httpx.Response(400, json={"message": "Unsupported machineShape"})
+            return httpx.Response(200, json={"ref": "thien/tpu-worker", "versionNumber": 2})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        kaggle_api,
+        "_kaggle_client",
+        lambda timeout=30.0: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    out = kaggle_api.push_worker_kernel("thien", "KGAT_livekey", "tpu-worker", "print('hi')", accelerator="tpu_vm")
+    assert out["ref"] == "thien/tpu-worker"
+    assert len(calls) == 2
+    assert calls[0]["enableGpu"] is False and calls[0]["enableTpu"] is True and calls[0]["machineShape"] == "TpuV5E8"
+    assert "machineShape" not in calls[1] and calls[1]["enableTpu"] is True
+
+    # 3. Weekly GPU vs TPU usage tracking & reset via Studio endpoint
+    st = remote_gpu.upsert_profile(
+        name="Kaggle TPU",
+        provider="kaggle",
+        kaggle_username="thien",
+        kaggle_key="KGAT_tpu",
+        accelerator="tpu_vm",
+        idle_minutes=25,
+    )
+    pid = st["active_id"]
+    prof0 = st["profiles"][0]
+    assert prof0["accelerator"] == "tpu_vm"
+    assert prof0["quota_pool"] == "tpu"
+    assert prof0["weekly_limit_hours"] == 20
+    assert prof0["idle_minutes"] == 25
+
+    import time as _time
+    remote_gpu.update_profile_runtime(
+        pid,
+        enable_and_activate=True,
+        launch_state="ready",
+        url="https://tpu.pinggy.link",
+        session_started_at=int(_time.time()) - 1800,
+        session_last_sync=int(_time.time()) - 1800,
+        session_quota_pool="tpu",
+    )
+    st_after = remote_gpu.public_state()
+    assert st_after["profiles"][0]["tpu_hours_week"] >= 0.49
+    assert st_after["profiles"][0]["gpu_hours_week"] == 0.0
+
+    monkeypatch.setattr(settings, "load", lambda: {"access_token": ""})
+    stc = TestClient(studio_app.app)
+    r_rg = stc.get("/api/remote-gpu")
+    assert r_rg.status_code == 200
+    assert len(r_rg.json()["accelerators"]) == 4
+    r_rst = stc.post(f"/api/remote-gpu/usage/reset/{pid}")
+    assert r_rst.status_code == 200
+    assert r_rst.json()["profiles"][0]["tpu_hours_week"] == 0.0
+
+    # 4. /health reports uptime & idle_remaining_s without resetting idle counter
+    monkeypatch.setenv("AUTOCLIP_WORKER_TOKEN", "wtok-h")
+    monkeypatch.setattr(gpu_worker, "_idle_limit_s", 900.0)
+    monkeypatch.setattr(gpu_worker, "_last_activity", gpu_worker.time.monotonic() - 120.0)
+    monkeypatch.setattr(gpu_worker, "_requests_handled", 3)
+    wtc = TestClient(gpu_worker.worker_app)
+    h1 = wtc.get("/health", headers={"Authorization": "Bearer wtok-h"}).json()
+    h2 = wtc.get("/health", headers={"Authorization": "Bearer wtok-h"}).json()
+    assert h1["idle_limit_s"] == 900
+    assert h1["idle_s"] >= 120 and h2["idle_s"] >= 120
+    assert 0 <= h1["idle_remaining_s"] <= 785
+    assert h1["requests_handled"] == 3 and h2["requests_handled"] == 3

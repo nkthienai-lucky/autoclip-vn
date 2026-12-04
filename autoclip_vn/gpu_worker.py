@@ -27,12 +27,16 @@ from .analysis import lyrics, onnx_ai, vocals
 worker_app = FastAPI(title="AutoClip VN GPU Worker", version=__version__)
 
 _CLOUDFLARE_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-_last_activity = time.monotonic()
+_started_at = time.monotonic()
+_last_activity = _started_at
+_idle_limit_s = 0.0
+_requests_handled = 0
 
 
 def _touch_activity() -> None:
-    global _last_activity
+    global _last_activity, _requests_handled
     _last_activity = time.monotonic()
+    _requests_handled += 1
 
 
 @contextlib.contextmanager
@@ -63,7 +67,33 @@ def _require_auth(authorization: str | None = Header(default=None)) -> None:
         raise HTTPException(status_code=401, detail="Bearer token không hợp lệ.")
 
 
+def _nvidia_smi_name() -> str:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return ""
+    try:
+        out = subprocess.check_output(
+            [smi, "--query-gpu=name", "--format=csv,noheader"],
+            text=True,
+            timeout=3,
+        ).strip()
+        names = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if not names:
+            return ""
+        if len(names) > 1:
+            return f"{len(names)}× {names[0]}"
+        return names[0]
+    except Exception:
+        return ""
+
+
 def _detect_gpu_info() -> tuple[str, str]:
+    accel_env = os.environ.get("AUTOCLIP_WORKER_ACCEL", "").strip()
+    is_tpu = (
+        accel_env == "tpu_vm"
+        or bool(os.environ.get("TPU_NAME") or os.environ.get("COLAB_TPU_ADDR"))
+        or Path("/dev/accel0").exists()
+    )
     gpu_name = ""
     device = "cuda" if onnx_ai.onnx_has_cuda() else "cpu"
     if importlib.util.find_spec("torch") is not None:
@@ -72,11 +102,16 @@ def _detect_gpu_info() -> tuple[str, str]:
 
             if torch.cuda.is_available():
                 device = "cuda"
-                gpu_name = str(torch.cuda.get_device_name(0))
+                cnt = torch.cuda.device_count()
+                n0 = str(torch.cuda.get_device_name(0))
+                gpu_name = f"{cnt}× {n0}" if cnt > 1 else n0
         except Exception:
             pass
     if not gpu_name and device == "cuda":
-        gpu_name = "CUDA GPU (ONNX)"
+        gpu_name = _nvidia_smi_name() or "CUDA GPU (ONNX)"
+    elif not gpu_name and is_tpu:
+        device = "tpu-cpu"
+        gpu_name = f"TPU VM ({os.cpu_count() or 1} vCPU)"
     elif not gpu_name:
         gpu_name = platform.processor() or platform.machine() or "CPU"
     return device, gpu_name
@@ -91,12 +126,22 @@ async def _save_upload(upload: UploadFile, dst: Path) -> None:
 
 @worker_app.get("/health")
 def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
-    _touch_activity()
+    now = time.monotonic()
+    idle_s = max(0, int(now - _last_activity))
+    limit_s = int(_idle_limit_s) if _idle_limit_s > 0 else 0
+    rem_s = max(0, limit_s - idle_s) if limit_s > 0 else None
     device, gpu_name = _detect_gpu_info()
     return {
         "ok": True,
         "device": device,
         "gpu": gpu_name,
+        "accelerator": os.environ.get("AUTOCLIP_WORKER_ACCEL", ""),
+        "cpu_cores": os.cpu_count() or 1,
+        "uptime_s": max(0, int(now - _started_at)),
+        "idle_s": idle_s,
+        "idle_limit_s": limit_s,
+        "idle_remaining_s": rem_s,
+        "requests_handled": _requests_handled,
         "models": onnx_ai.models_status(),
         "version": __version__,
     }
@@ -118,17 +163,22 @@ def worker_shutdown(_: None = Depends(_require_auth)) -> dict[str, Any]:
 
 def start_idle_watchdog(minutes: float | None = None) -> threading.Thread | None:
     """Tự động gửi SIGTERM nếu Worker rảnh quá số phút quy định (AUTOCLIP_WORKER_IDLE_MIN)."""
+    global _idle_limit_s
     if minutes is None:
         raw = os.environ.get("AUTOCLIP_WORKER_IDLE_MIN", "").strip()
         if not raw:
+            _idle_limit_s = 0.0
             return None
         try:
             minutes = float(raw)
         except ValueError:
+            _idle_limit_s = 0.0
             return None
     if minutes <= 0:
+        _idle_limit_s = 0.0
         return None
     limit_s = float(minutes) * 60.0
+    _idle_limit_s = limit_s
 
     def _watch() -> None:
         while True:
@@ -451,8 +501,12 @@ def start_pinggy_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Po
     return proc, found_url[0]
 
 
+def _has_local_cloudflared() -> bool:
+    return bool(shutil.which("cloudflared") or (Path.home() / ".local" / "bin" / "cloudflared").is_file())
+
+
 def start_public_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Popen[Any], str]:
-    """Mở HTTPS tunnel: thử cloudflared trước -> Pinggy (băng thông cao) -> localhost.run."""
+    """Mở HTTPS tunnel: ưu tiên Pinggy nhanh khi chưa cài sẵn cloudflared, fallback đầy đủ."""
     pref = os.environ.get("AUTOCLIP_TUNNEL_PROVIDER", "auto").strip().lower()
     if pref == "pinggy":
         return start_pinggy_tunnel(port, timeout=timeout)
@@ -461,12 +515,21 @@ def start_public_tunnel(port: int, timeout: float = 20.0) -> tuple[subprocess.Po
     if pref == "cloudflared":
         return start_cloudflared_tunnel(port, timeout=timeout)
 
+    if not _has_local_cloudflared() and shutil.which("ssh"):
+        order = (
+            ("pinggy", start_pinggy_tunnel, timeout),
+            ("cloudflared", start_cloudflared_tunnel, min(12.0, timeout)),
+            ("localhost.run", start_localhost_run_tunnel, timeout),
+        )
+    else:
+        order = (
+            ("cloudflared", start_cloudflared_tunnel, min(12.0, timeout)),
+            ("pinggy", start_pinggy_tunnel, timeout),
+            ("localhost.run", start_localhost_run_tunnel, timeout),
+        )
+
     errs: list[str] = []
-    for name, fn, tout in (
-        ("cloudflared", start_cloudflared_tunnel, min(12.0, timeout)),
-        ("pinggy", start_pinggy_tunnel, timeout),
-        ("localhost.run", start_localhost_run_tunnel, timeout),
-    ):
+    for name, fn, tout in order:
         try:
             return fn(port, timeout=tout)
         except Exception as exc:

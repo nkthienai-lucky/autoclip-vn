@@ -293,6 +293,8 @@ class RemoteGpuProfileIn(BaseModel):
     kaggle_username: str = ""
     kaggle_key: str | None = None
     kernel_slug: str = "autoclip-vn-gpu-worker"
+    accelerator: str = "gpu_t4"
+    idle_minutes: int = 15
 
 
 class RemoteGpuTestIn(BaseModel):
@@ -305,7 +307,9 @@ class RemoteGpuTestIn(BaseModel):
 def get_remote_gpu():
     from ..analysis import remote_gpu
 
-    return remote_gpu.public_state()
+    st = remote_gpu.public_state()
+    st["accelerators"] = list(remote_gpu.KAGGLE_ACCELERATORS.values())
+    return st
 
 
 @app.put("/api/remote-gpu/config")
@@ -334,6 +338,8 @@ def upsert_remote_gpu_profile(body: RemoteGpuProfileIn):
             kaggle_username=body.kaggle_username,
             kaggle_key=body.kaggle_key,
             kernel_slug=body.kernel_slug,
+            accelerator=body.accelerator,
+            idle_minutes=body.idle_minutes,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
@@ -378,6 +384,16 @@ def stop_kaggle_gpu_worker(pid: str):
         raise HTTPException(404, str(e)) from e
     except Exception as e:
         raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/remote-gpu/usage/reset/{pid}")
+def reset_remote_gpu_usage(pid: str):
+    from ..analysis import remote_gpu
+
+    try:
+        return remote_gpu.reset_weekly_usage(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
 
 
 @app.get("/api/notebooks/{name}")

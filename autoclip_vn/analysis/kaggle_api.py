@@ -46,8 +46,12 @@ def build_worker_script(
     worker_token: str,
     repo_url: str = DEFAULT_REPO_URL,
     idle_minutes: int = 15,
+    accelerator: str = "gpu_t4",
 ) -> str:
-    """Sinh script Python chạy trên Kaggle Kernel GPU: cài venv -> bật Worker -> gửi link về máy."""
+    """Sinh script Python tối ưu khởi động nhanh trên Kaggle GPU (T4/T4x2/P100) hoặc TPU VM."""
+    clean_acc = remote_gpu.normalize_accelerator(accelerator)
+    acc_cfg = remote_gpu.KAGGLE_ACCELERATORS[clean_acc]
+    is_gpu = bool(acc_cfg["enable_gpu"])
     runner_cfg = json.dumps(
         {
             "callback_url": callback_url,
@@ -55,17 +59,19 @@ def build_worker_script(
             "worker_token": worker_token,
             "repo_url": repo_url,
             "idle_minutes": int(idle_minutes),
+            "accelerator": clean_acc,
+            "is_gpu": is_gpu,
         },
         ensure_ascii=False,
     )
-    return f'''# AutoClip VN GPU Worker launcher (auto-generated)
+    return f'''# AutoClip VN Remote Worker launcher (fast boot, auto-generated)
+import glob
 import json
 import os
 import shutil
 import subprocess
 import sys
-import time
-import urllib.request
+import sysconfig
 
 CFG = json.loads({runner_cfg!r})
 REPO_DIR = "/kaggle/working/autoclip-vn"
@@ -75,21 +81,55 @@ def run(cmd: str) -> None:
     subprocess.run(["bash", "-lc", cmd], check=True)
 
 subprocess.run(["bash", "-lc", "nvidia-smi || true"])
+miss = []
 if not shutil.which("ffmpeg"):
-    run("apt-get -qq update && apt-get -qq install -y ffmpeg >/dev/null")
+    miss.append("ffmpeg")
+if not shutil.which("ssh"):
+    miss.append("openssh-client")
+if miss:
+    run("apt-get -qq update && apt-get -qq install -y " + " ".join(miss) + " >/dev/null || true")
 
 if not os.path.isdir(REPO_DIR):
     run(f"git clone --depth 1 {{CFG['repo_url']}} {{REPO_DIR}}")
 else:
     run(f"git -C {{REPO_DIR}} pull --ff-only || true")
-if not shutil.which("ssh"):
-    run("apt-get -qq update && apt-get -qq install -y openssh-client >/dev/null || true")
 
 os.chdir(REPO_DIR)
-run('export PATH="$HOME/.local/bin:$PATH"; command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh')
-run('export PATH="$HOME/.local/bin:$PATH"; uv venv --python 3.12 .venv')
-run('export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python -e ".[onnx-gpu]"')
-run(".venv/bin/autoclip-vn models download")
+mode_tag = "gpu" if CFG["is_gpu"] else "tpu"
+marker = f".venv/.worker_ready_{{mode_tag}}"
+
+if not os.path.isfile(marker):
+    run('export PATH="$HOME/.local/bin:$PATH"; command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh')
+    py_ok = sys.version_info[:2] in ((3, 11), (3, 12))
+    py_spec = f'"{{sys.executable}}"' if py_ok else "3.12"
+    run(f'export PATH="$HOME/.local/bin:$PATH"; [ -x .venv/bin/python ] || uv venv --python {{py_spec}} .venv')
+    worker_pkgs = (
+        '"fastapi>=0.165.0" "uvicorn[standard]>=0.55.0" "python-multipart>=0.0.34" '
+        '"httpx>=0.27" "pydantic>=2.7" "typer>=0.12" "rich>=13.7" "python-dotenv>=1.0" '
+        '"numpy>=1.26" "librosa>=0.10.2" "soundfile>=0.12" "swift-f0>=0.2" "faster-whisper>=1.1.0"'
+    )
+    if CFG["is_gpu"]:
+        run(f'export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime-gpu>=1.19,<1.24" {{worker_pkgs}}')
+    else:
+        run(f'export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime>=1.19" {{worker_pkgs}}')
+    run('export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python --no-deps -e .')
+    if CFG["is_gpu"]:
+        sys_plat = sysconfig.get_path("platlib") or ""
+        extra_libs = sorted(glob.glob(f"{{sys_plat}}/nvidia/*/lib")) + ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
+        ld_prefix = ":".join([p for p in extra_libs if os.path.isdir(p)])
+        probe_env = f'LD_LIBRARY_PATH="{{ld_prefix}}:${{LD_LIBRARY_PATH:-}}"' if ld_prefix else ""
+        has_cuda = subprocess.run(
+            ["bash", "-lc", f'{{probe_env}} .venv/bin/python -c "from autoclip_vn.analysis import onnx_ai; raise SystemExit(0 if onnx_ai.onnx_has_cuda() else 1)"']
+        ).returncode == 0
+        if not has_cuda:
+            print("CUDA system libs chua du -> cai bo sung onnxruntime-gpu[cuda,cudnn]...", flush=True)
+            run('export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime-gpu[cuda,cudnn]>=1.19,<1.24"')
+    run('.venv/bin/python -c "from autoclip_vn.analysis import onnx_ai; p=onnx_ai.ensure_mdx_vocal(download=True); print(\\"MDX_READY:\\", p)"')
+    open(marker, "w").write("ok\\n")
+
+sys_plat = sysconfig.get_path("platlib") or ""
+extra_libs = sorted(glob.glob(f"{{sys_plat}}/nvidia/*/lib")) + ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
+CFG["ld_extra"] = ":".join([p for p in extra_libs if os.path.isdir(p)])
 
 launch_worker = """
 import json, os, sys, threading, time, urllib.request
@@ -100,6 +140,7 @@ cfg = json.loads(sys.argv[1])
 os.environ["AUTOCLIP_WORKER_TOKEN"] = cfg["worker_token"]
 os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = "1"
 os.environ["AUTOCLIP_WORKER_IDLE_MIN"] = str(cfg["idle_minutes"])
+os.environ["AUTOCLIP_WORKER_ACCEL"] = str(cfg["accelerator"])
 gpu_worker.start_idle_watchdog()
 
 t_proc, public_url = gpu_worker.start_public_tunnel(8765)
@@ -126,6 +167,7 @@ payload = json.dumps({{
     "url": public_url,
     "device": dev,
     "gpu": gpu_name,
+    "accelerator": cfg["accelerator"],
 }}).encode("utf-8")
 
 for attempt in range(5):
@@ -152,8 +194,13 @@ finally:
         t_proc.terminate()
 """
 
+run_env = dict(os.environ)
+if CFG.get("ld_extra"):
+    run_env["LD_LIBRARY_PATH"] = f"{{CFG['ld_extra']}}:{{run_env.get('LD_LIBRARY_PATH', '')}}".strip(":")
+
 subprocess.run(
     [f"{{REPO_DIR}}/.venv/bin/python", "-u", "-c", launch_worker, json.dumps(CFG)],
+    env=run_env,
     check=True,
 )
 '''
@@ -177,20 +224,25 @@ def push_worker_kernel(
     script_text: str,
     *,
     title: str = "AutoClip VN GPU Worker",
+    accelerator: str = "gpu_t4",
 ) -> dict[str, Any]:
-    """Đẩy kernel script bật GPU T4 + Internet lên Kaggle qua REST API v1."""
+    """Đẩy kernel script bật GPU (T4 / T4×2 / P100) hoặc TPU lên Kaggle qua REST API v1."""
     clean_user, clean_key = parse_kaggle_credentials(username, api_key)
     if not clean_user or not clean_key:
         raise ValueError("Thiếu Kaggle Username hoặc API Key/Token.")
+    clean_acc = remote_gpu.normalize_accelerator(accelerator)
+    acc_cfg = remote_gpu.KAGGLE_ACCELERATORS[clean_acc]
     full_slug = slug if "/" in slug else f"{clean_user}/{slug}"
-    payload = {
+    payload: dict[str, Any] = {
         "slug": full_slug,
         "newTitle": title,
         "text": script_text,
         "language": "python",
         "kernelType": "script",
         "isPrivate": True,
-        "enableGpu": True,
+        "enableGpu": bool(acc_cfg["enable_gpu"]),
+        "enableTpu": bool(acc_cfg["enable_tpu"]),
+        "machineShape": acc_cfg["machine_shape"],
         "enableInternet": True,
         "datasetDataSources": [],
         "competitionDataSources": [],
@@ -199,6 +251,9 @@ def push_worker_kernel(
     kw = _auth_kwargs(clean_user, clean_key)
     with _kaggle_client(timeout=30.0) as client:
         resp = client.post(f"{KAGGLE_API_BASE}/kernels/push", json=payload, **kw)
+        if resp.status_code == 400 and "machineShape" in payload:
+            fallback_payload = {k: v for k, v in payload.items() if k != "machineShape"}
+            resp = client.post(f"{KAGGLE_API_BASE}/kernels/push", json=fallback_payload, **kw)
     if resp.status_code >= 400:
         raise RuntimeError(_extract_kaggle_error(resp))
     data = resp.json() if resp.content else {}
@@ -320,6 +375,9 @@ def launch_kaggle_profile(
     kuser = str(prof.get("kaggle_username") or "").strip()
     kkey = str(prof.get("kaggle_key") or "").strip()
     slug = str(prof.get("kernel_slug") or "autoclip-vn-gpu-worker").strip()
+    accelerator = remote_gpu.normalize_accelerator(str(prof.get("accelerator") or "gpu_t4"))
+    idle_minutes = remote_gpu.normalize_idle_minutes(prof.get("idle_minutes"))
+    acc_cfg = remote_gpu.KAGGLE_ACCELERATORS[accelerator]
     if not kuser or not kkey:
         raise ValueError("Profile Kaggle chưa có Username hoặc API Key/Token.")
 
@@ -327,7 +385,7 @@ def launch_kaggle_profile(
     remote_gpu.update_profile_runtime(
         profile_id,
         launch_state="pushing",
-        launch_message="Đang mở tunnel nội bộ và gửi kernel lên Kaggle…",
+        launch_message=f"Đang mở tunnel nội bộ và gửi kernel ({acc_cfg['label']}) lên Kaggle…",
     )
 
     callback_secret = secrets.token_urlsafe(24)
@@ -340,7 +398,8 @@ def launch_kaggle_profile(
         w_url = str(payload.get("url") or "").strip().rstrip("/")
         if not w_url.startswith("https://"):
             raise ValueError("Invalid worker callback URL")
-        gpu_name = str(payload.get("gpu") or payload.get("device") or "Kaggle GPU")
+        gpu_name = str(payload.get("gpu") or payload.get("device") or acc_cfg["label"])
+        now = int(time.time())
         remote_gpu.update_profile_runtime(
             profile_id,
             enable_and_activate=True,
@@ -348,8 +407,13 @@ def launch_kaggle_profile(
             token=worker_token,
             last_ok=True,
             last_gpu=gpu_name,
-            last_checked=int(time.time()),
+            last_checked=now,
             last_error="",
+            session_started_at=now,
+            session_last_sync=now,
+            session_quota_pool=acc_cfg["quota_pool"],
+            last_idle_remaining_s=(idle_minutes * 60 if idle_minutes > 0 else None),
+            last_requests_handled=0,
             launch_state="ready",
             launch_message=f"Đã kết nối {gpu_name}",
         )
@@ -363,8 +427,10 @@ def launch_kaggle_profile(
             callback_secret=callback_secret,
             worker_token=worker_token,
             repo_url=repo_url,
+            idle_minutes=idle_minutes,
+            accelerator=accelerator,
         )
-        push_res = push_worker_kernel(kuser, kkey, slug, script_text)
+        push_res = push_worker_kernel(kuser, kkey, slug, script_text, accelerator=accelerator)
     except Exception as exc:
         if t_proc is not None and t_proc.poll() is None:
             t_proc.terminate()
