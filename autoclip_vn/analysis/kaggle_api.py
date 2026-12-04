@@ -137,6 +137,7 @@ t_proc, public_url = gpu_worker.start_public_tunnel(8765)
 dev, gpu_name = gpu_worker._detect_gpu_info()
 
 server = uvicorn.Server(uvicorn.Config(gpu_worker.worker_app, host="0.0.0.0", port=8765, log_level="info"))
+gpu_worker.register_runtime(server=server, tunnel_proc=t_proc)
 th = threading.Thread(target=server.run, daemon=True)
 th.start()
 
@@ -180,8 +181,7 @@ try:
     while th.is_alive():
         th.join(timeout=1.0)
 finally:
-    if t_proc.poll() is None:
-        t_proc.terminate()
+    gpu_worker._stop_tunnel_proc(t_proc)
 """
 
 run_env = dict(os.environ)

@@ -31,6 +31,48 @@ _started_at = time.monotonic()
 _last_activity = _started_at
 _idle_limit_s = 0.0
 _requests_handled = 0
+_runtime_server: Any = None
+_runtime_tunnel: Any = None
+
+
+def register_runtime(*, server: Any = None, tunnel_proc: Any = None) -> None:
+    """Đăng ký Uvicorn Server + tunnel subprocess để dọn dẹp sạch khi /shutdown hoặc rảnh quá hạn."""
+    global _runtime_server, _runtime_tunnel
+    if server is not None:
+        _runtime_server = server
+    if tunnel_proc is not None:
+        _runtime_tunnel = tunnel_proc
+
+
+def _stop_tunnel_proc(proc: Any) -> None:
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except Exception:
+            pass
+    for fn_name in ("terminate", "kill"):
+        try:
+            if proc.poll() is None:
+                getattr(proc, fn_name)()
+        except Exception:
+            pass
+
+
+def _trigger_graceful_shutdown(*, allow_kill: bool = True) -> None:
+    if _runtime_server is not None:
+        try:
+            _runtime_server.should_exit = True
+        except Exception:
+            pass
+    _stop_tunnel_proc(_runtime_tunnel)
+    if _runtime_server is None and allow_kill:
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except OSError:
+            pass
 
 
 def _touch_activity() -> None:
@@ -150,20 +192,16 @@ def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
 
 @worker_app.post("/shutdown")
 def worker_shutdown(_: None = Depends(_require_auth)) -> dict[str, Any]:
-    """Tắt Worker từ xa (giúp giải phóng phiên Kaggle GPU ngay khi xong việc)."""
-    if os.environ.get("AUTOCLIP_WORKER_NO_EXIT") != "1":
-        def _stop_later() -> None:
-            try:
-                os.kill(os.getpid(), signal.SIGTERM)
-            except OSError:
-                pass
-
-        threading.Timer(0.3, _stop_later).start()
+    """Tắt Worker từ xa (dừng server + tunnel sạch sẽ để Kaggle nhả GPU/TPU ngay)."""
+    if os.environ.get("AUTOCLIP_WORKER_NO_EXIT") == "1":
+        _trigger_graceful_shutdown(allow_kill=False)
+    else:
+        threading.Timer(0.25, _trigger_graceful_shutdown).start()
     return {"ok": True, "stopping": True}
 
 
 def start_idle_watchdog(minutes: float | None = None) -> threading.Thread | None:
-    """Tự động gửi SIGTERM nếu Worker rảnh quá số phút quy định (AUTOCLIP_WORKER_IDLE_MIN)."""
+    """Tự động dừng Worker + tunnel nếu rảnh quá số phút quy định (AUTOCLIP_WORKER_IDLE_MIN)."""
     global _idle_limit_s
     if minutes is None:
         raw = os.environ.get("AUTOCLIP_WORKER_IDLE_MIN", "").strip()
@@ -185,10 +223,7 @@ def start_idle_watchdog(minutes: float | None = None) -> threading.Thread | None
         while True:
             time.sleep(min(30.0, max(5.0, limit_s / 4.0)))
             if (time.monotonic() - _last_activity) >= limit_s:
-                try:
-                    os.kill(os.getpid(), signal.SIGTERM)
-                except OSError:
-                    pass
+                _trigger_graceful_shutdown()
                 return
 
     t = threading.Thread(target=_watch, daemon=True)

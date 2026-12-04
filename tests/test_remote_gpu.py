@@ -510,3 +510,27 @@ def test_accelerators_tpu_idle_usage_and_health_telemetry(isolated_data: Path, m
     assert h1["idle_s"] >= 120 and h2["idle_s"] >= 120
     assert 0 <= h1["idle_remaining_s"] <= 785
     assert h1["requests_handled"] == 3 and h2["requests_handled"] == 3
+
+    # 5. Graceful shutdown stops registered server & tunnel without orphan process
+    class FakeSrv:
+        should_exit = False
+
+    class FakeTun:
+        pid = -1
+        stopped = False
+
+        def poll(self):
+            return None if not self.stopped else 0
+
+        def terminate(self):
+            self.stopped = True
+
+        def kill(self):
+            self.stopped = True
+
+    fsrv, ftun = FakeSrv(), FakeTun()
+    monkeypatch.setenv("AUTOCLIP_WORKER_NO_EXIT", "1")
+    monkeypatch.setattr(gpu_worker, "_runtime_server", fsrv)
+    monkeypatch.setattr(gpu_worker, "_runtime_tunnel", ftun)
+    assert wtc.post("/shutdown", headers={"Authorization": "Bearer wtok-h"}).status_code == 200
+    assert fsrv.should_exit is True and ftun.stopped is True
