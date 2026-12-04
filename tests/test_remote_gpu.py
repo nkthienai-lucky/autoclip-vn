@@ -833,3 +833,51 @@ def test_modal_credentials_script_cost_and_studio_api(isolated_data: Path, monke
     assert r_stop.status_code == 200
     assert r_stop.json()["profiles"][0]["launch_state"] == "stopped"
     assert any(cmd[-3:] == ["app", "stop", "autoclip-modal-test"] for cmd in stop_cmds)
+
+    # 7. Modal SDK install & token verification endpoints
+    state_installed = {"ok": False}
+    install_cmds: list[list[str]] = []
+
+    class _FakeRunRes:
+        def __init__(self, rc: int = 0, stdout: str = "", stderr: str = ""):
+            self.returncode = rc
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def fake_install_run(cmd, **kw):
+        install_cmds.append(list(cmd))
+        state_installed["ok"] = True
+        return _FakeRunRes(0, "Installed modal 1.7.0")
+
+    monkeypatch.setattr(modal_api, "is_modal_installed", lambda: state_installed["ok"])
+    monkeypatch.setattr(modal_api, "_modal_version", lambda: "1.7.0")
+    monkeypatch.setattr(modal_api.subprocess, "run", fake_install_run)
+    r_inst = stc.post("/api/remote-gpu/modal/install-sdk")
+    assert r_inst.status_code == 200 and r_inst.json()["modal_sdk_installed"] is True
+    assert r_inst.json()["already_installed"] is False
+    assert install_cmds and "modal>=1.0" in install_cmds[0]
+
+    # Missing token returns 422
+    r_v_missing = stc.post("/api/remote-gpu/modal/verify-token", json={"modal_token_id": "ak-only"})
+    assert r_v_missing.status_code == 422
+
+    # Valid stored token + failure secret redaction
+    monkeypatch.setattr(
+        modal_api.subprocess,
+        "run",
+        lambda cmd, **kw: _FakeRunRes(0, "ap-123"),
+    )
+    r_v_ok = stc.post("/api/remote-gpu/modal/verify-token", json={"id": pid})
+    assert r_v_ok.status_code == 200 and r_v_ok.json()["ok"] is True
+
+    monkeypatch.setattr(
+        modal_api.subprocess,
+        "run",
+        lambda cmd, **kw: _FakeRunRes(1, "", "Auth failed for secret as-secretleak99"),
+    )
+    r_v_fail = stc.post(
+        "/api/remote-gpu/modal/verify-token",
+        json={"modal_token_id": "ak-12345678", "modal_token_secret": "as-secretleak99"},
+    )
+    assert r_v_fail.status_code == 200 and r_v_fail.json()["ok"] is False
+    assert "as-secretleak99" not in r_v_fail.json()["error"]

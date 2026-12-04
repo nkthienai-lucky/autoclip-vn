@@ -12,8 +12,8 @@ Mở `http://127.0.0.1:8765` → tab **Cài đặt**, bạn sẽ thấy đầy �
 |---|---|---|
 | **Thiết bị & hiệu năng** | Chọn `auto / cpu / cuda`, bộ mã hoá `nvenc / x264`, quét cao độ `vocals / mix`, luồng CPU | `data/settings.json` |
 | **Trợ lý AI viết tiêu đề & dịch (LLM)** | Địa chỉ API chuẩn OpenAI (`OpenAI`, `Gemini`, `OpenRouter`, `Ollama`…), API Key, tên model + nút **Lưu & thử kết nối** | `data/settings.json` (API Key bị che khi gửi ra UI) |
-| **Nhận diện lời bài hát (STT)** | Chạy tại máy/Remote Worker (`faster-whisper`) hoặc gọi API `/audio/transcriptions` bên ngoài | `data/settings.json` |
-| **Lồng tiếng AI (TTS)** | `espeak-ng`, `Piper`, hoặc API `/audio/speech` bên ngoài | `data/settings.json` |
+| **Nhận diện lời bài hát (STT)** | Chạy tại máy/Remote Worker (`faster-whisper`) hoặc gọi API `/audio/transcriptions` bên ngoài + nút **Lưu & thử kết nối** | `data/settings.json` |
+| **Lồng tiếng AI (TTS)** | `espeak-ng`, `Piper`, hoặc API `/audio/speech` bên ngoài + nút **Lưu & nghe thử** | `data/settings.json` |
 | **Tăng tốc GPU / TPU từ xa** | Lưu nhiều tài khoản **Kaggle / Modal / Colab / Server**, bấm chuyển hoặc khởi động/deploy 1-click | `data/remote_gpu.json` (mode `0600`, ẩn token/key) |
 | **Kết nối đăng bài (Tab Đăng & Lịch)** | OAuth Client ID / Secret / Refresh Token cho YouTube Shorts / TikTok | `data/secrets.json` (mode `0600`) |
 
@@ -42,21 +42,21 @@ Modal phù hợp nhất khi bạn muốn dùng GPU mạnh (`L4`, `A10G`, `L40S`)
 2. **Lấy Modal API Token:**
    - Trên web Modal: vào **Settings → API Tokens → New Token** để lấy cặp **Token ID (`ak-...`)** và **Token Secret (`as-...`)**.
    - Hoặc cài CLI và chạy `modal token new` — token sẽ lưu tại `~/.modal.toml`.
-3. **Cài gói `modal` vào môi trường chạy Studio** *(bước này chỉ cần làm 1 lần trên máy chạy Studio)*:
-   ```bash
-   uv pip install -e ".[modal]"
-   # Hoặc nếu đang dùng .venv sẵn:
-   uv pip install --python .venv/bin/python "modal>=1.0"
-   ```
-   *(Trình kiểm tra trong Studio tự báo nếu máy chưa cài `modal` SDK.)*
-4. **Cấu hình & Deploy trong Studio:**
+3. **Cài gói `modal` ngay trong Studio (1-click)** *(hoặc cài tay 1 lần trên máy chạy Studio)*:
+   - Nếu máy chưa có `modal` SDK, ngay trong bảng cấu hình **Modal Serverless** sẽ hiện nút **Cài Modal SDK ngay** — bấm để Studio tự cài `modal>=1.0`.
+   - Hoặc cài qua terminal:
+     ```bash
+     uv pip install -e ".[modal]"
+     # Hoặc nếu đang dùng .venv sẵn:
+     uv pip install --python .venv/bin/python "modal>=1.0"
+     ```
+4. **Cấu hình, kiểm tra & Deploy ngay trong Studio:**
    - Mở **Studio → Cài đặt → Tăng tốc GPU / TPU từ xa**.
-   - Ở mục **Nền tảng GPU**, chọn **Modal Serverless (T4 / L4 / A10G / L40S)**.
+   - Ở mục **Nền tảng GPU**, chọn **Modal Serverless (T4 / L4 / A10G / L40S)** (hướng dẫn lấy token hiện sẵn ngay phía trên ô nhập).
    - Đặt tên gợi nhớ (vd: `Modal L4 Chính`).
-   - Dán **Token ID (`ak-...`)** + **Token Secret (`as-...`)** *(mẹo: bạn có thể dán thẳng toàn bộ nội dung file `~/.modal.toml` hoặc JSON vào ô Token ID, Studio sẽ tự tách cả 2 trường)*.
-   - Chọn **GPU Modal** (`T4`, `L4`, `A10G` hoặc `L40S`) và mốc **Scale-to-zero khi rảnh** (khuyên dùng `5 phút`; tối đa `20 phút` theo giới hạn `scaledown_window` của Modal).
-   - Bấm **Lưu & Deploy Modal GPU**.
-   - Chờ `1–3 phút` cho lần build image đầu tiên; khi hoàn tất, Studio tự điền URL `https://...modal.run`, sinh sẵn `AUTOCLIP_WORKER_TOKEN` bảo mật và bật kích hoạt luôn.
+   - Dán **Token ID (`ak-...`)** + **Token Secret (`as-...`)** *(mẹo: dán thẳng toàn bộ nội dung file `~/.modal.toml` hoặc JSON vào ô Token ID, app tự tách ngay cả 2 ô)*.
+   - Bấm **Test Token / GPU Modal** để xác thực token ngay, chọn **GPU Modal** (`T4`, `L4`, `A10G` hoặc `L40S`) + mốc **Scale-to-zero khi rảnh** (khuyên dùng `5 phút`, tối đa `20 phút`), rồi bấm **Lưu & Deploy Modal GPU**.
+   - Sau khi deploy xong (~1–3 phút lần đầu), Studio tự điền URL `https://...modal.run`, tự sinh `AUTOCLIP_WORKER_TOKEN`, và hiện nút **Test GPU** ngay trên thẻ tài khoản để kiểm tra CUDA / ONNX-GPU bất kỳ lúc nào.
 
 > **Cache model bền vững:** Container Modal tự mount `modal.Volume` tên `autoclip-vn-models` tại `/cache`, nên các model ONNX (`UVR-MDX-NET-Voc_FT.onnx`) và Whisper tải về chỉ tải 1 lần đầu, các lần tỉnh dậy sau khi ngủ không cần tải lại.
 
