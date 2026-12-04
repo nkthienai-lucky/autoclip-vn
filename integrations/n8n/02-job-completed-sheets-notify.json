@@ -6,11 +6,7 @@
     "executionOrder": "v1"
   },
   "pinData": {},
-  "tags": [
-    {
-      "name": "autoclip-vn"
-    }
-  ],
+  "tags": [],
   "nodes": [
     {
       "id": "b2a00002-0002-4000-8000-000000000001",
@@ -22,7 +18,7 @@
         -240
       ],
       "parameters": {
-        "content": "## AutoClip-VN 02 — Outbound Events\n\n- **Webhook v2 (`rawBody: true`):** Đọc đúng byte gốc bằng `getBinaryDataBuffer(0, 'data')` để verify HMAC-SHA256 (`<= 300s` drift, `timingSafeEqual`).\n- **Trả HTTP 200 ngay lập tức:** Node `Respond 200 OK` chạy **trước** Google Sheets & Telegram để không bao giờ chạm timeout 10 giây của AutoClip dispatcher.\n- **Lưu ý bảo mật `/files/`:** Link `/files/<job_id>/video.mp4` yêu cầu đăng nhập Studio khi máy chủ bật bảo vệ truy cập.",
+        "content": "## AutoClip-VN 02 — Outbound Events\n\n- **Webhook v2 (`rawBody: true`):** Đọc đúng byte gốc bằng `getBinaryDataBuffer(0, 'data')` để verify HMAC-SHA256 (`<= 300s` drift, `timingSafeEqual`).\n- **Trả HTTP 200 ngay lập tức:** Node `Respond 200 OK` chạy **trước** Google Sheets & Telegram để không bao giờ chạm timeout 10 giây của AutoClip dispatcher.\n- **Kích hoạt thông báo ngoài:** `Ghi Google Sheets` và `Báo Telegram` mặc định tắt (`disabled: true`) để import & publish ngay; hãy gắn credential rồi **Enable** khi sử dụng.\n- **Lưu ý bảo mật `/files/`:** Link `/files/<job_id>/video.mp4` yêu cầu đăng nhập Studio khi máy chủ bật bảo vệ truy cập.",
         "height": 210,
         "width": 540,
         "color": 5
@@ -136,6 +132,7 @@
         720,
         -60
       ],
+      "disabled": true,
       "onError": "continueRegularOutput",
       "parameters": {
         "operation": "append",
@@ -176,6 +173,7 @@
         720,
         140
       ],
+      "disabled": true,
       "onError": "continueRegularOutput",
       "parameters": {
         "resource": "message",

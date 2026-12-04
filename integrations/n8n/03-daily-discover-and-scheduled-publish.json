@@ -6,11 +6,7 @@
     "executionOrder": "v1"
   },
   "pinData": {},
-  "tags": [
-    {
-      "name": "autoclip-vn"
-    }
-  ],
+  "tags": [],
   "nodes": [
     {
       "id": "b3a00003-0003-4000-8000-000000000001",
@@ -22,7 +18,7 @@
         -260
       ],
       "parameters": {
-        "content": "## AutoClip-VN 03 — Cron Tự động hoá\n\n- **Nhánh trên (5 phút/lần):** Gọi `publish_due_posts` với `idempotency_key` theo cửa sổ 5 phút và timeout `120000` ms.\n- **Nhánh dưới (08:00 mỗi ngày):** Gọi `discover` (timeout `120000` ms), lọc top 5 ứng viên `pending` và gửi tóm tắt về Telegram kèm link tab *Tìm nguồn* trên Studio.\n- **Lưu ý Telegram:** Mỗi bot chỉ đăng ký được 1 webhook (nằm ở Workflow 1). Workflow 3 chỉ dùng `Send Message` (không thêm Telegram Trigger thứ 2).",
+        "content": "## AutoClip-VN 03 — Cron Tự động hoá\n\n- **Nhánh trên (5 phút/lần):** Gọi `publish_due_posts` với `idempotency_key` theo cửa sổ 5 phút và timeout `120000` ms.\n- **Nhánh dưới (08:00 mỗi ngày):** Gọi `discover` (timeout `120000` ms), lọc top 5 ứng viên `pending` và gửi tóm tắt về Telegram kèm link tab *Tìm nguồn* trên Studio.\n- **Lưu ý Telegram:** Mỗi bot chỉ đăng ký được 1 webhook (nằm ở Workflow 1). Workflow 3 chỉ dùng `Send Message` (không thêm Telegram Trigger thứ 2); 2 node Telegram mặc định tắt (`disabled: true`) để activate ngay khi chưa gắn credential — hãy gắn credential rồi **Enable** khi dùng.",
         "height": 210,
         "width": 560,
         "color": 6
@@ -140,6 +136,7 @@
         700,
         20
       ],
+      "disabled": true,
       "onError": "continueRegularOutput",
       "parameters": {
         "resource": "message",
@@ -276,6 +273,7 @@
         920,
         280
       ],
+      "disabled": true,
       "onError": "continueRegularOutput",
       "parameters": {
         "resource": "message",

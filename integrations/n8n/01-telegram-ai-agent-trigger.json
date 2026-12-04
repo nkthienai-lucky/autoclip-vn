@@ -6,11 +6,7 @@
     "executionOrder": "v1"
   },
   "pinData": {},
-  "tags": [
-    {
-      "name": "autoclip-vn"
-    }
-  ],
+  "tags": [],
   "nodes": [
     {
       "id": "b1a00001-0001-4000-8000-000000000001",
@@ -22,7 +18,7 @@
         -240
       ],
       "parameters": {
-        "content": "## AutoClip-VN 01 — Điểm vào kép (Telegram / Webhook)\n\n1. **Demo local chạy ngay:** Node `Webhook Intake` (`POST /webhook/autoclip-intake`) được bật sẵn. Đặt `AUTOCLIP_INTAKE_KEY` (hoặc bật *Header Auth* trên node Webhook) nếu mở tunnel ra Internet.\n2. **Khi dùng Telegram Trigger:**\n   - Mở HTTPS tunnel (`./scripts/tunnel.sh n8n`) và cập nhật `WEBHOOK_URL` trong `.env.n8n`.\n   - Gắn Bot Token credential vào node `Telegram Trigger`, bỏ tắt (`Enable` -> `disabled: false`).\n   - Điền `TELEGRAM_ALLOWED_CHAT_IDS` để chặn người lạ điều khiển bot.\n3. **Nguyên tắc an toàn:** Tuyệt đối không đưa Admin Token của Studio vào n8n; workflow chỉ dùng `$env.AUTOCLIP_INBOUND_SECRET` để ký HMAC-SHA256 gọi `POST /api/webhooks/trigger`.",
+        "content": "## AutoClip-VN 01 — Điểm vào kép (Telegram / Webhook)\n\n1. **Demo local chạy ngay:** Node `Webhook Intake` (`POST /webhook/autoclip-intake`) được bật sẵn. Đặt `AUTOCLIP_INTAKE_KEY` (hoặc bật *Header Auth* trên node Webhook) nếu mở tunnel ra Internet.\n2. **Khi dùng Telegram Trigger:**\n   - Mở HTTPS tunnel (`./scripts/tunnel.sh n8n`) và cập nhật `WEBHOOK_URL` trong `.env.n8n`.\n   - Gắn Bot Token credential vào cả `Telegram Trigger` và `Phản hồi Telegram`, rồi bỏ tắt (**Enable**) cả 2 node này (mặc định tắt để activate ngay không cần tài khoản Telegram).\n   - Điền `TELEGRAM_ALLOWED_CHAT_IDS` để chặn người lạ điều khiển bot.\n3. **Nguyên tắc an toàn:** Tuyệt đối không đưa Admin Token của Studio vào n8n; workflow chỉ dùng `$env.AUTOCLIP_INBOUND_SECRET` để ký HMAC-SHA256 gọi `POST /api/webhooks/trigger`.",
         "height": 250,
         "width": 520,
         "color": 4
@@ -157,6 +153,7 @@
         740,
         60
       ],
+      "disabled": true,
       "parameters": {
         "resource": "message",
         "operation": "sendMessage",

@@ -25,9 +25,9 @@ Các biến quan trọng (tuyệt đối **không** dùng `$vars` trả phí c�
 | `AUTOCLIP_INBOUND_SECRET` | Chuỗi bí mật >= 16 ký tự khớp với `webhook.inbound_secret` trong Studio |
 | `AUTOCLIP_WEBHOOK_SECRET` | Signing Secret copy 1 lần khi tạo Outbound Webhook trong Studio → **Cài đặt → Webhooks** |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Danh sách Telegram Chat ID được phép điều khiển bot, phân cách dấu phẩy |
-| `AUTOCLIP_INTAKE_KEY` | (Tuỳ chọn) Chuỗi kiểm tra header `X-Intake-Secret` trên `/webhook/autoclip-intake` |
-| `GOOGLE_SHEETS_ID` | (Tuỳ chọn) ID bảng tính Google Sheets cho Workflow 2 |
-| `AUTOCLIP_DISCOVER_TOPIC` | (Tuỳ chọn) Từ khoá mặc định cho cron tìm nguồn 08:00 sáng |
+| `AUTOCLIP_INTAKE_KEY` | (Tuỳ chọn) Chuỗi kiểm tra header `X-Intake-Secret` trên `/webhook/autoclip-intake` *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
+| `GOOGLE_SHEETS_ID` | (Tuỳ chọn) ID bảng tính Google Sheets cho Workflow 2 *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
+| `AUTOCLIP_DISCOVER_TOPIC` | (Tuỳ chọn) Từ khoá mặc định cho cron tìm nguồn 08:00 sáng *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
 
 ---
 
@@ -45,7 +45,8 @@ done
 ```
 
 Sau khi import:
-- Mở `http://127.0.0.1:5678`, gắn **Telegram Bot Credential** (và **Google Sheets OAuth2** nếu dùng) vào các node cần thiết.
+- Mặc định mọi node cần credential ngoài (`Telegram Trigger`, `Phản hồi Telegram`, `Ghi Google Sheets`, `Báo Telegram`, `Telegram Publish Summary`, `Telegram Discover Summary`) đều đặt **`disabled: true`** để bạn có thể **Publish/Activate** cả 3 workflow chạy ngay phần lõi Webhook/HMAC/Cron mà không lỗi thiếu credential.
+- Khi muốn dùng thông báo Telegram hoặc Google Sheets: mở `http://127.0.0.1:5678`, gắn **Telegram Bot Credential** / **Google Sheets OAuth2** vào từng node tương ứng rồi bấm **Enable** (bật lại node). Nếu dùng các biến tuỳ chọn (`AUTOCLIP_INTAKE_KEY`, `GOOGLE_SHEETS_ID`, `AUTOCLIP_DISCOVER_TOPIC`), nhớ thêm chúng vào mục `environment:` của service `n8n` trong `docker-compose.n8n.yml` trước khi khởi động lại.
 - Bật **Active** cho các workflow cần chạy.
 - Trong Studio (`http://127.0.0.1:8765` → **Cài đặt → Webhooks**), tạo Outbound Webhook trỏ về `http://127.0.0.1:5678/webhook/autoclip-events` (Hybrid) hoặc `http://n8n:5678/webhook/autoclip-events` (Full-Docker), copy Signing Secret điền vào `AUTOCLIP_WEBHOOK_SECRET` trong `.env.n8n` và khởi động lại `n8n`:
   ```bash

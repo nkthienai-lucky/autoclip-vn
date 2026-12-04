@@ -1816,6 +1816,7 @@ def test_n8n_workflows_schema_and_security():
 
     seen_wf_ids: set[str] = set()
     seen_webhook_ids: set[str] = set()
+    seen_unid_tag_names: set[str] = set()
     workflows: dict[str, dict] = {}
 
     for fname in expected_files:
@@ -1837,6 +1838,14 @@ def test_n8n_workflows_schema_and_security():
         assert wf.get("active") is False
         assert wf.get("settings", {}).get("executionOrder") == "v1"
         assert isinstance(wf.get("connections"), dict)
+
+        # Prevent SQLITE_CONSTRAINT: UNIQUE constraint failed: tag_entity.name on batch import
+        for tag in wf.get("tags", []):
+            if isinstance(tag, dict) and not tag.get("id"):
+                tname = str(tag.get("name", ""))
+                assert tname not in seen_unid_tag_names, f"Duplicate un-ID'd tag {tname!r} in {fname}"
+                seen_unid_tag_names.add(tname)
+
         nodes = wf.get("nodes")
         assert isinstance(nodes, list) and nodes
 
@@ -1849,6 +1858,14 @@ def test_n8n_workflows_schema_and_security():
             assert isinstance(node.get("typeVersion"), (int, float))
             assert isinstance(node.get("position"), list) and len(node["position"]) == 2
             assert isinstance(node.get("parameters"), dict)
+            if node["type"] in (
+                "n8n-nodes-base.telegram",
+                "n8n-nodes-base.telegramTrigger",
+                "n8n-nodes-base.googleSheets",
+            ) and not node.get("credentials"):
+                assert node.get("disabled") is True, (
+                    f"Credential-dependent node {node['name']!r} in {fname} must be disabled by default"
+                )
             if node["type"] == "n8n-nodes-base.webhook":
                 wh_id = node.get("webhookId")
                 assert isinstance(wh_id, str) and wh_id.strip(), f"Missing webhookId in {fname}"
