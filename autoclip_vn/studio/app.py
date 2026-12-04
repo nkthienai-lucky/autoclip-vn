@@ -273,6 +273,93 @@ def system():
     return info
 
 
+# ---------- Remote GPU Profiles (Kaggle / Colab / Server) ----------
+_ALLOWED_NOTEBOOKS = {"kaggle_gpu_worker.ipynb", "kaggle_studio.ipynb"}
+
+
+class RemoteGpuConfigIn(BaseModel):
+    enabled: bool | None = None
+    active_id: str | None = None
+
+
+class RemoteGpuProfileIn(BaseModel):
+    id: str = ""
+    name: str
+    provider: str = "kaggle"
+    url: str
+    token: str | None = None
+    note: str = ""
+    activate: bool = True
+
+
+class RemoteGpuTestIn(BaseModel):
+    id: str | None = None
+    url: str | None = None
+    token: str | None = None
+
+
+@app.get("/api/remote-gpu")
+def get_remote_gpu():
+    from ..analysis import remote_gpu
+
+    return remote_gpu.public_state()
+
+
+@app.put("/api/remote-gpu/config")
+def update_remote_gpu_config(body: RemoteGpuConfigIn):
+    from ..analysis import remote_gpu
+
+    try:
+        return remote_gpu.set_config(enabled=body.enabled, active_id=body.active_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/remote-gpu/profiles")
+def upsert_remote_gpu_profile(body: RemoteGpuProfileIn):
+    from ..analysis import remote_gpu
+
+    try:
+        return remote_gpu.upsert_profile(
+            name=body.name,
+            url=body.url,
+            provider=body.provider,
+            token=body.token,
+            note=body.note,
+            profile_id=body.id or None,
+            activate=body.activate,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.delete("/api/remote-gpu/profiles/{pid}")
+def delete_remote_gpu_profile(pid: str):
+    from ..analysis import remote_gpu
+
+    try:
+        return remote_gpu.delete_profile(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@app.post("/api/remote-gpu/test")
+def test_remote_gpu_profile(body: RemoteGpuTestIn):
+    from ..analysis import remote_gpu
+
+    return remote_gpu.test_profile(body.id, url=body.url, token=body.token)
+
+
+@app.get("/api/notebooks/{name}")
+def download_notebook(name: str):
+    if name not in _ALLOWED_NOTEBOOKS:
+        raise HTTPException(404, "Không tìm thấy notebook.")
+    nb_path = ROOT / "notebooks" / name
+    if not nb_path.is_file():
+        raise HTTPException(404, "File notebook chưa sẵn sàng.")
+    return FileResponse(nb_path, media_type="application/x-ipynb+json", filename=name)
+
+
 # ---------- Job ----------
 class JobIn(BaseModel):
     kind: str

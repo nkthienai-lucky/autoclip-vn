@@ -186,6 +186,12 @@ def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "aut
 
 def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "auto") -> tuple[list[Word], str]:
     """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Trả (từ, thiết bị THỰC SỰ dùng: 'cuda' | 'cpu')."""
+    from . import remote_gpu
+
+    remote_res = remote_gpu.transcribe_remote(wav, model_size=model_size)
+    if remote_res is not None:
+        return remote_res
+
     preload_cuda_libs()
 
     from ..config import torch_device

@@ -871,5 +871,52 @@ def models_export_fcpe_cmd(verify: bool = typer.Option(True, "--verify/--no-veri
     console.print(f"[green]✓[/] Đã export {out}")
 
 
+@app.command("gpu-worker")
+def gpu_worker_cmd(
+    host: str = typer.Option("0.0.0.0", "--host", help="Địa chỉ bind cho GPU Worker"),
+    port: int = typer.Option(8765, "--port", help="Cổng lắng nghe cho GPU Worker"),
+    token: str = typer.Option("", "--token", help="Bearer token bảo mật (mặc định tự sinh ngẫu nhiên)"),
+    tunnel: bool = typer.Option(True, "--tunnel/--no-tunnel", help="Mở link HTTPS công khai qua Cloudflare Quick Tunnel"),
+    allow_no_token: bool = typer.Option(False, "--allow-no-token", help="Cho phép chạy không cần token (chỉ dùng nội bộ)"),
+) -> None:
+    """Chạy GPU Worker API (dùng trên Kaggle T4 / Colab / Server GPU để tăng tốc Studio tại máy)."""
+    import os
+    import secrets
+    import uvicorn
+
+    from . import gpu_worker
+
+    os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = "1"
+    eff_token = token.strip() or os.environ.get("AUTOCLIP_WORKER_TOKEN", "").strip()
+    if not eff_token and not allow_no_token:
+        eff_token = secrets.token_urlsafe(24)
+    if eff_token:
+        os.environ["AUTOCLIP_WORKER_TOKEN"] = eff_token
+    if allow_no_token:
+        os.environ["AUTOCLIP_WORKER_ALLOW_NO_TOKEN"] = "1"
+
+    tunnel_proc = None
+    public_url = f"http://{host}:{port}"
+    if tunnel:
+        console.print("[cyan]Đang mở Cloudflare Quick Tunnel…[/]")
+        try:
+            tunnel_proc, public_url = gpu_worker.start_cloudflared_tunnel(port)
+        except Exception as exc:
+            console.print(f"[red]Lỗi mở tunnel:[/] {exc}")
+            raise typer.Exit(2)
+
+    console.print("[bold green]══ AutoClip VN GPU Worker sẵn sàng ══[/]")
+    console.print(f"[bold]Worker URL:[/] [cyan]{public_url}[/]")
+    if eff_token:
+        console.print(f"[bold]Bearer Token:[/] [yellow]{eff_token}[/]")
+    console.print("[dim]Dán URL + Token vào Studio -> Cài đặt -> Tăng tốc GPU từ xa (Remote GPU).[/]")
+
+    try:
+        uvicorn.run(gpu_worker.worker_app, host=host, port=port, log_level="info")
+    finally:
+        if tunnel_proc is not None and tunnel_proc.poll() is None:
+            tunnel_proc.terminate()
+
+
 if __name__ == "__main__":
     app()

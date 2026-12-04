@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from rich.console import Console
 
-from . import onnx_ai
+from . import onnx_ai, remote_gpu
 from ..cachefs import atomic_replace, build_once
 from ..config import torch_device
 from ..media import extract_wav
@@ -44,6 +44,9 @@ def separate_vocals(video: Path, work: Path, start: float | None = None, duratio
     if out.exists():
         return out
     mix = mix_wav(video, work)
+
+    if remote_gpu.separate_vocals_remote(mix, out, start=start or 0.0, duration=duration):
+        return out
 
     def build(tmp: Path) -> None:
         import soundfile as sf
@@ -298,6 +301,10 @@ def compute_pitch(vocals: Path, model: str = "tiny", start: float = 0.0,
                   duration: float | None = None, *, mix: Path | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Đo cao độ không cache: ưu tiên torchfcpe -> swift_f0 -> torchcrepe Viterbi -> pyin."""
     import librosa
+
+    remote_res = remote_gpu.compute_pitch_remote(vocals, start=start, duration=duration)
+    if remote_res is not None:
+        return remote_res
 
     vocals = Path(vocals)
     y, sr = librosa.load(str(vocals), sr=16000, mono=True, offset=start, duration=duration)

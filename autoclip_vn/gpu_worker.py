@@ -1,0 +1,217 @@
+"""Remote GPU Worker FastAPI server (chạy trên Kaggle T4 / Colab / Server có GPU)."""
+
+from __future__ import annotations
+
+import contextlib
+import hmac
+import importlib.util
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi.responses import JSONResponse
+
+from . import __version__
+from .analysis import lyrics, onnx_ai, vocals
+
+worker_app = FastAPI(title="AutoClip VN GPU Worker", version=__version__)
+
+_CLOUDFLARE_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+
+
+@contextlib.contextmanager
+def _without_remote() -> Iterator[None]:
+    prev = os.environ.get("AUTOCLIP_DISABLE_REMOTE_GPU")
+    os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = "1"
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("AUTOCLIP_DISABLE_REMOTE_GPU", None)
+        else:
+            os.environ["AUTOCLIP_DISABLE_REMOTE_GPU"] = prev
+
+
+def _require_auth(authorization: str | None = Header(default=None)) -> None:
+    expected = os.environ.get("AUTOCLIP_WORKER_TOKEN", "").strip()
+    if not expected:
+        if os.environ.get("AUTOCLIP_WORKER_ALLOW_NO_TOKEN") == "1":
+            return
+        raise HTTPException(status_code=401, detail="Worker chưa cấu hình AUTOCLIP_WORKER_TOKEN.")
+    token = ""
+    if authorization:
+        parts = authorization.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1].strip()
+    if not token or not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Bearer token không hợp lệ.")
+
+
+def _detect_gpu_info() -> tuple[str, str]:
+    gpu_name = ""
+    device = "cuda" if onnx_ai.onnx_has_cuda() else "cpu"
+    if importlib.util.find_spec("torch") is not None:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                device = "cuda"
+                gpu_name = str(torch.cuda.get_device_name(0))
+        except Exception:
+            pass
+    if not gpu_name and device == "cuda":
+        gpu_name = "CUDA GPU (ONNX)"
+    elif not gpu_name:
+        gpu_name = platform.processor() or platform.machine() or "CPU"
+    return device, gpu_name
+
+
+async def _save_upload(upload: UploadFile, dst: Path) -> None:
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="File audio tải lên bị rỗng.")
+    dst.write_bytes(data)
+
+
+@worker_app.get("/health")
+def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
+    device, gpu_name = _detect_gpu_info()
+    return {
+        "ok": True,
+        "device": device,
+        "gpu": gpu_name,
+        "models": onnx_ai.models_status(),
+        "version": __version__,
+    }
+
+
+@worker_app.post("/separate-vocals")
+async def worker_separate_vocals(
+    audio: UploadFile = File(...),
+    start: float = Form(0.0),
+    duration: float | None = Form(None),
+    _: None = Depends(_require_auth),
+) -> Response:
+    suffix = Path(audio.filename or "mix.wav").suffix or ".wav"
+    with tempfile.TemporaryDirectory(prefix="ac_worker_vocals_") as td:
+        td_path = Path(td)
+        work_dir = td_path / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        in_path = td_path / f"input{suffix}"
+        await _save_upload(audio, in_path)
+        eff_start = None if (duration is None and float(start) == 0.0) else float(start)
+        with _without_remote():
+            out_path = vocals.separate_vocals(in_path, work_dir, start=eff_start, duration=duration)
+        if not out_path.is_file() or out_path.stat().st_size < 44:
+            raise HTTPException(status_code=500, detail="Worker không xuất được file vocals.wav.")
+        return Response(content=out_path.read_bytes(), media_type="audio/wav")
+
+
+@worker_app.post("/pitch")
+async def worker_pitch(
+    audio: UploadFile = File(...),
+    start: float = Form(0.0),
+    duration: float | None = Form(None),
+    _: None = Depends(_require_auth),
+) -> JSONResponse:
+    suffix = Path(audio.filename or "vocals.wav").suffix or ".wav"
+    with tempfile.TemporaryDirectory(prefix="ac_worker_pitch_") as td:
+        in_path = Path(td) / f"vocals{suffix}"
+        await _save_upload(audio, in_path)
+        with _without_remote():
+            times, f0, conf = vocals.compute_pitch(in_path, start=float(start), duration=duration)
+        return JSONResponse(
+            {
+                "times": times.tolist(),
+                "f0": f0.tolist(),
+                "confidence": conf.tolist(),
+            }
+        )
+
+
+@worker_app.post("/transcribe")
+async def worker_transcribe(
+    audio: UploadFile = File(...),
+    model_size: str = Form("medium"),
+    _: None = Depends(_require_auth),
+) -> JSONResponse:
+    suffix = Path(audio.filename or "audio.wav").suffix or ".wav"
+    with tempfile.TemporaryDirectory(prefix="ac_worker_asr_") as td:
+        in_path = Path(td) / f"audio{suffix}"
+        await _save_upload(audio, in_path)
+        with _without_remote():
+            words, dev = lyrics.words_from_whisper_ex(in_path, model_size=model_size, device="auto")
+        return JSONResponse(
+            {
+                "device": dev,
+                "words": [{"w": w.w, "start": float(w.start), "end": float(w.end)} for w in words],
+            }
+        )
+
+
+def ensure_cloudflared() -> str:
+    """Tìm binary `cloudflared`, tự tải vào ~/.local/bin nếu đang trên Linux."""
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    arch = "amd64" if machine in ("x86_64", "amd64") else ("arm64" if machine in ("aarch64", "arm64") else "")
+    if system != "linux" or not arch:
+        raise RuntimeError(
+            "Chưa cài `cloudflared`. Hãy cài cloudflared hoặc dùng ngrok / IP trực tiếp rồi chạy --no-tunnel."
+        )
+    dest = Path.home() / ".local" / "bin" / "cloudflared"
+    if dest.is_file():
+        return str(dest)
+    url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}"
+    onnx_ai.download_file([url], dest, min_bytes=5_000_000)
+    os.chmod(dest, 0o755)
+    return str(dest)
+
+
+def start_cloudflared_tunnel(port: int, timeout: float = 30.0) -> tuple[subprocess.Popen[str], str]:
+    """Khởi động Cloudflare Quick Tunnel trỏ về 127.0.0.1:port và trả về (process, https_url)."""
+    bin_path = ensure_cloudflared()
+    proc = subprocess.Popen(
+        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    found_url: list[str] = []
+    recent_lines: list[str] = []
+    done = threading.Event()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            recent_lines.append(line.rstrip())
+            if len(recent_lines) > 30:
+                recent_lines.pop(0)
+            m = _CLOUDFLARE_URL_RE.search(line)
+            if m and not found_url:
+                found_url.append(m.group(0))
+                done.set()
+
+    threading.Thread(target=_reader, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while not done.is_set() and time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+
+    if not found_url:
+        proc.terminate()
+        tail = "\n".join(recent_lines[-8:])
+        raise RuntimeError(f"Không lấy được link trycloudflare.com sau {timeout:.0f}s.\n{tail}")
+    return proc, found_url[0]
