@@ -1025,3 +1025,658 @@ def test_event_hooks_and_crash_recovery(wh_env: Path, monkeypatch: pytest.Monkey
         srv.shutdown()
         srv.server_close()
 
+
+# ---------- Task 4: FastAPI Endpoints, guard() Hardening & Inbound /api/webhooks/trigger ----------
+
+
+@pytest.fixture()
+def api_env(wh_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+
+    from autoclip_vn.studio import app as appmod
+
+    appmod._fails.clear()
+    for env_var in (
+        "AUTOCLIP_TOKEN",
+        "AUTOCLIP_INBOUND_SECRET",
+        "AUTOCLIP_BIND",
+        "AUTOCLIP_ALLOW_HOSTS",
+        "AUTOCLIP_WEBHOOK_BLOCK_PRIVATE",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setattr(appmod.worker, "start", lambda: None)
+    monkeypatch.setattr(appmod.worker, "stop", lambda: None)
+    client = TestClient(appmod.app)
+    yield client, wh_env, appmod
+    appmod._fails.clear()
+
+
+def _signed_headers(secret: str, body: bytes, ts: int | None = None) -> dict[str, str]:
+    t = int(time.time()) if ts is None else int(ts)
+    return {
+        "Content-Type": "application/json",
+        "X-AutoClip-Timestamp": str(t),
+        "X-AutoClip-Signature": sign_payload(secret, t, body),
+    }
+
+
+def test_guard_host_hardening_and_allow_hosts(api_env, monkeypatch: pytest.MonkeyPatch):
+    client, _data, _appmod = api_env
+
+    # Malformed & userinfo/@ smuggling Host headers must fail cleanly (400/403), never 500
+    assert client.get("/api/jobs", headers={"Host": "localhost@evil.com"}).status_code in (400, 403)
+    assert client.get("/api/jobs", headers={"Host": "evil.com@localhost:8765"}).status_code in (400, 403)
+    for bad_host in ("[::1", "localhost:99999", "localhost:abc", "bad host", "localhost/evil", "bad\x00host"):
+        r_bad = client.get("/api/jobs", headers={"Host": bad_host})
+        assert r_bad.status_code in (400, 403), bad_host
+
+    # Loopback bind keeps localhost / 127.0.0.1 / [::1] working and blocks foreign Host
+    monkeypatch.setenv("AUTOCLIP_BIND", "127.0.0.1")
+    assert client.get("/api/jobs", headers={"Host": "localhost:8765"}).status_code == 200
+    assert client.get("/api/jobs", headers={"Host": "[::1]:8765"}).status_code == 200
+    assert client.get("/api/jobs", headers={"Host": "evil.com"}).status_code == 403
+
+    # AUTOCLIP_ALLOW_HOSTS enforced even when AUTOCLIP_BIND=0.0.0.0; strips * and :port
+    monkeypatch.setenv("AUTOCLIP_BIND", "0.0.0.0")
+    monkeypatch.setenv("AUTOCLIP_ALLOW_HOSTS", "host.docker.internal:8765, n8n, *")
+    assert client.get("/api/jobs", headers={"Host": "host.docker.internal:8765"}).status_code == 200
+    assert client.get("/api/jobs", headers={"Host": "n8n:8765"}).status_code == 200
+    assert client.get("/api/jobs", headers={"Host": "evil.com"}).status_code == 403
+    assert client.get("/api/jobs", headers={"Host": "localhost:8765"}).status_code == 403
+
+    # Wildcard-only AUTOCLIP_ALLOW_HOSTS="*" must fail-closed, never allow everything
+    monkeypatch.setenv("AUTOCLIP_ALLOW_HOSTS", "*")
+    assert client.get("/api/jobs", headers={"Host": "evil.com"}).status_code == 403
+
+    # Case-insensitive Origin vs Host check on mutating methods
+    monkeypatch.setenv("AUTOCLIP_ALLOW_HOSTS", "host.docker.internal,n8n")
+    r_ok_origin = client.post(
+        "/api/jobs",
+        headers={"Host": "Host.Docker.Internal:8765", "Origin": "http://host.docker.internal:8765"},
+        json={"kind": "chorus", "sources": ["ytsearch1:origin ok"]},
+    )
+    assert r_ok_origin.status_code == 200
+    assert (
+        client.post(
+            "/api/jobs",
+            headers={"Host": "host.docker.internal:8765", "Origin": "http://evil.com"},
+            json={"kind": "chorus", "sources": ["ytsearch1:bad origin"]},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/jobs",
+            headers={"Host": "host.docker.internal:8765", "Origin": "null"},
+            json={"kind": "chorus", "sources": ["ytsearch1:null origin"]},
+        ).status_code
+        == 403
+    )
+
+
+def test_outbound_webhook_api_lifecycle(api_env, monkeypatch: pytest.MonkeyPatch):
+    import inspect
+    from autoclip_vn.webhooks import dispatcher
+
+    client, _data, appmod = api_env
+
+    # Ensure test route is sync def (threadpool) so sync HTTP never stalls asyncio event loop
+    test_route = next(
+        r for r in appmod.app.routes if getattr(r, "path", "") == "/api/webhooks/{wid}/test"
+    )
+    assert not inspect.iscoroutinefunction(test_route.endpoint)
+
+    # Create returns plaintext secret once + Cache-Control: no-store
+    r_create = client.post(
+        "/api/webhooks",
+        json={
+            "name": "n8n-events",
+            "url": "http://127.0.0.1:5678/webhook/autoclip-events",
+            "events": ["job.done", "webhook.test"],
+            "enabled": True,
+        },
+    )
+    assert r_create.status_code == 200
+    assert r_create.headers.get("cache-control") == "no-store"
+    created = r_create.json()
+    wid = created["id"]
+    orig_secret = created["secret"]
+    assert re.fullmatch(r"[0-9a-f]{64}", orig_secret)
+    assert created["has_secret"] is True
+
+    # SSRF / bad event / short secret rejected with 422
+    assert (
+        client.post(
+            "/api/webhooks",
+            json={"name": "ssrf", "url": "http://169.254.169.254/latest/meta-data", "events": ["job.done"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/webhooks",
+            json={"name": "bad-ev", "url": "http://127.0.0.1:5678/hook", "events": ["bad.event"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/webhooks",
+            json={"name": "short-sec", "url": "http://127.0.0.1:5678/hook", "events": ["job.done"], "secret": "short"},
+        ).status_code
+        == 422
+    )
+
+    # GET masks secret as "***"
+    r_list = client.get("/api/webhooks")
+    assert r_list.status_code == 200
+    listed = r_list.json()
+    assert len(listed) == 1
+    assert listed[0]["secret"] == "***"
+    assert listed[0]["has_secret"] is True
+
+    # PATCH ignoring "***" secret preserves existing secret without 422
+    r_patch_mask = client.patch(f"/api/webhooks/{wid}", json={"name": "n8n-renamed", "secret": "***"})
+    assert r_patch_mask.status_code == 200
+    assert r_patch_mask.json()["name"] == "n8n-renamed"
+    assert r_patch_mask.json()["secret"] == "***"
+    assert get_webhook(wid, include_secret=True)["secret"] == orig_secret  # type: ignore[index]
+
+    # PATCH rotate_secret returns fresh secret once + Cache-Control: no-store
+    r_rot = client.patch(f"/api/webhooks/{wid}", json={"rotate_secret": True})
+    assert r_rot.status_code == 200
+    assert r_rot.headers.get("cache-control") == "no-store"
+    rotated_secret = r_rot.json()["secret"]
+    assert re.fullmatch(r"[0-9a-f]{64}", rotated_secret)
+    assert rotated_secret != orig_secret
+    assert client.get("/api/webhooks").json()[0]["secret"] == "***"
+    assert client.patch("/api/webhooks/999999", json={"name": "missing"}).status_code == 404
+
+    # POST /api/webhooks/{wid}/test uses synchronous transport and records webhook.test delivery
+    seen_reqs: list[httpx.Request] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        seen_reqs.append(request)
+        return httpx.Response(200, text="accepted")
+
+    monkeypatch.setattr(dispatcher, "_build_pinned_transport", lambda: httpx.MockTransport(mock_handler))
+    r_test = client.post(f"/api/webhooks/{wid}/test")
+    assert r_test.status_code == 200
+    test_deliv = r_test.json()
+    assert test_deliv["event"] == "webhook.test"
+    assert test_deliv["status"] == "delivered"
+    assert test_deliv["http_status"] == 200
+    assert test_deliv["max_attempts"] == 1
+    assert len(seen_reqs) == 1
+    req_ts = seen_reqs[0].headers["x-autoclip-timestamp"]
+    req_sig = seen_reqs[0].headers["x-autoclip-signature"]
+    assert req_sig == sign_payload(rotated_secret, int(req_ts), seen_reqs[0].content)
+    assert client.post("/api/webhooks/999999/test").status_code == 404
+
+    # Deliveries list & retry semantics
+    r_delivs = client.get(f"/api/webhooks/deliveries?webhook_id={wid}&limit=20")
+    assert r_delivs.status_code == 200
+    assert len(r_delivs.json()) == 1
+    # Retrying 'delivered' returns 409
+    assert client.post(f"/api/webhooks/deliveries/{test_deliv['id']}/retry").status_code == 409
+    assert client.post("/api/webhooks/deliveries/999999/retry").status_code == 404
+
+    # Enqueue failed & dead deliveries; disabled parent -> 409, enabled parent -> pending
+    did_fail = enqueue_event("job.done", {"job_id": 10})[0]
+    mark_delivery_result(did_fail, status="failed", attempts=1, next_attempt_at=time.time() + 30, error="503")
+    did_dead = enqueue_event("job.done", {"job_id": 11})[0]
+    mark_delivery_result(did_dead, status="dead", attempts=3, error="404")
+
+    assert client.patch(f"/api/webhooks/{wid}", json={"enabled": False}).status_code == 200
+    assert client.post(f"/api/webhooks/deliveries/{did_fail}/retry").status_code == 409
+
+    assert client.patch(f"/api/webhooks/{wid}", json={"enabled": True}).status_code == 200
+    r_retry_fail = client.post(f"/api/webhooks/deliveries/{did_fail}/retry")
+    assert r_retry_fail.status_code == 200
+    assert r_retry_fail.json()["status"] == "pending"
+    assert r_retry_fail.json()["attempts"] == 0
+
+    r_retry_dead = client.post(f"/api/webhooks/deliveries/{did_dead}/retry")
+    assert r_retry_dead.status_code == 200
+    assert r_retry_dead.json()["status"] == "pending"
+
+    # Delete cascades deliveries
+    assert client.delete(f"/api/webhooks/{wid}").status_code == 200
+    assert client.delete(f"/api/webhooks/{wid}").status_code == 404
+    assert client.get(f"/api/webhooks/deliveries?webhook_id={wid}").json() == []
+
+
+def test_inbound_trigger_4state_auth_rate_limit_and_stream_cap(api_env):
+    import asyncio
+
+    client, _data, appmod = api_env
+    url = "/api/webhooks/trigger"
+    body_no_idem = json.dumps({"action": "create_job", "payload": {"kind": "chorus", "sources": ["ytsearch1:s4"]}}).encode()
+    body_with_idem = json.dumps({
+        "action": "create_job",
+        "idempotency_key": "auth-test-key-1",
+        "payload": {"kind": "chorus", "sources": ["ytsearch1:s3"]},
+    }).encode()
+    sec = "inbound-secret-0123456789"
+    tok = "studio-admin-token-xyz"
+
+    # State 4: access_token == "", inbound_secret == "" -> open on localhost, EXCEPT sending signature fails 401
+    r_open = client.post(url, content=body_no_idem, headers={"Content-Type": "application/json"})
+    assert r_open.status_code == 200
+    r_sig_unset = client.post(url, content=body_with_idem, headers=_signed_headers(sec, body_with_idem))
+    assert r_sig_unset.status_code == 401
+
+    # State 3: access_token == "", inbound_secret != "" -> Path B HMAC mandatory even on localhost
+    appmod._fails.clear()
+    settings.save({"webhook": {"inbound_secret": sec}})
+    assert client.post(url, content=body_with_idem, headers={"Content-Type": "application/json"}).status_code == 401
+    assert client.post(url, content=body_with_idem, headers=_signed_headers("wrong-secret-01234567", body_with_idem)).status_code == 401
+
+    hdrs_s3 = _signed_headers(sec, body_with_idem, ts=int(time.time()))
+    assert client.post(url, content=body_with_idem, headers=hdrs_s3).status_code == 200
+    # Replaying exact same (ts, sig) rejected by 600s replay cache -> 401
+    assert client.post(url, content=body_with_idem, headers=hdrs_s3).status_code == 401
+
+    # State 2: access_token != "", inbound_secret == "" -> Path A only (HMAC headers rejected 401)
+    appmod._fails.clear()
+    settings.save({"access_token": tok, "_clear": ["webhook.inbound_secret"]})
+    assert client.post(url, content=body_no_idem, headers={"Content-Type": "application/json"}).status_code == 401
+    assert client.post(url, content=body_with_idem, headers=_signed_headers(sec, body_with_idem)).status_code == 401
+    assert (
+        client.post(
+            url,
+            content=body_no_idem,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {tok}",
+                "X-AutoClip-Signature": "sha256=" + ("0" * 64),
+            },
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            url,
+            content=body_no_idem,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+        ).status_code
+        == 200
+    )
+
+    # State 1: access_token != "", inbound_secret != "" -> Path A OR Path B; cookie cannot mask invalid HMAC
+    appmod._fails.clear()
+    settings.save({"webhook": {"inbound_secret": sec}})
+    # Path A with explicit idempotency_key also enforces idempotency state machine
+    body_path_a_idem = json.dumps({
+        "action": "create_job",
+        "idempotency_key": "path-a-idem-1",
+        "payload": {"kind": "chorus", "sources": ["ytsearch1:pathA"]},
+    }).encode()
+    r_pa1 = client.post(
+        url,
+        content=body_path_a_idem,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+    )
+    assert r_pa1.status_code == 200
+    r_pa2 = client.post(
+        url,
+        content=body_path_a_idem,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+    )
+    assert r_pa2.status_code == 200
+    assert r_pa2.headers.get("x-idempotent-replay") == "true"
+    assert r_pa2.json() == r_pa1.json()
+    body_s1 = json.dumps({
+        "action": "create_job",
+        "idempotency_key": "auth-s1-key",
+        "payload": {"kind": "chorus", "sources": ["ytsearch1:s1"]},
+    }).encode()
+    assert client.post(url, content=body_s1, headers=_signed_headers(sec, body_s1, ts=int(time.time()) + 1)).status_code == 200
+    assert client.post(url, content=body_s1, headers={"Content-Type": "application/json"}).status_code == 401
+    # Even after /api/login sets session cookie, bad HMAC header must still return 401
+    assert client.post("/api/login", json={"token": tok}).status_code == 200
+    assert client.post(url, content=body_s1, headers=_signed_headers("wrong-secret-01234567", body_s1)).status_code == 401
+
+    # Corrupt settings.json -> fail-closed (503/401) even with valid Bearer or HMAC
+    orig_settings_text = settings.SETTINGS_FILE.read_text(encoding="utf-8")
+    bak_path = settings.SETTINGS_FILE.with_suffix(".bak")
+    orig_bak_text = bak_path.read_text(encoding="utf-8") if bak_path.exists() else None
+    try:
+        settings.SETTINGS_FILE.write_text("{corrupt-json", encoding="utf-8")
+        if bak_path.exists():
+            bak_path.write_text("{corrupt-bak", encoding="utf-8")
+        r_corrupt = client.post(
+            url,
+            content=body_no_idem,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+        )
+        assert r_corrupt.status_code == 503
+    finally:
+        settings.SETTINGS_FILE.write_text(orig_settings_text, encoding="utf-8")
+        if orig_bak_text is not None:
+            bak_path.write_text(orig_bak_text, encoding="utf-8")
+        settings.load()
+
+    # Exact 262144-byte boundary succeeds; 262145 bytes and chunked > 256 KiB return 413 early
+    appmod._fails.clear()
+    valid_prefix = b'{"action":"create_job","payload":{"kind":"chorus","sources":["ytsearch1:exact"]}}'
+    exact_256k = valid_prefix + (b" " * (262144 - len(valid_prefix)))
+    assert len(exact_256k) == 262144
+    assert (
+        client.post(
+            url,
+            content=exact_256k,
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        ).status_code
+        == 200
+    )
+    over_1 = exact_256k + b" "
+    assert (
+        client.post(
+            url,
+            content=over_1,
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        ).status_code
+        == 413
+    )
+
+    async def run_stream_cap():
+        pulled_chunks = 0
+
+        async def huge_chunks():
+            nonlocal pulled_chunks
+            for _ in range(10):
+                pulled_chunks += 1
+                yield b"a" * 65536  # 64 KiB * 10 = 640 KiB total
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=appmod.app),
+            base_url="http://testserver",
+        ) as ac:
+            resp = await ac.post(
+                url,
+                content=huge_chunks(),
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            )
+            return resp.status_code, pulled_chunks
+
+    status_413, pulled = asyncio.run(run_stream_cap())
+    assert status_413 == 413
+    assert pulled <= 5  # aborted right after crossing 262144 bytes, never buffered all 10 chunks
+
+    # IP brute-force rate limit: 5 wrong attempts -> 6th returns 429
+    appmod._fails.clear()
+    for _ in range(5):
+        r_fail = client.post(url, content=body_s1, headers=_signed_headers("bad-secret-0123456789", body_s1))
+        assert r_fail.status_code == 401
+    r_429 = client.post(
+        url,
+        content=body_no_idem,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+    )
+    assert r_429.status_code == 429
+
+
+def test_inbound_trigger_idempotency_and_5_actions(api_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from autoclip_vn import config
+    from autoclip_vn.publish import service as pub_service, store as pub_store
+    from autoclip_vn.studio import app as appmod_ref
+    from tests.discover_stubs import FakeSearcher, make_video
+
+    client, data_dir, appmod = api_env
+    sec = "inbound-secret-0123456789"
+    tok = "studio-admin-token-xyz"
+    settings.save({"access_token": tok, "webhook": {"inbound_secret": sec}})
+
+    fake = FakeSearcher(
+        {
+            "nhac chill": [
+                make_video("v1", title="Tình ca chiều mưa", view_count=600_000, like_count=30_000),
+                make_video("v2", title="Gió thoảng đêm khuya", view_count=200_000, like_count=10_000),
+            ],
+            "nhac chill live": [
+                make_video("v3", title="Ánh sao trên cao", view_count=900_000, like_count=45_000),
+            ],
+        }
+    )
+    monkeypatch.setattr(config, "llm_config", lambda: config.LLMConfig("", "", ""))
+    monkeypatch.setattr(appmod_ref, "_searcher", lambda: fake)
+
+    base_ts = int(time.time())
+    step = 0
+
+    def post_hmac(payload_obj: dict):
+        nonlocal step
+        step += 1
+        raw = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
+        return client.post("/api/webhooks/trigger", content=raw, headers=_signed_headers(sec, raw, ts=base_ts + step))
+
+    # 1. discover: missing idempotency_key over HMAC -> 422
+    r_no_idem_disc = post_hmac({"action": "discover", "payload": {"topic": "nhac chill"}})
+    assert r_no_idem_disc.status_code == 422
+
+    disc_req = {"action": "discover", "idempotency_key": "disc-idem-1", "payload": {"topic": "nhac chill"}}
+    r_disc1 = post_hmac(disc_req)
+    assert r_disc1.status_code == 200
+    d_body = r_disc1.json()
+    did = d_body["id"]
+    cids = [c["id"] for c in d_body["candidates"]]
+    assert len(cids) == 3
+
+    # Replay same idempotency_key + identical {action, payload} (with fresh ts/sig) -> X-Idempotent-Replay: true
+    r_disc_replay = post_hmac(disc_req)
+    assert r_disc_replay.status_code == 200
+    assert r_disc_replay.headers.get("x-idempotent-replay") == "true"
+    assert r_disc_replay.json()["id"] == did
+
+    # Changed payload with same idempotency_key -> 409 Conflict
+    r_disc_conflict = post_hmac({
+        "action": "discover",
+        "idempotency_key": "disc-idem-1",
+        "payload": {"topic": "different topic"},
+    })
+    assert r_disc_conflict.status_code == 409
+
+    # Concurrent in_progress -> 409 + Retry-After: 5
+    inflight_payload = {"kind": "chorus", "sources": ["ytsearch1:inflight"]}
+    inflight_canon = json.dumps({"action": "create_job", "payload": inflight_payload}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    inflight_hash = hashlib.sha256(inflight_canon.encode("utf-8")).hexdigest()
+    assert idem_begin("inflight-key-1", "create_job", inflight_hash) == ("new", 0, "")
+    r_inflight = post_hmac({"action": "create_job", "idempotency_key": "inflight-key-1", "payload": inflight_payload})
+    assert r_inflight.status_code == 409
+    assert r_inflight.headers.get("retry-after") == "5"
+
+    # 2. create_job: rejects arbitrary host disk paths; allows ytsearch1 & DATA/uploads; errors do not cache
+    outside_mp4 = tmp_path / "outside.mp4"
+    outside_mp4.write_bytes(b"fake-mp4")
+    r_passwd = post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-err-passwd",
+        "payload": {"kind": "chorus", "sources": ["/etc/passwd"]},
+    })
+    assert r_passwd.status_code == 422
+    assert idem_begin("cj-err-passwd", "create_job", "check-free") == ("new", 0, "")  # error was aborted
+    idem_abort("cj-err-passwd")
+
+    assert post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-err-outside",
+        "payload": {"kind": "chorus", "sources": [str(outside_mp4)]},
+    }).status_code == 422
+
+    assert post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-err-ssrf",
+        "payload": {"kind": "chorus", "sources": ["http://169.254.169.254/latest/meta-data"]},
+    }).status_code == 422
+
+    assert post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-err-srcb",
+        "payload": {"kind": "compare", "sources": ["ytsearch1:a"], "options": {"source_b": str(outside_mp4)}},
+    }).status_code == 422
+
+    uploads_dir = data_dir / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    up_mp4 = uploads_dir / "sample.mp4"
+    up_mp4.write_bytes(b"fake-mp4")
+
+    r_cj_ok = post_hmac({
+        "action": "create_job",
+        "idempotency_key": "cj-ok-1",
+        "payload": {"kind": "chorus", "sources": ["ytsearch1:nhac chill", str(up_mp4)]},
+    })
+    assert r_cj_ok.status_code == 200
+    assert len(r_cj_ok.json()["ids"]) == 2
+
+    # 3. approve_discover: enforces copyright_confirmed=True explicitly
+    assert post_hmac({
+        "action": "approve_discover",
+        "idempotency_key": "app-no-flag",
+        "payload": {"discovery_id": did, "candidate_ids": [cids[0]], "kind": "chorus"},
+    }).status_code == 422
+    assert post_hmac({
+        "action": "approve_discover",
+        "idempotency_key": "app-false",
+        "payload": {"discovery_id": did, "candidate_ids": [cids[0]], "kind": "chorus", "copyright_confirmed": False},
+    }).status_code == 422
+
+    r_app = post_hmac({
+        "action": "approve_discover",
+        "idempotency_key": "app-ok",
+        "payload": {"discovery_id": did, "candidate_ids": [cids[0]], "kind": "chorus", "copyright_confirmed": True},
+    })
+    assert r_app.status_code == 200
+    assert len(r_app.json()["job_ids"]) == 1
+
+    # 4. publish_post: enforces copyright_ack & rejects double-claim (409)
+    out_dir = tmp_path / "proj_pub"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "video.mp4").write_bytes(b"video")
+    jid_done = db.create("chorus", "ytsearch1:done", {}, out_dir=str(out_dir), title="DoneClip")
+    db.update(jid_done, status="done")
+
+    p_unapproved = pub_service.create_post(jid_done, platform="export", title="Unapproved")
+    assert post_hmac({
+        "action": "publish_post",
+        "idempotency_key": "pub-unapproved",
+        "payload": {"post_id": p_unapproved["id"]},
+    }).status_code == 422
+
+    pub_service.approve_post(p_unapproved["id"], copyright_ack=True)
+    r_pub_ok = post_hmac({
+        "action": "publish_post",
+        "idempotency_key": "pub-ok-1",
+        "payload": {"post_id": p_unapproved["id"]},
+    })
+    assert r_pub_ok.status_code == 200
+    assert r_pub_ok.json()["status"] == "published"
+
+    # Double claim (new idempotency_key on already-published post) -> 409 (both trigger & REST endpoint)
+    assert post_hmac({
+        "action": "publish_post",
+        "idempotency_key": "pub-dup-409",
+        "payload": {"post_id": p_unapproved["id"]},
+    }).status_code == 409
+    assert (
+        client.post(
+            f"/api/posts/{p_unapproved['id']}/publish",
+            headers={"Authorization": f"Bearer {tok}"},
+        ).status_code
+        == 409
+    )
+
+    # 5. publish_due_posts: atomic claim, skips raced post without double upload, redacts errors
+    now = time.time()
+    p_due1 = pub_service.create_post(jid_done, platform="export", title="Due 1", scheduled_at=now - 120)
+    pub_service.approve_post(p_due1["id"], copyright_ack=True)
+
+    p_due_raced = pub_service.create_post(jid_done, platform="youtube", title="Due Raced", scheduled_at=now - 60)
+    pub_service.approve_post(p_due_raced["id"], copyright_ack=True)
+
+    p_due_fail = pub_service.create_post(jid_done, platform="youtube", title="Due Fail", scheduled_at=now - 30)
+    pub_service.approve_post(p_due_fail["id"], copyright_ack=True)
+
+    p_future = pub_service.create_post(jid_done, platform="export", title="Future", scheduled_at=now + 3600)
+    pub_service.approve_post(p_future["id"], copyright_ack=True)
+
+    p_unack = pub_service.create_post(jid_done, platform="export", title="Unack Due", scheduled_at=now - 10)
+
+    pub_secrets.save_secret("youtube", {"client_id": "cid", "client_secret": "csec", "refresh_token": "yt-secret-due-xyz"})
+
+    orig_build_pack = pub_service.build_export_pack
+    yt_called_for: list[int] = []
+
+    def build_and_race(pid: int) -> Path:
+        if pid == p_due1["id"]:
+            # Simulate concurrent caller claiming p_due_raced right before loop reaches it
+            assert pub_store.claim_for_publish(p_due_raced["id"]) is not None
+        return orig_build_pack(pid)
+
+    def fake_yt_publish(self, post, video_path, creds):
+        yt_called_for.append(post.id)
+        raise RuntimeError("upload failed with yt-secret-due-xyz")
+
+    monkeypatch.setattr(pub_service, "build_export_pack", build_and_race)
+    monkeypatch.setattr("autoclip_vn.publish.connectors.YouTubeShortsConnector.publish", fake_yt_publish)
+
+    r_due = post_hmac({
+        "action": "publish_due_posts",
+        "idempotency_key": "due-run-1",
+        "payload": {"limit": 10},
+    })
+    assert r_due.status_code == 200
+    due_res = r_due.json()
+    assert due_res["ok"] is True
+    assert due_res["checked"] == 3
+    assert due_res["published_ids"] == [p_due1["id"]]
+    assert due_res["skipped_ids"] == [p_due_raced["id"]]
+    assert len(due_res["failed"]) == 1
+    assert due_res["failed"][0]["post_id"] == p_due_fail["id"]
+    assert "yt-secret-due-xyz" not in due_res["failed"][0]["error"]
+    # p_due_raced was NEVER uploaded by publish_due_posts because claim_for_publish blocked it
+    assert p_due_raced["id"] not in yt_called_for
+    assert pub_store.get_post(p_future["id"])["status"] == "scheduled"  # type: ignore[index]
+    assert pub_store.get_post(p_unack["id"])["status"] == "draft"  # type: ignore[index]
+
+
+def test_get_posts_due_query(api_env, tmp_path: Path):
+    from autoclip_vn.publish import service as pub_service, store as pub_store
+
+    client, _data, _appmod = api_env
+
+    assert client.get("/api/posts?status=draft&due=1").status_code == 422
+    assert client.get("/api/posts?status=approved&due=1").status_code == 422
+
+    out_dir = tmp_path / "proj_posts_due"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "video.mp4").write_bytes(b"video")
+    jid = db.create("chorus", "ytsearch1:dueq", {}, out_dir=str(out_dir))
+    db.update(jid, status="done")
+
+    now = time.time()
+    p_late_due = pub_service.create_post(jid, platform="export", title="Late Due", scheduled_at=now - 10)
+    pub_service.approve_post(p_late_due["id"], copyright_ack=True)
+
+    p_early_due = pub_service.create_post(jid, platform="export", title="Early Due", scheduled_at=now - 120)
+    pub_service.approve_post(p_early_due["id"], copyright_ack=True)
+
+    p_future = pub_service.create_post(jid, platform="export", title="Future", scheduled_at=now + 600)
+    pub_service.approve_post(p_future["id"], copyright_ack=True)
+
+    p_no_sched = pub_service.create_post(jid, platform="export", title="No Sched")
+    pub_service.approve_post(p_no_sched["id"], copyright_ack=True)
+
+    p_unapproved_due = pub_service.create_post(jid, platform="export", title="Unapproved Due", scheduled_at=now - 60)
+    # Bypass approve_post to simulate malformed scheduled row without copyright_ack
+    pub_store.update_post(p_unapproved_due["id"], status="scheduled", copyright_ack=0, approved_at=None)
+
+    r_due = client.get("/api/posts?status=scheduled&due=1")
+    assert r_due.status_code == 200
+    assert [p["id"] for p in r_due.json()] == [p_early_due["id"], p_late_due["id"]]
+
+    r_due_all = client.get("/api/posts?due=1")
+    assert r_due_all.status_code == 200
+    assert [p["id"] for p in r_due_all.json()] == [p_early_due["id"], p_late_due["id"]]
+
+

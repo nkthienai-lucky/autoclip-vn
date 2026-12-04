@@ -24,9 +24,9 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from .. import settings
+from .. import settings, webhooks
 from .. import aspects, notcao_edit, pipeline, proxy, render_chunks
 from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
@@ -54,7 +54,7 @@ from ..publish import (
     save_secret,
     stats_summary,
 )
-from ..publish.service import update_post_fields
+from ..publish.service import PublishConflictError, update_post_fields
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
@@ -97,21 +97,88 @@ def _authorized(request: Request, token: str) -> bool:
             or hmac.compare_digest(bearer.encode("utf-8"), token.encode("utf-8")))
 
 
+def _parse_host_header(raw_host: str) -> tuple[str, str] | None:
+    """Kiểm tra và tách (hostname, netloc) từ Host header; trả None nếu giả mạo hoặc sai cú pháp."""
+    if not isinstance(raw_host, str):
+        return None
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c in ("@", "/", "\\", "?", "#") for c in raw_host):
+        return None
+    if not raw_host:
+        return "", ""
+    try:
+        parsed = urlparse("//" + raw_host)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return None
+    if not hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return None
+    return hostname.lower(), raw_host.lower()
+
+
+def _parse_allow_hosts(raw: str) -> set[str]:
+    """Đọc AUTOCLIP_ALLOW_HOSTS: tách theo dấu phẩy, chữ thường, loại bỏ '*' và ':port'."""
+    out: set[str] = set()
+    for part in raw.split(","):
+        item = part.strip().lower().replace("*", "")
+        if not item:
+            continue
+        bare = item.strip("[]")
+        try:
+            ipaddress.ip_address(bare)
+            out.add(bare)
+            continue
+        except ValueError:
+            pass
+        try:
+            p = urlparse("//" + item)
+            h = (p.hostname or "").strip().lower()
+        except ValueError:
+            h = ""
+        if h:
+            out.add(h)
+    return out
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    host = (urlparse("//" + request.headers.get("host", "")).hostname or "")
-    bind = os.getenv("AUTOCLIP_BIND", "")
-    # Chống DNS rebinding: khi chỉ mở trên localhost, từ chối Host lạ.
-    if bind in ("127.0.0.1", "localhost", "::1") and host.lower() not in {"localhost", "127.0.0.1", "::1"}:
-        return JSONResponse({"detail": "Host không hợp lệ"}, status_code=403)
-    # Chống CSRF: yêu cầu thay đổi dữ liệu phải cùng origin.
+    raw_host = request.headers.get("host", "")
+    parsed_host = _parse_host_header(raw_host)
+    if parsed_host is None:
+        return JSONResponse({"detail": "Host không hợp lệ"}, status_code=400)
+    host, host_netloc = parsed_host
+
+    bind = os.getenv("AUTOCLIP_BIND", "").strip()
+    is_loopback_bind = bind in ("127.0.0.1", "localhost", "::1")
+    raw_allow = os.getenv("AUTOCLIP_ALLOW_HOSTS", "")
+    # Chống DNS rebinding: kích hoạt allowlist khi bind loopback HOẶC AUTOCLIP_ALLOW_HOSTS khác rỗng.
+    if is_loopback_bind or raw_allow.strip():
+        allowed = _parse_allow_hosts(raw_allow)
+        if is_loopback_bind:
+            allowed |= {"localhost", "127.0.0.1", "::1"}
+        if not host or host not in allowed:
+            return JSONResponse({"detail": "Host không hợp lệ"}, status_code=403)
+
+    # Chống CSRF: yêu cầu thay đổi dữ liệu phải cùng origin (không phân biệt hoa/thường).
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("origin")
-        if origin and urlparse(origin).netloc != request.headers.get("host", ""):
-            return JSONResponse({"detail": "Origin không hợp lệ"}, status_code=403)
+        if origin is not None:
+            try:
+                origin_netloc = urlparse(origin).netloc.lower()
+            except ValueError:
+                origin_netloc = ""
+            if not origin_netloc or origin_netloc != host_netloc:
+                return JSONResponse({"detail": "Origin không hợp lệ"}, status_code=403)
+
+    path = request.url.path
+    # Không gọi request.body()/stream() trong guard(): chuyển thẳng vào route để giới hạn stream 256 KiB & auth 4 trạng thái.
+    if request.method == "POST" and path == "/api/webhooks/trigger":
+        return await call_next(request)
+
     cfg = settings.load()
     token = cfg["access_token"]
-    path = request.url.path
     if token and path not in OPEN_PATHS and not path.startswith("/static/") and not _authorized(request, token):
         return JSONResponse({"detail": "Cần đăng nhập"}, status_code=401)
     return await call_next(request)
@@ -520,25 +587,56 @@ def concepts():
     return [registry.to_public(c) for c in registry.all_concepts()]
 
 
-@app.post("/api/jobs")
-def create_jobs(body: JobIn):
+_YTSEARCH_RE = re.compile(r"^ytsearch([1-5]):.{1,200}$", re.S)
+_HTTP_URL_RE = re.compile(r"^https?://\S{3,2000}$")
+
+
+def _check_remote_source(src: str) -> str:
+    """Chặn đường dẫn đĩa tuỳ ý khi tạo job qua webhook: chỉ nhận ytsearch1..5, URL hợp lệ (SSRF) hoặc tệp trong uploads."""
+    if _YTSEARCH_RE.match(src):
+        return src
+    if _HTTP_URL_RE.match(src):
+        return webhooks.validate_webhook_url(src)
+    uploads_dir = (settings.DATA / "uploads").resolve()
+    resolved = Path(src).resolve()
+    if resolved == uploads_dir or not resolved.is_relative_to(uploads_dir) or not resolved.is_file():
+        raise ValueError(f"Nguồn từ webhook chỉ cho phép ytsearch1..5, URL http(s) hợp lệ hoặc tệp trong uploads: {src[:80]}")
+    return str(resolved)
+
+
+def _create_jobs_payload(
+    kind: str,
+    sources_raw: list[str],
+    options: dict | None = None,
+    *,
+    restrict_remote_sources: bool = False,
+) -> dict:
     try:
-        sources = [check_source(x) for x in body.sources if x.strip()]
-        opts = clean_options(body.kind, body.options, sources)
+        sources = [check_source(x) for x in sources_raw if x.strip()]
+        if restrict_remote_sources:
+            sources = [_check_remote_source(s) for s in sources]
+        opts = clean_options(kind, options or {}, sources)
+        if restrict_remote_sources and "source_b" in opts:
+            opts["source_b"] = _check_remote_source(opts["source_b"])
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     if not sources:
-        raise HTTPException(400, "Chưa có nguồn")
+        raise HTTPException(422 if restrict_remote_sources else 400, "Chưa có nguồn")
     if len(sources) > 50:
         raise HTTPException(400, "Tối đa 50 nguồn mỗi lần")
     b = settings.load()["brand"]
-    if body.kind != "analyze":
+    if kind != "analyze":
         opts.setdefault("brand", b["name"])
-    if body.kind in ("chorus", "single"):
+    if kind in ("chorus", "single"):
         opts.setdefault("tagline", b["tagline"])
     batch = uuid.uuid4().hex[:8] if len(sources) > 1 else ""
-    ids = [db.create(body.kind, s, opts, batch=batch) for s in sources]
+    ids = [db.create(kind, s, opts, batch=batch) for s in sources]
     return {"ids": ids, "batch": batch}
+
+
+@app.post("/api/jobs")
+def create_jobs(body: JobIn):
+    return _create_jobs_payload(body.kind, body.sources, body.options, restrict_remote_sources=False)
 
 
 def _public(j: dict) -> dict:
@@ -1255,8 +1353,7 @@ class DiscoverRejectIn(BaseModel):
     candidate_ids: list[int]
 
 
-@app.post("/api/discover")
-def api_discover(body: DiscoverIn):
+def _run_discover_payload(body: DiscoverIn) -> dict:
     has_topic = bool(body.topic and body.topic.strip())
     has_url = bool(body.url and body.url.strip())
     if has_topic == has_url:
@@ -1277,6 +1374,11 @@ def api_discover(body: DiscoverIn):
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/discover")
+def api_discover(body: DiscoverIn):
+    return _run_discover_payload(body)
 
 
 @app.get("/api/discover")
@@ -1353,9 +1455,9 @@ class ConnectorSecretIn(BaseModel):
 
 
 @app.get("/api/posts")
-def api_posts_list(status: str = "", platform: str = "", limit: int = 100):
+def api_posts_list(status: str = "", platform: str = "", limit: int = 100, due: bool = False):
     try:
-        return list_posts(status=status, platform=platform, limit=limit)
+        return list_posts(status=status, platform=platform, limit=limit, due=due)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -1439,6 +1541,8 @@ def api_posts_export_pack_download(pid: int):
 def api_posts_publish(pid: int):
     try:
         return publish_post(pid)
+    except PublishConflictError as e:
+        raise HTTPException(409, str(e)) from e
     except ValueError as e:
         msg = str(e)
         raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
@@ -1473,3 +1577,373 @@ def api_stats_summary():
     return stats_summary()
 
 
+# ---------- Webhooks & Inbound Automation ----------
+_MAX_WEBHOOK_TRIGGER_BYTES = 262_144
+_TRIGGER_ACTIONS = frozenset({
+    "create_job",
+    "discover",
+    "approve_discover",
+    "publish_post",
+    "publish_due_posts",
+})
+
+
+class WebhookCreateIn(BaseModel):
+    name: str = ""
+    url: str
+    events: list[str]
+    enabled: bool = True
+    secret: str | None = ""
+
+
+class WebhookPatchIn(BaseModel):
+    name: str | None = None
+    url: str | None = None
+    events: list[str] | None = None
+    enabled: bool | None = None
+    secret: str | None = None
+    rotate_secret: bool = False
+
+
+@app.get("/api/webhooks")
+def api_webhooks_list():
+    return webhooks.list_webhooks()
+
+
+@app.post("/api/webhooks")
+def api_webhooks_create(body: WebhookCreateIn):
+    try:
+        created = webhooks.create_webhook(
+            name=body.name,
+            url=body.url,
+            events=body.events,
+            enabled=body.enabled,
+            secret=body.secret or "",
+        )
+    except (webhooks.SSRFError, ValueError) as e:
+        raise HTTPException(422, str(e)) from e
+    return JSONResponse(created, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/webhooks/deliveries")
+def api_webhooks_deliveries(webhook_id: int | None = None, limit: int = 20):
+    return webhooks.list_deliveries(webhook_id=webhook_id, limit=limit)
+
+
+@app.post("/api/webhooks/deliveries/{did}/retry")
+def api_webhooks_delivery_retry(did: int):
+    try:
+        return webhooks.retry_delivery(did)
+    except webhooks.WebhookNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    except webhooks.WebhookConflictError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.patch("/api/webhooks/{wid}")
+def api_webhooks_patch(wid: int, body: WebhookPatchIn):
+    clean_secret = None if body.secret in (None, "", "***") else body.secret
+    try:
+        updated = webhooks.update_webhook(
+            wid,
+            name=body.name,
+            url=body.url,
+            events=body.events,
+            enabled=body.enabled,
+            secret=clean_secret,
+            rotate_secret=body.rotate_secret,
+        )
+    except (webhooks.SSRFError, ValueError) as e:
+        raise HTTPException(422, str(e)) from e
+    if updated is None:
+        raise HTTPException(404, "Không tìm thấy webhook")
+    if body.rotate_secret or clean_secret is not None:
+        return JSONResponse(updated, headers={"Cache-Control": "no-store"})
+    return updated
+
+
+@app.delete("/api/webhooks/{wid}")
+def api_webhooks_delete(wid: int):
+    if not webhooks.delete_webhook(wid):
+        raise HTTPException(404, "Không tìm thấy webhook")
+    return {"ok": True}
+
+
+@app.post("/api/webhooks/{wid}/test")
+def api_webhooks_test(wid: int):
+    """Chạy đồng bộ trên threadpool của FastAPI để không chặn event loop khi gửi HTTP."""
+    try:
+        return webhooks.test_webhook_now(wid)
+    except webhooks.WebhookNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+async def _read_capped_body(request: Request, limit: int = _MAX_WEBHOOK_TRIGGER_BYTES) -> bytes | None:
+    cl_raw = request.headers.get("content-length")
+    if cl_raw is not None:
+        try:
+            if int(cl_raw) > limit:
+                return None
+        except ValueError:
+            pass
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > limit:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _authenticate_trigger(request: Request, cfg: dict, raw_body: bytes) -> tuple[str | None, str]:
+    access_token = str(cfg.get("access_token") or "")
+    inbound_secret = str((cfg.get("webhook") or {}).get("inbound_secret") or "")
+    ts_hdr = request.headers.get("x-autoclip-timestamp")
+    sig_hdr = request.headers.get("x-autoclip-signature")
+    if sig_hdr is not None or ts_hdr is not None:
+        if not inbound_secret:
+            return None, "Chưa cấu hình webhook.inbound_secret"
+        ok, err = webhooks.verify_inbound_hmac(inbound_secret, ts_hdr, sig_hdr, raw_body)
+        if not ok:
+            return None, err
+        return "path_b", ""
+    if access_token:
+        if _authorized(request, access_token):
+            return "path_a", ""
+        return None, "Cần đăng nhập hoặc chữ ký HMAC hợp lệ"
+    if inbound_secret:
+        return None, "Yêu cầu chữ ký HMAC X-AutoClip-Signature"
+    return "open", ""
+
+
+def _require_int_field(payload: dict, key: str) -> int:
+    val = payload.get(key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise HTTPException(422, f"{key} phải là số nguyên")
+    return val
+
+
+def _trigger_create_job(payload: dict) -> dict:
+    kind = payload.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        raise HTTPException(422, "kind phải là chuỗi hợp lệ")
+    if "sources" in payload:
+        sources_raw = payload["sources"]
+    elif isinstance(payload.get("source"), str):
+        sources_raw = [payload["source"]]
+    else:
+        raise HTTPException(422, "Thiếu sources")
+    if not isinstance(sources_raw, list) or any(not isinstance(x, str) for x in sources_raw):
+        raise HTTPException(422, "sources phải là danh sách chuỗi")
+    options = payload.get("options")
+    if options is not None and not isinstance(options, dict):
+        raise HTTPException(422, "options phải là đối tượng JSON")
+    res = _create_jobs_payload(kind, sources_raw, options or {}, restrict_remote_sources=True)
+    return {"ok": True, "action": "create_job", **res}
+
+
+def _trigger_discover(payload: dict) -> dict:
+    try:
+        body = DiscoverIn(**payload)
+    except (ValidationError, TypeError, ValueError) as e:
+        raise HTTPException(422, str(e)) from e
+    return {"ok": True, "action": "discover", **_run_discover_payload(body)}
+
+
+def _trigger_approve_discover(payload: dict) -> dict:
+    if payload.get("copyright_confirmed") is not True:
+        raise HTTPException(422, "Bắt buộc copyright_confirmed=true khi duyệt qua webhook")
+    did = _require_int_field(payload, "discovery_id" if "discovery_id" in payload else "did")
+    cids_raw = payload.get("candidate_ids")
+    if (
+        not isinstance(cids_raw, list)
+        or not cids_raw
+        or any(isinstance(x, bool) or not isinstance(x, int) for x in cids_raw)
+    ):
+        raise HTTPException(422, "candidate_ids phải là danh sách số nguyên không rỗng")
+    kind = payload.get("kind", "chorus")
+    if not isinstance(kind, str) or not kind.strip():
+        raise HTTPException(422, "kind phải là chuỗi hợp lệ")
+    options = payload.get("options")
+    if options is not None and not isinstance(options, dict):
+        raise HTTPException(422, "options phải là đối tượng JSON")
+    if discover_store.get_discovery(did) is None:
+        raise HTTPException(404, "Không tìm thấy lần tìm nguồn")
+    try:
+        res = discover_service.approve(did, cids_raw, kind, options or {})
+    except (KeyError, ValueError) as e:
+        raise HTTPException(422, str(e)) from e
+    return {"ok": True, "action": "approve_discover", **res}
+
+
+def _trigger_publish_post(payload: dict) -> dict:
+    post_id = _require_int_field(payload, "post_id")
+    try:
+        post = publish_post(post_id)
+    except PublishConflictError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+    except PublishError as e:
+        raise HTTPException(502, str(e)) from e
+    return {"ok": True, "action": "publish_post", **post}
+
+
+def _trigger_publish_due_posts(payload: dict) -> dict:
+    raw_lim = payload.get("limit", 5)
+    if isinstance(raw_lim, bool) or not isinstance(raw_lim, int):
+        raise HTTPException(422, "limit phải là số nguyên trong 1..20")
+    limit = max(1, min(20, raw_lim))
+    platform = payload.get("platform", "")
+    if not isinstance(platform, str):
+        raise HTTPException(422, "platform phải là chuỗi")
+    now_ts = time.time()
+    try:
+        due_posts = list_posts(status="scheduled", platform=platform, limit=limit, due=True, now=now_ts)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+    published_ids: list[int] = []
+    skipped_ids: list[int] = []
+    failed: list[dict] = []
+    for post in due_posts:
+        pid = int(post["id"])
+        try:
+            publish_post(pid, require_due_now=now_ts)
+            published_ids.append(pid)
+        except PublishConflictError:
+            skipped_ids.append(pid)
+        except ValueError as exc:
+            msg = str(exc)
+            if "Không tìm thấy bài đăng" in msg or "chưa được duyệt" in msg or "đã bị huỷ" in msg:
+                skipped_ids.append(pid)
+            else:
+                failed.append({"post_id": pid, "error": webhooks.redact_all(msg)})
+        except PublishError as exc:
+            failed.append({"post_id": pid, "error": webhooks.redact_all(str(exc))})
+    return {
+        "ok": True,
+        "checked": len(due_posts),
+        "published_ids": published_ids,
+        "skipped_ids": skipped_ids,
+        "failed": failed,
+    }
+
+
+_TRIGGER_HANDLERS = {
+    "create_job": _trigger_create_job,
+    "discover": _trigger_discover,
+    "approve_discover": _trigger_approve_discover,
+    "publish_post": _trigger_publish_post,
+    "publish_due_posts": _trigger_publish_due_posts,
+}
+
+
+def _execute_trigger_action(action: str, payload: dict) -> dict:
+    handler = _TRIGGER_HANDLERS.get(action)
+    if handler is None:
+        raise HTTPException(422, f"action không hợp lệ: {action}")
+    return handler(payload)
+
+
+@app.post("/api/webhooks/trigger")
+async def api_webhooks_trigger(request: Request):
+    cfg = settings.load()
+    if settings.corrupt():
+        return JSONResponse(
+            {"detail": "settings.json đang hỏng; từ chối kích hoạt webhook"},
+            status_code=503,
+        )
+
+    ip = request.client.host if request.client else "?"
+    rate_key = f"wh:{ip}"
+    now = time.time()
+    with _fails_lock:
+        recent = [t for t in _fails.get(rate_key, []) if now - t < 60]
+        _fails[rate_key] = recent
+        if len(recent) >= 5:
+            raise HTTPException(429, "Thử sai xác thực quá nhiều lần, đợi 1 phút")
+
+    raw_body = await _read_capped_body(request, _MAX_WEBHOOK_TRIGGER_BYTES)
+    if raw_body is None:
+        raise HTTPException(413, "Payload vượt quá giới hạn 256 KiB")
+
+    auth_mode, err_detail = _authenticate_trigger(request, cfg, raw_body)
+    if auth_mode is None:
+        with _fails_lock:
+            _fails.setdefault(rate_key, []).append(time.time())
+        raise HTTPException(401, err_detail or "Xác thực webhook thất bại")
+
+    try:
+        body_obj = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise HTTPException(422, f"JSON không hợp lệ: {e}") from e
+    if not isinstance(body_obj, dict):
+        raise HTTPException(422, "Body phải là đối tượng JSON")
+
+    action = body_obj.get("action")
+    if not isinstance(action, str) or action not in _TRIGGER_ACTIONS:
+        raise HTTPException(422, f"action phải thuộc {sorted(_TRIGGER_ACTIONS)}")
+    payload = body_obj.get("payload")
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "payload phải là đối tượng JSON")
+
+    raw_key = body_obj.get("idempotency_key")
+    idem_key: str | None = None
+    if auth_mode == "path_b" or raw_key is not None:
+        if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 128:
+            msg = (
+                "idempotency_key (1..128 ký tự) là bắt buộc khi xác thực HMAC"
+                if auth_mode == "path_b"
+                else "idempotency_key phải là chuỗi 1..128 ký tự"
+            )
+            raise HTTPException(422, msg)
+        idem_key = raw_key
+
+    if idem_key is not None:
+        canonical = json.dumps(
+            {"action": action, "payload": payload},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        req_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        idem_state, idem_code, idem_resp = await asyncio.to_thread(
+            webhooks.idem_begin, idem_key, action, req_hash
+        )
+        if idem_state == "conflict":
+            return JSONResponse(
+                {"detail": "Xung đột idempotency_key: action hoặc payload khác lần đầu"},
+                status_code=409,
+            )
+        if idem_state == "in_progress":
+            return JSONResponse(
+                {"detail": "Yêu cầu trùng khoá đang được xử lý"},
+                status_code=409,
+                headers={"Retry-After": "5"},
+            )
+        if idem_state == "completed":
+            return Response(
+                content=idem_resp,
+                status_code=idem_code,
+                media_type="application/json",
+                headers={"X-Idempotent-Replay": "true"},
+            )
+
+    try:
+        result = await asyncio.to_thread(_execute_trigger_action, action, payload)
+        resp_json = json.dumps(result, ensure_ascii=False)
+    except BaseException:
+        if idem_key is not None:
+            await asyncio.to_thread(webhooks.idem_abort, idem_key)
+        raise
+
+    if idem_key is not None:
+        await asyncio.to_thread(webhooks.idem_complete, idem_key, 200, resp_json)
+    return Response(content=resp_json, status_code=200, media_type="application/json")
