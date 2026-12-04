@@ -184,6 +184,44 @@ def test_llm():
     return {"ok": True, "reply": text.strip()[:80], "seconds": round(time.time() - t0, 2)}
 
 
+@app.post("/api/settings/test-stt")
+def test_stt():
+    import io
+    import wave
+
+    c = settings.load()["stt"]
+    if c.get("provider") != "api":
+        return {
+            "ok": True,
+            "provider": "local",
+            "model": c.get("local_model") or "medium",
+            "seconds": 0.0,
+            "message": "Đang dùng faster-whisper (máy / Remote GPU).",
+        }
+    if not (c.get("base_url") and c.get("api_key") and c.get("model")):
+        raise HTTPException(400, "Chưa điền đủ Địa chỉ API / API Key / Model STT")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 6400)
+    t0 = time.time()
+    try:
+        r = httpx.post(
+            f"{str(c['base_url']).rstrip('/')}/audio/transcriptions",
+            timeout=30.0,
+            follow_redirects=False,
+            headers={"Authorization": f"Bearer {c['api_key']}"},
+            files={"file": ("ping.wav", buf.getvalue(), "audio/wav")},
+            data={"model": c["model"], "language": "vi"},
+        )
+        r.raise_for_status()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Gọi STT API lỗi: {e}") from e
+    return {"ok": True, "provider": "api", "model": c["model"], "seconds": round(time.time() - t0, 2)}
+
+
 @app.post("/api/tts/test")
 def test_tts():
     import tempfile
@@ -390,6 +428,38 @@ def stop_kaggle_gpu_worker(pid: str):
         return kaggle_api.stop_kaggle_profile(pid)
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
+
+
+class ModalVerifyIn(BaseModel):
+    id: str | None = None
+    modal_token_id: str | None = None
+    modal_token_secret: str | None = None
+
+
+@app.post("/api/remote-gpu/modal/install-sdk")
+def install_modal_sdk():
+    from ..analysis import modal_api
+
+    try:
+        return modal_api.install_modal_sdk()
+    except Exception as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.post("/api/remote-gpu/modal/verify-token")
+def verify_modal_token(body: ModalVerifyIn):
+    from ..analysis import modal_api
+
+    try:
+        return modal_api.verify_modal_token(
+            body.modal_token_id,
+            body.modal_token_secret,
+            profile_id=body.id,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(502, str(e)) from e
 

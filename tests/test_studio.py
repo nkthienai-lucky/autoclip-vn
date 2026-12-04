@@ -80,3 +80,37 @@ def test_stt_dispatch_uses_api_when_configured(monkeypatch, tmp_path):
     monkeypatch.setattr(lyrics, "words_from_api", lambda wav, b, k, m: called.update(b=b, m=m) or [])
     lyrics.transcribe_words(tmp_path / "a.wav")
     assert called == {"b": "http://x", "m": "whisper-1"}
+
+
+def test_settings_test_stt_endpoint(client, monkeypatch):
+    from autoclip_vn.studio import app as appmod
+
+    # 1. Local STT returns friendly info without calling external API
+    r_loc = client.post("/api/settings/test-stt")
+    assert r_loc.status_code == 200 and r_loc.json()["provider"] == "local"
+
+    # 2. API STT missing URL/key/model returns 400
+    client.put("/api/settings", json={"stt": {"provider": "api", "base_url": "", "api_key": "", "model": ""}})
+    r_bad = client.post("/api/settings/test-stt")
+    assert r_bad.status_code == 400
+
+    # 3. API STT valid credentials posts WAV to /audio/transcriptions
+    client.put("/api/settings", json={
+        "stt": {"provider": "api", "base_url": "https://stt.example/v1/", "api_key": "k-stt-123", "model": "whisper-1"}
+    })
+    seen = {}
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, **kw):
+        seen["url"] = url
+        seen["auth"] = kw["headers"]["Authorization"]
+        seen["model"] = kw["data"]["model"]
+        return _FakeResp()
+
+    monkeypatch.setattr(appmod.httpx, "post", fake_post)
+    r_ok = client.post("/api/settings/test-stt")
+    assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
+    assert seen == {"url": "https://stt.example/v1/audio/transcriptions", "auth": "Bearer k-stt-123", "model": "whisper-1"}

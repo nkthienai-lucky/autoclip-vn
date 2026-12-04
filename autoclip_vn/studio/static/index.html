@@ -214,7 +214,8 @@ tbody tr:hover{background:rgba(255,255,255,.025)}
 .sys b{font-size:13.5px;display:flex;align-items:center;gap:7px;min-width:0}
 .sys b>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sdot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:0 0 auto}
-.sdot.warn{background:var(--warn)}.sdot.err{background:var(--err)}
+.sdot.warn{background:var(--warn)}.sdot.err{background:var(--err)}.sdot.off{background:var(--mute)}
+.rg-status-pill{white-space:normal;height:auto;min-height:22px;line-height:1.35;padding:3px 9px;max-width:100%;overflow-wrap:anywhere}
 .save-bar{position:sticky;bottom:14px;margin-top:16px;padding:12px 16px;border-radius:var(--r-md);background:rgba(23,26,37,.94);border:1px solid var(--border-strong);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:space-between;gap:12px;z-index:8;box-shadow:0 12px 30px rgba(0,0,0,.5)}
 
 /* Misc */
@@ -308,8 +309,12 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 }
 @media(max-width:980px){
   header{grid-template-columns:1fr auto;gap:10px 12px;padding:10px 16px}
-  nav{grid-column:1 / -1;order:3;border-top:1px solid var(--border);padding-top:8px}
+  nav{grid-column:1 / -1;order:3;border-top:1px solid var(--border);padding-top:8px;-webkit-mask-image:linear-gradient(90deg,#000 90%,transparent);mask-image:linear-gradient(90deg,#000 90%,transparent);padding-right:16px}
   .lib-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  .sys{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #savebar .hint{display:none}
 }
 @media(max-width:640px){
   main{padding:16px 14px 64px}
@@ -322,7 +327,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 @media(max-width:480px){
   header{padding:10px 12px}
   .logo{font-size:14px}
-  .g-4,.g-stats,.sys,.lib-grid{grid-template-columns:1fr}
+  .g-4,.g-stats,.lib-grid{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -550,6 +555,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   <div class="page-head"><div><h2>Cài đặt hệ thống</h2><p class="sub">Quản lý phần cứng AI, mô hình dịch &amp; lời, nhạc nền bản quyền và bảo mật truy cập.</p></div></div>
   <h3>Phần cứng &amp; công cụ đang chạy</h3>
   <div class="sys" id="sys"></div>
+  <div id="settings_core_wrap">
   <div class="grid g-2">
     <div class="card"><h3 class="card-title">Thiết bị &amp; hiệu năng</h3>
       <div style="display:flex;flex-direction:column;gap:12px">
@@ -576,11 +582,12 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div class="field"><label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select></div>
         <div id="stt_local_wrap" class="field"><label for="s_stt_local_model">Model chạy trên máy</label><select id="s_stt_local_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
         <div id="stt_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
-          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url"></div>
+          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url" placeholder="https://api.openai.com/v1"></div>
           <div class="g-2-tight">
-            <div class="field"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off"></div>
-            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model"></div>
+            <div class="field"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
+            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model" placeholder="whisper-1"></div>
           </div>
+          <div class="row-inline"><button type="button" class="btn sec sm" id="teststt"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="sttres" style="margin:0"></span></div>
         </div>
       </div>
     </div>
@@ -611,48 +618,56 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
           <div id="tts_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
             <div class="field"><label for="s_tts_base_url">Địa chỉ API</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1"></div>
             <div class="g-2-tight">
-              <div class="field"><label for="s_tts_api_key">API Key</label><input id="s_tts_api_key" type="password" autocomplete="off"></div>
+              <div class="field"><label for="s_tts_api_key">API Key</label><input id="s_tts_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
               <div class="field"><label for="s_tts_model">Model API</label><input id="s_tts_model" placeholder="tts-1"></div>
             </div>
           </div>
           <div id="tts_piper_wrap" class="hide field"><label for="s_tts_piper_model">File model Piper (.onnx)</label><input id="s_tts_piper_model"></div>
-          <div class="row-inline"><button class="btn sec sm" id="testtts"><svg class="ico"><use href="#i-play"/></svg>Lưu &amp; nghe thử</button><span class="hint" id="ttsres" style="margin:0"></span></div>
+          <div class="row-inline"><button class="btn sec sm" id="testtts"><svg class="ico"><use href="#i-play"/></svg>Lưu &amp; thử giọng</button><span class="hint" id="ttsres" style="margin:0"></span></div>
         </div>
       </div>
     </div>
   </div>
-  <div class="card" style="margin:14px 0 22px;padding-bottom:18px" id="rg_card">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+  <div class="save-bar" id="savebar">
+    <span class="hint" id="savehint" style="margin:0">Áp dụng cho 6 mục cài đặt phía trên (Thiết bị, LLM, STT, Thương hiệu, Nhạc nền, TTS).</span>
+    <button class="btn" id="savesettings"><svg class="ico"><use href="#i-save"/></svg>Lưu cài đặt</button>
+  </div>
+  </div>
+  <div class="card" style="margin:14px 0 18px" id="rg_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div>
-        <h3 style="margin:0">Tăng tốc GPU / TPU từ xa (Kaggle / Modal / Colab / Server)</h3>
-        <div class="hint" style="margin:4px 0 0">Dùng GPU/TPU miễn phí trên Kaggle, GPU Serverless trên Modal (tự scale về $0), Google Colab hoặc VPS riêng cho các bước nặng (tách giọng, đo nốt cao, Whisper). Tự chuyển về ONNX CPU cục bộ nếu mất kết nối.</div>
+        <h3 class="card-title" style="margin:0">Tăng tốc GPU / TPU từ xa (Kaggle / Modal / Colab / Server)</h3>
+        <div class="hint" style="margin:4px 0 0">Dùng GPU/TPU miễn phí trên Kaggle, GPU Serverless trên Modal (tự ngủ về $0), Google Colab hoặc VPS riêng cho tác vụ AI nặng. Tự chuyển về ONNX CPU cục bộ nếu mất kết nối.</div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <a class="btn sec" href="/api/notebooks/kaggle_gpu_worker.ipynb" download="kaggle_gpu_worker.ipynb">Tải Notebook Kaggle</a>
-        <a class="btn ghost" href="/api/notebooks/modal_gpu_worker.py" download="modal_gpu_worker.py">Tải Script Modal</a>
-        <a class="btn ghost" href="/api/notebooks/kaggle_studio.ipynb" download="kaggle_studio.ipynb">Tải Notebook Studio</a>
-      </div>
-    </div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.02)">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;font-weight:600">
-        <input id="rg_enabled" type="checkbox" style="width:auto;margin:0"/>
-        <span>Bật tăng tốc bằng Remote GPU</span>
-      </label>
       <span class="pill" id="rg_badge">Chưa cấu hình tài khoản</span>
     </div>
-    <details style="margin:0 0 12px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.018)">
-      <summary style="cursor:pointer;font-weight:600;font-size:13px">Hướng dẫn &amp; Lưu ý quan trọng khi dùng Kaggle / Modal GPU</summary>
-      <ul style="margin:8px 0 2px;padding-left:18px;font-size:12.5px;line-height:1.55;color:var(--muted)">
-        <li><b>Kaggle — Quota GPU (~30h/tuần) &amp; TPU (~20h/tuần) tách riêng:</b> API cấp <b>GPU Tesla T4 ×2</b> (2×16 GB, tính 1:1) hoặc <b>TPU VM v5e-8</b> (quota riêng ~20h/tuần). Chọn sẵn mốc tự ngắt (<b>15p / 20p / 30p</b>…) để chống quên tắt.</li>
-        <li><b>Modal Serverless GPU ($30/tháng miễn phí):</b> không cần tunnel rời, chọn <b>T4 / L4 / A10G / L40S</b>, tự ngủ về <b>$0</b> khi rảnh (mặc định 5p) và giữ sẵn model trên Volume <code>autoclip-vn-models</code>. Lần gọi đầu sau khi ngủ cần ~15–30s khởi động container.</li>
-        <li><b>Cảnh báo đổi giữa chừng:</b> nếu đổi tài khoản hoặc tắt GPU trong lúc job đang chạy, đoạn đó sẽ tự rơi về ONNX CPU tại máy (chậm hơn nhưng không hỏng/mất job).</li>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.02)">
+      <label class="chk" style="font-weight:600">
+        <input id="rg_enabled" class="switch" type="checkbox"/>
+        <span>Bật tăng tốc bằng Remote GPU</span>
+      </label>
+      <span class="hint" style="margin:0">Lưu độc lập ngay bên dưới (không dùng nút Lưu cài đặt ở trên).</span>
+    </div>
+    <details class="opt-group" style="margin:0 0 12px">
+      <summary style="font-size:13px">Hướng dẫn, lưu ý &amp; tải file chạy thủ công (nâng cao)</summary>
+      <ul style="margin:8px 0 10px;padding-left:18px;font-size:12.5px;line-height:1.55;color:var(--mute)">
+        <li><b>Kaggle — Quota GPU (~30h/tuần) &amp; TPU (~20h/tuần) tách riêng:</b> API cấp <b>GPU Tesla T4 ×2</b> (2×16 GB, tính 1:1) hoặc <b>TPU VM v5e-8</b> (quota riêng ~20h/tuần). Chọn mốc tự ngắt (<b>15p / 20p / 30p</b>…) để chống quên tắt.</li>
+        <li><b>Modal Serverless GPU ($30/tháng miễn phí):</b> không cần tunnel rời, chọn <b>T4 / L4 / A10G / L40S</b>, tự ngủ về <b>$0</b> khi rảnh (mặc định 5p) và giữ sẵn model trên Volume <code>autoclip-vn-models</code>.</li>
+        <li><b>Google Colab / Server GPU riêng:</b> chạy <code>autoclip-vn gpu-worker --tunnel</code> bên máy GPU rồi dán Link Worker HTTPS &amp; Bearer Token vào bên dưới.</li>
+        <li><b>Cảnh báo đổi giữa chừng:</b> nếu đổi tài khoản hoặc tắt GPU trong lúc job đang chạy, đoạn đó tự rơi về ONNX CPU tại máy (chậm hơn nhưng không hỏng job).</li>
       </ul>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border)">
+        <span class="hint" style="margin:0">Chạy thủ công (không nhập API key vào Studio):</span>
+        <a class="btn sec sm" href="/api/notebooks/kaggle_gpu_worker.ipynb" download="kaggle_gpu_worker.ipynb">Tải Notebook Kaggle</a>
+        <a class="btn sec sm" href="/api/notebooks/modal_gpu_worker.py" download="modal_gpu_worker.py">Tải Script Modal</a>
+        <a class="btn sec sm" href="/api/notebooks/kaggle_studio.ipynb" download="kaggle_studio.ipynb">Tải Notebook Studio</a>
+      </div>
     </details>
     <div id="rg_profiles_list" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
-    <div style="padding-top:12px;border-top:1px solid var(--line)">
+    <div style="padding-top:12px;border-top:1px solid var(--border)">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
         <b id="rg_form_title">Thêm tài khoản / GPU Worker</b>
-        <button type="button" class="btn ghost" id="rg_reset" style="padding:4px 10px;font-size:12px">Làm mới ô nhập</button>
+        <button type="button" class="btn sec sm" id="rg_reset">Làm mới ô nhập</button>
       </div>
       <input id="rg_id" type="hidden"/>
       <div class="grid g-2-tight">
@@ -661,7 +676,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div class="field"><label id="rg_url_lbl" for="rg_url">Link Worker HTTPS (tự điền khi bật 1-click)</label><input id="rg_url" placeholder="Tự động điền khi bật qua Kaggle API hoặc dán tay"/></div>
         <div class="field"><label id="rg_token_lbl" for="rg_token">Bearer Token Worker (tự sinh nếu dùng API)</label><input id="rg_token" type="password" placeholder="Tự sinh hoặc dán token khi chạy notebook tay"/></div>
       </div>
-      <div id="rg_kaggle_box" style="margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(124,92,255,.04)">
+      <div id="rg_kaggle_box" style="margin-top:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(56,189,248,.04)">
         <div class="hint" style="margin:0 0 8px">Điều khiển trực tiếp qua <b>Kaggle API</b> (không cần mở trình duyệt Kaggle): dán Username và Token <code>KGAT_...</code> hoặc toàn bộ JSON của <code>kaggle.json</code>.</div>
         <div class="grid g-2-tight">
           <div class="field"><label for="rg_kg_user">Kaggle Username</label><input id="rg_kg_user" placeholder="Ví dụ: nguyenvana"/></div>
@@ -683,8 +698,22 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
           <div class="field"><label for="rg_note">Ghi chú (tuỳ chọn, vd: hạn tuần này)</label><input id="rg_note" placeholder="Ví dụ: còn 22h GPU tuần này"/></div>
         </div>
       </div>
-      <div id="rg_modal_box" class="hide" style="margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(56,189,248,.045)">
-        <div class="hint" style="margin:0 0 8px">Deploy Serverless 1-click lên <b>Modal</b> ($30/tháng miễn phí, không cần tunnel ngoài, tự scale về $0 khi rảnh). Dán <code>ak-...</code> / <code>as-...</code> hoặc nội dung <code>~/.modal.toml</code>. <span id="rg_md_sdk_warn" class="hide" style="color:var(--warn)"><b>Lưu ý:</b> máy chưa cài <code>modal</code> — chạy <code>uv pip install "modal&gt;=1.0"</code> hoặc dán URL <code>https://...modal.run</code> deploy sẵn.</span></div>
+      <div id="rg_modal_box" class="hide" style="margin-top:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(56,189,248,.045)">
+        <div id="rg_md_sdk_bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.02)">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="pill ok" id="rg_md_sdk_pill">Modal SDK sẵn sàng</span>
+            <span class="hint" id="rg_md_sdk_msg" style="margin:0">Tự scale về $0 khi rảnh ($30 free/tháng).</span>
+          </div>
+          <button type="button" class="btn sec sm hide" id="rg_md_install_sdk">Cài Modal SDK ngay</button>
+        </div>
+        <div style="margin:0 0 8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.015);font-size:12px;line-height:1.5;color:var(--mute)">
+          <b style="color:var(--text-sec)">Cách lấy Modal Token (gói Starter miễn phí $30/tháng):</b>
+          <ol style="margin:4px 0 0;padding-left:18px">
+            <li>Đăng nhập <code>modal.com</code> → mở <code style="white-space:nowrap">modal.com/settings/tokens</code> → bấm <b>New Token</b> (hoặc <code style="white-space:nowrap">modal token new</code>).</li>
+            <li>Copy cặp <code style="white-space:nowrap">ak-...</code> (Token ID) &amp; <code style="white-space:nowrap">as-...</code> (Token Secret), hoặc copy toàn bộ file <code style="white-space:nowrap">~/.modal.toml</code>.</li>
+            <li>Dán vào ô <b>Token ID</b> bên dưới (dán nguyên đoạn <code style="white-space:nowrap">~/.modal.toml</code> app sẽ tự tách cả 2 ô) → chọn GPU → bấm <b>Lưu &amp; Deploy Modal GPU</b>.</li>
+          </ol>
+        </div>
         <div class="grid g-2-tight">
           <div class="field"><label for="rg_md_tid">Modal Token ID (ak-... hoặc ~/.modal.toml)</label><input id="rg_md_tid" placeholder="ak-... hoặc dán đoạn ~/.modal.toml"/></div>
           <div class="field"><label for="rg_md_tsec">Modal Token Secret (as-...)</label><input id="rg_md_tsec" type="password" placeholder="Để trống nếu giữ secret đã lưu"/></div>
@@ -717,19 +746,15 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
           <div class="field"><label for="rg_md_note">Ghi chú (tuỳ chọn)</label><input id="rg_md_note" placeholder="Ví dụ: Acc Modal $30/tháng"/></div>
         </div>
       </div>
-      <div id="rg_note_solo_wrap" class="field hide" style="margin-top:8px"><label for="rg_note_solo">Ghi chú (tuỳ chọn)</label><input id="rg_note_solo" placeholder="Ví dụ: Server GPU phòng lab"/></div>
+      <div id="rg_note_solo_wrap" class="field hide" style="margin-top:8px"><label for="rg_note_solo">Ghi chú (tuỳ chọn)</label><input id="rg_note_solo" placeholder="Ví dụ: Colab T4 miễn phí"/></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
         <button type="button" class="btn" id="rg_save">Lưu tài khoản</button>
         <button type="button" class="btn sec" id="rg_save_start">Lưu &amp; Khởi động GPU Kaggle</button>
         <button type="button" class="btn sec hide" id="rg_save_modal_start">Lưu &amp; Deploy Modal GPU</button>
-        <button type="button" class="btn ghost" id="rg_test_form">Thử kết nối</button>
+        <button type="button" class="btn sec" id="rg_test_form">Thử kết nối</button>
         <span class="hint" id="rg_msg" style="margin:0"></span>
       </div>
     </div>
-  </div>
-  <div class="save-bar" id="savebar">
-    <span class="hint" id="savehint" style="margin:0">Mọi thay đổi ở các ô trên sẽ được áp dụng cho các lần dựng tiếp theo.</span>
-    <button class="btn" id="savesettings"><svg class="ico"><use href="#i-save"/></svg>Lưu cài đặt</button>
   </div>
 </section>
 </main>
@@ -1391,7 +1416,7 @@ $('#go').onclick=()=>withBusy($('#go'),async()=>{
 // ----- Hàng đợi -----
 const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',toppeaks:'Top đỉnh nốt',lyricvideo:'Video lời bài hát',compare:'So sánh 2 giọng',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ',proxy:'Proxy xem thử'};
 const ST={queued:'Đang chờ',running:'Đang xử lý',done:'Hoàn tất',failed:'Gặp lỗi',canceled:'Đã huỷ'};
-const STAGE_VI={'1_nap_nguon':'Nạp nguồn','2_nhac_nen':'Nhạc nền','3_phan_tich':'Phân tích nhạc','4_nhan_dien_mat':'Bám mặt','5_tach_giong':'Tách giọng','6_do_cao_do':'Đo cao độ','7_chon_doan':'Chọn cao trào','7b_do_lai_chinh_xac':'Đo tinh chỉnh','8_ve_panel':'Vẽ đồ thị','9_loi_bai_hat':'Nhận lời','10_copy_llm':'Viết tiêu đề AI','11_render':'Render video','11_qa_bia':'QA & ảnh bìa',translate_subs:'Dịch phụ đề',voiceover:'Lồng tiếng AI',audio_final:'Trộn âm thanh'};
+const STAGE_VI={'1_nap_nguon':'Nạp nguồn',ingest:'Nạp nguồn','2_nhac_nen':'Nhạc nền','3_phan_tich':'Phân tích nhạc',audio_analysis:'Phân tích nhạc','4_nhan_dien_mat':'Bám mặt',shots_faces:'Cắt cảnh & mặt','5_tach_giong':'Tách giọng','6_do_cao_do':'Đo cao độ','7_chon_doan':'Chọn cao trào','7b_do_lai_chinh_xac':'Đo tinh chỉnh','8_ve_panel':'Vẽ đồ thị','9_loi_bai_hat':'Nhận lời','10_copy_llm':'Viết tiêu đề AI',copy_llm:'Viết tiêu đề AI','11_render':'Render video','11_qa_bia':'QA & ảnh bìa',subtitles_gfx:'Phụ đề & đồ hoạ',qa:'Kiểm tra QA',translate_subs:'Dịch phụ đề',voiceover:'Lồng tiếng AI',audio_final:'Trộn âm thanh'};
 const LIB_KINDS=new Set(['chorus','single','notcao']);
 const fmt=s=>s>=60?`${Math.floor(s/60)}p${String(Math.round(s%60)).padStart(2,'0')}s`:`${Math.round(s)}s`;
 const runsCache={};
@@ -1424,7 +1449,7 @@ async function loadJobs(){
     const pctVal=Math.round((j.progress||0)*100);
     const canOpen=j.status==='done'&&LIB_KINDS.has(j.kind);
     return `<tr><td class="num">${j.id}</td><td><b>${esc(KIND[j.kind]||j.kind)}</b><div class="hint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title||j.source)}</div></td>
-     <td><span class="tag ${j.status}">${ST[j.status]||j.status}</span>${j.status==='running'&&j.stage?`<div class="hint">${esc(STAGE_VI[j.stage]||j.stage)}</div>`:''}${j.status==='failed'?`<div class="hint" style="color:var(--err)">${esc(j.error).slice(0,140)}</div>`:''}</td>
+     <td><span class="tag ${j.status}">${ST[j.status]||j.status}</span>${j.status==='running'&&j.stage?`<div class="hint">${esc(STAGE_VI[j.stage]||j.stage)}</div>`:''}${j.status==='failed'?`<div class="hint" style="color:var(--err)">${esc(String(j.error||'').slice(0,140))}</div>`:''}</td>
      <td><div class="bar-row"><div class="bar"><i style="width:${pctVal}%"></i></div><span class="num hint" style="margin:0;min-width:34px;text-align:right">${pctVal}%</span></div>${chips(j)}</td>
      <td class="num" style="text-align:right">${j.elapsed?fmt(j.elapsed):'–'}</td>
      <td style="white-space:nowrap;text-align:right">${canOpen?`<button class="btn sm" data-act="open" data-id="${j.id}">Mở video</button> `:''}<button class="btn sec sm" data-act="log" data-id="${j.id}">Nhật ký</button>
@@ -1484,7 +1509,7 @@ if($('#lib_filter'))$('#lib_filter').onchange=renderLib;
 $('#lib').onclick=async e=>{
   const o=e.target.closest('[data-open]');if(o)return openEditor(+o.dataset.open);
   const pub=e.target.closest('[data-pub]');
-  if(pub){const pid=pub.dataset.pub;show('publish');setTimeout(()=>{const sel=$('#pub_job');if(sel)sel.value=String(pid)},250);return}
+  if(pub){pendingPubJobId=String(pub.dataset.pub);show('publish');return}
   const cp=e.target.closest('[data-cp]');
   if(cp){const p=lib.find(x=>x.id===+cp.dataset.cp);if(p&&navigator.clipboard){try{await navigator.clipboard.writeText(p.caption||'');toast('Đã sao chép caption','ok')}catch{toast('Không sao chép được','err')}}return}
   const d=e.target.closest('[data-del]');
@@ -1569,7 +1594,7 @@ function openPlainViewer(p){
       el('h2',{class:'ed-title',text:p.title}),
       el('div',{class:'row-inline'},
         el('a',{class:'btn sec sm',href:`/files/${p.id}/video.mp4`,download:'',text:'Tải video'}),
-        el('button',{class:'btn sm',text:'Đăng & Lịch',onclick:()=>{$('#modal').classList.remove('on');document.body.classList.remove('modal-open');show('publish');setTimeout(()=>{const sel=$('#pub_job');if(sel)sel.value=String(p.id)},250)}}),
+        el('button',{class:'btn sm',text:'Đăng & Lịch',onclick:()=>{pendingPubJobId=String(p.id);$('#modal').classList.remove('on');document.body.classList.remove('modal-open');show('publish')}}),
         el('button',{class:'btn sec sm',text:'Đóng',onclick:()=>{$('#modal').classList.remove('on');document.body.classList.remove('modal-open')}}))),
     el('div',{class:'edit',style:'margin-top:14px'},
       el('div',{},el('video',{src:`/files/${p.id}/video.mp4?v=${p.version}`,controls:true,playsInline:true})),
@@ -2149,6 +2174,48 @@ function syncSettingsVisibility(){
 }
 $('#s_stt_provider').onchange=syncSettingsVisibility;
 $('#s_tts_provider').onchange=syncSettingsVisibility;
+let sysInfo=null;
+function renderSysOverview(){
+  const s=sysInfo;if(!s)return;
+  const st=rgState||{enabled:false,active_id:'',profiles:[]};
+  const act=(st.profiles||[]).find(p=>p.id===st.active_id);
+  const rgBusy=!!(st.enabled&&act&&['pushing','queued','running'].includes(act.launch_state||''));
+  const rgStop=!!(st.enabled&&act&&act.launch_state==='stopped');
+  const rgErr=!!(st.enabled&&act&&(act.launch_state==='error'||act.last_ok===false)&&!rgStop);
+  const rgLive=!!(st.enabled&&act&&!rgBusy&&!rgStop&&!rgErr&&((act.launch_state==='ready'&&act.last_ok===true)||(act.url&&act.last_ok!==false)));
+  let devTxt=s.device_active.toUpperCase()+' (cục bộ)', devDot='ok', devTip='Đang tính AI trên máy cục bộ';
+  if(st.enabled&&act){
+    if(rgLive){
+      const lbl=act.last_gpu||act.accelerator_label||act.provider.toUpperCase();
+      devTxt='Remote · '+lbl; devDot='ok';
+      devTip=`Đang offload AI sang ${act.name} (${lbl})`;
+    }else if(rgBusy){
+      devTxt='Remote · Đang bật…'; devDot='warn';
+      devTip=act.launch_message||`Đang khởi động ${act.name}`;
+    }else if(rgStop){
+      devTxt=s.device_active.toUpperCase()+' (Remote tắt)'; devDot='off';
+      devTip=`Remote GPU "${act.name}" đã tắt -> đang chạy tại máy`;
+    }else if(rgErr){
+      devTxt=s.device_active.toUpperCase()+' (Remote lỗi)'; devDot='err';
+      devTip=`Remote GPU "${act.name}" mất kết nối -> tự rơi về tại máy`;
+    }
+  }
+  const sepLabel=s.mdx_onnx&&s.onnx?'MDX-Net ONNX':(s.demucs?'Demucs':'HPSS (cơ bản)');
+  const sepState=s.mdx_onnx&&s.onnx?'ok':(s.demucs?'ok':'warn');
+  const pitchLabel=s.fcpe_onnx&&s.onnx?(s.swift_f0?'FCPE+Swift ONNX':'FCPE ONNX'):(s.swift_f0?'Swift-F0 ONNX':(s.crepe?'torchcrepe':'pyin'));
+  const pitchState=(s.fcpe_onnx&&s.onnx)||s.swift_f0||s.crepe?'ok':'warn';
+  const gpuLocalTxt=s.cuda?(s.gpu||'CUDA'):'Không có CUDA';
+  const gpuLocalDot=s.cuda?'ok':(rgLive?'off':'warn');
+  const items=[
+    ['CPU',s.cpu_cores+' luồng','ok',`${s.cpu_cores} luồng CPU khả dụng`],
+    ['GPU cục bộ',gpuLocalTxt,gpuLocalDot,s.cuda?gpuLocalTxt:(rgLive?'Máy chủ cục bộ chạy CPU; tác vụ nặng gửi sang Remote GPU':'Không có CUDA cục bộ')],
+    ['Đang tính bằng',devTxt,devDot,devTip],['NVENC (GPU)',s.nvenc?'Sẵn sàng':'Không có',s.nvenc?'ok':(rgLive?'off':'warn'),s.nvenc?'NVENC sẵn sàng':'Dùng CPU x264 khi xuất video'],
+    ['ffmpeg',s.ffmpeg?'Đã cài':'Thiếu',s.ffmpeg?'ok':'err',s.ffmpeg?'ffmpeg sẵn sàng':'Chưa cài ffmpeg'],
+    ['Tách giọng',sepLabel,sepState,sepLabel],['Đo cao độ',pitchLabel,pitchState,pitchLabel],
+    ['Ổ đĩa trống',s.disk_free_gb+' GB',(s.disk_free_gb||0)>=5?'ok':'warn',`Còn trống ${s.disk_free_gb} GB`]
+  ];
+  $('#sys').innerHTML=items.map(([a,b,stCls,tip])=>`<div title="${esc(tip||b)}"><small>${a}</small><b><span class="sdot ${stCls}"></span><span>${esc(b)}</span></b></div>`).join('');
+}
 async function loadSettings(){
   try{
     settings=await api('/api/settings');
@@ -2156,18 +2223,8 @@ async function loadSettings(){
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncSettingsVisibility();
     loadRemoteGpu();
-    const s=await api('/api/system');
-    const sepLabel=s.mdx_onnx&&s.onnx?'MDX-Net ONNX':(s.demucs?'Demucs':'HPSS (cơ bản)');
-    const sepState=s.mdx_onnx&&s.onnx?'ok':(s.demucs?'ok':'warn');
-    const pitchLabel=s.fcpe_onnx&&s.onnx?(s.swift_f0?'FCPE+Swift ONNX':'FCPE ONNX'):(s.swift_f0?'Swift-F0 ONNX':(s.crepe?'torchcrepe':'pyin'));
-    const pitchState=(s.fcpe_onnx&&s.onnx)||s.swift_f0||s.crepe?'ok':'warn';
-    const items=[
-      ['CPU',s.cpu_cores+' luồng','ok'],['GPU',s.cuda?(s.gpu||'CUDA'):'Không có CUDA',s.cuda?'ok':'warn'],
-      ['Đang tính bằng',s.device_active.toUpperCase(),'ok'],['NVENC (GPU)',s.nvenc?'Sẵn sàng':'Không có',s.nvenc?'ok':'warn'],
-      ['ffmpeg',s.ffmpeg?'Đã cài':'Thiếu',s.ffmpeg?'ok':'err'],['Tách giọng',sepLabel,sepState],
-      ['Đo cao độ',pitchLabel,pitchState],['Ổ đĩa trống',s.disk_free_gb+' GB',(s.disk_free_gb||0)>=5?'ok':'warn']
-    ];
-    $('#sys').innerHTML=items.map(([a,b,st])=>`<div title="${esc(b)}"><small>${a}</small><b><span class="sdot ${st}"></span><span>${esc(b)}</span></b></div>`).join('');
+    sysInfo=await api('/api/system');
+    renderSysOverview();
   }catch(e){toast('Không tải được cài đặt: '+e.message,'err')}
 }
 async function saveSettings(silent=false){
@@ -2184,12 +2241,15 @@ async function saveSettings(silent=false){
 $('#savesettings').onclick=()=>withBusy($('#savesettings'),async()=>{try{await saveSettings(false)}catch(e){toast(e.message,'err')}});
 $('#cleartoken').onclick=async()=>{if(!await uiConfirm('Tắt mã truy cập','Bất kỳ ai truy cập được máy chủ sẽ vào được Studio mà không cần mã. Tiếp tục?',true))return;
   try{await api('/api/settings',{method:'PUT',body:{_clear:['access_token']}});toast('Đã tắt mã truy cập','ok');loadSettings()}catch(e){toast(e.message,'err')}};
-$('#testllm').onclick=()=>withBusy($('#testllm'),async()=>{$('#llmres').textContent='Đang lưu & thử kết nối…';
-  try{await saveSettings(true);const r=await api('/api/settings/test-llm',{method:'POST'});$('#llmres').textContent=`OK (${r.seconds}s): ${r.reply}`}catch(e){$('#llmres').textContent='Lỗi: '+e.message}});
-$('#checkmusic').onclick=()=>withBusy($('#checkmusic'),async()=>{$('#musicres').textContent='Đang quét thư mục…';
-  try{await saveSettings(true);const r=await api('/api/music');const ok=(r.tracks||[]).map(t=>`${t.file} (${t.license})`).join(', ');const bad=(r.rejected||[]).map(x=>`${x.file}: ${x.reason}`).join('; ');$('#musicres').textContent=`${r.tracks.length} hợp lệ${ok?': '+ok:''}${bad?' · Loại: '+bad:''}`}catch(e){$('#musicres').textContent='Lỗi: '+e.message}});
-$('#testtts').onclick=()=>withBusy($('#testtts'),async()=>{$('#ttsres').textContent='Đang lưu & thử giọng…';
-  try{await saveSettings(true);const r=await api('/api/tts/test',{method:'POST'});$('#ttsres').textContent=r.ok?`OK (${r.provider}, ${r.seconds}s)`:`Lỗi: ${r.error}`}catch(e){$('#ttsres').textContent='Lỗi: '+e.message}});
+function setStatusHint(el,txt,cls){if(!el)return;el.textContent=txt;el.style.color=cls==='ok'?'var(--ok)':(cls==='err'?'var(--err)':'var(--mute)');}
+$('#testllm').onclick=()=>withBusy($('#testllm'),async()=>{setStatusHint($('#llmres'),'Đang lưu & thử kết nối…');
+  try{await saveSettings(true);const r=await api('/api/settings/test-llm',{method:'POST'});setStatusHint($('#llmres'),`OK (${r.seconds}s): ${r.reply}`,'ok')}catch(e){setStatusHint($('#llmres'),'Lỗi: '+e.message,'err')}});
+$('#teststt').onclick=()=>withBusy($('#teststt'),async()=>{setStatusHint($('#sttres'),'Đang lưu & thử kết nối…');
+  try{await saveSettings(true);const r=await api('/api/settings/test-stt',{method:'POST'});setStatusHint($('#sttres'),r.ok?(r.provider==='api'?`OK (${r.seconds}s) · ${r.model}`:(r.message||'OK')):`Lỗi: ${r.error}`,r.ok?'ok':'err')}catch(e){setStatusHint($('#sttres'),'Lỗi: '+e.message,'err')}});
+$('#checkmusic').onclick=()=>withBusy($('#checkmusic'),async()=>{setStatusHint($('#musicres'),'Đang quét thư mục…');
+  try{await saveSettings(true);const r=await api('/api/music');const ok=(r.tracks||[]).map(t=>`${t.file} (${t.license})`).join(', ');const bad=(r.rejected||[]).map(x=>`${x.file}: ${x.reason}`).join('; ');setStatusHint($('#musicres'),`${r.tracks.length} hợp lệ${ok?': '+ok:''}${bad?' · Loại: '+bad:''}`,r.tracks.length?'ok':'');}catch(e){setStatusHint($('#musicres'),'Lỗi: '+e.message,'err')}});
+$('#testtts').onclick=()=>withBusy($('#testtts'),async()=>{setStatusHint($('#ttsres'),'Đang lưu & thử giọng…');
+  try{await saveSettings(true);const r=await api('/api/tts/test',{method:'POST'});setStatusHint($('#ttsres'),r.ok?`OK (${r.provider}, ${r.seconds}s)`:`Lỗi: ${r.error}`,r.ok?'ok':'err')}catch(e){setStatusHint($('#ttsres'),'Lỗi: '+e.message,'err')}});
 
 // ----- Tìm nguồn (D5) -----
 let curDisc=null, discMode='topic';
@@ -2251,8 +2311,9 @@ $('#disc_go').onclick=()=>withBusy($('#disc_go'),async()=>{
   if(!topic&&!url)return toast(discMode==='topic'?'Vui lòng nhập chủ đề cần tìm':'Vui lòng dán link YouTube','warn');
   $('#disc_hint').textContent='Đang tìm kiếm trên YouTube…';
   try{
+    const rawMin=$('#disc_mindur').value, rawMax=$('#disc_maxdur').value;
     const res=await api('/api/discover',{method:'POST',body:{topic:topic||null,url:url||null,filters:{
-      min_dur:+$('#disc_mindur').value||60,max_dur:+$('#disc_maxdur').value||900,
+      min_dur:rawMin===''?60:Math.max(0,+rawMin),max_dur:rawMax===''?900:Math.max(0,+rawMax),
       min_views:+$('#disc_minviews').value||0,lang:$('#disc_lang').value.trim(),need_subs:$('#disc_subs').checked
     }}});
     curDisc=res;$('#disc_hint').textContent=`Đã tìm thấy ${(res.candidates||[]).length} video ứng viên.`;
@@ -2301,7 +2362,7 @@ $('#pub_at_chips').onclick=e=>{
   else if(mode==='tmr'){now.setDate(now.getDate()+1);now.setHours(12,0,0,0)}
   $('#pub_at').value=epochToLocalInput(now.getTime()/1000);
 };
-let postsCache=[];
+let postsCache=[], pendingPubJobId=null;
 async function loadPublish(){
   try{
     const [posts,stats,conns,projects]=await Promise.all([
@@ -2309,6 +2370,7 @@ async function loadPublish(){
     ]);
     postsCache=posts;connsCache=conns;
     $('#pub_job').innerHTML=projects.length?projects.map(p=>`<option value="${p.id}">#${p.id} · ${esc(p.title)}</option>`).join(''):'<option value="">Chưa có video xong trong Thư viện</option>';
+    if(pendingPubJobId){const sel=$('#pub_job');if(sel)sel.value=pendingPubJobId;pendingPubJobId=null;}
     $('#pub_stats').innerHTML=[
       ['Video xong',`${stats.done_jobs}/${stats.total_jobs}`],['Tổng bài đăng',stats.total_posts],
       ['Đã đăng / Hẹn lịch',`${stats.published} / ${stats.scheduled}`],['Chờ duyệt · Tỉ lệ',`${stats.pending_approval} · ${Math.round((stats.approval_rate||0)*100)}%`]
@@ -2318,7 +2380,7 @@ async function loadPublish(){
     $('#pub_body').innerHTML=posts.map(p=>{
       const canAct=p.copyright_ack&&p.approved_at!=null;
       const sched=p.scheduled_at?new Date(p.scheduled_at*1000).toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'}):'–';
-      const out=p.remote_url?`<a href="${esc(p.remote_url)}" target="_blank" rel="noopener" style="color:var(--acc2)">${esc(p.remote_id||'Mở bài đăng')}</a>`:(p.export_path?`<a class="pill" href="/api/posts/${p.id}/export-pack" download>Tải ZIP</a>`:(p.error?`<span style="color:var(--err)">${esc(p.error).slice(0,90)}</span>`:'–'));
+      const out=p.remote_url?`<a href="${esc(p.remote_url)}" target="_blank" rel="noopener" style="color:var(--acc2)">${esc(p.remote_id||'Mở bài đăng')}</a>`:(p.export_path?`<a class="pill" href="/api/posts/${p.id}/export-pack" download>Tải ZIP</a>`:(p.error?`<span style="color:var(--err)">${esc(String(p.error||'').slice(0,90))}</span>`:'–'));
       return `<tr><td class="num">${p.id}</td><td><b>${esc(p.title)}</b><div class="hint" style="margin:0">Việc #${p.job_id}</div></td>
         <td>${esc(PLAT_VI[p.platform]||p.platform)}</td><td><span class="tag ${esc(p.status==='published'?'done':p.status==='draft'?'queued':p.status)}">${esc(PUB_ST[p.status]||p.status)}</span></td>
         <td class="num hint">${esc(sched)}</td><td>${out}</td>
@@ -2422,6 +2484,17 @@ function getRgIdleMinutes(){
   const v=parseInt($('#rg_idle_custom').value||'15',10);
   return Number.isFinite(v)?v:15;
 }
+function setRgState(next){
+  if(next&&typeof next==='object')rgState={...rgState,...next};
+}
+function friendlyRgErr(msg){
+  const s=String(msg||'').trim();
+  if(!s)return 'Không kết nối được tới Worker.';
+  if(/Name or service not known|Errno -2|ConnectError|Connection refused|timed out|530|404/i.test(s)){
+    return 'Tunnel cũ đã đóng hoặc Worker không phản hồi — bấm Khởi động lại để mở phiên mới.';
+  }
+  return s.slice(0,180);
+}
 function syncRgProvider(){
   const prov=$('#rg_provider').value;
   const isKg=prov==='kaggle';
@@ -2431,7 +2504,13 @@ function syncRgProvider(){
   $('#rg_note_solo_wrap').classList.toggle('hide',isKg||isMd);
   $('#rg_save_start').classList.toggle('hide',!isKg);
   $('#rg_save_modal_start').classList.toggle('hide',!isMd);
-  if($('#rg_md_sdk_warn'))$('#rg_md_sdk_warn').classList.toggle('hide',rgState.modal_sdk_installed!==false);
+  $('#rg_test_form').classList.toggle('hide',isKg);
+  $('#rg_test_form').textContent=isMd?'Test Token / GPU Modal':'Thử kết nối';
+  const sdkOk=rgState.modal_sdk_installed!==false;
+  const sdkPill=$('#rg_md_sdk_pill'),sdkBtn=$('#rg_md_install_sdk'),sdkMsg=$('#rg_md_sdk_msg');
+  if(sdkPill){sdkPill.textContent=sdkOk?'Modal SDK sẵn sàng':'Chưa cài Modal SDK';sdkPill.className='pill '+(sdkOk?'ok':'warn');}
+  if(sdkBtn)sdkBtn.classList.toggle('hide',sdkOk);
+  if(sdkMsg&&!sdkMsg.dataset.busy&&!sdkMsg.dataset.sticky)sdkMsg.textContent=sdkOk?'Tự scale về $0 khi rảnh ($30 free/tháng).':'Bấm nút bên cạnh để tải & cài modal>=1.0 ngay trong Studio.';
   if(isKg){
     $('#rg_name_lbl').textContent='Tên tài khoản / gợi nhớ';
     $('#rg_name').placeholder='Ví dụ: Kaggle Acc 1 (Chính)';
@@ -2453,6 +2532,7 @@ function syncRgProvider(){
     $('#rg_url').placeholder='Ví dụ: https://xxxx.trycloudflare.com';
     $('#rg_token_lbl').textContent='Bearer Token Worker';
     $('#rg_token').placeholder='Dán token in ra từ Colab Worker';
+    $('#rg_note_solo').placeholder='Ví dụ: Colab T4 miễn phí';
   }else{
     $('#rg_name_lbl').textContent='Tên Server / VPS GPU';
     $('#rg_name').placeholder='Ví dụ: Server RTX 3060 phòng lab';
@@ -2460,6 +2540,7 @@ function syncRgProvider(){
     $('#rg_url').placeholder='Ví dụ: https://gpu.example.com hoặc http://192.168.1.50:8765';
     $('#rg_token_lbl').textContent='Bearer Token Worker';
     $('#rg_token').placeholder='Dán AUTOCLIP_WORKER_TOKEN của server';
+    $('#rg_note_solo').placeholder='Ví dụ: Server RTX 3060 phòng lab';
   }
   syncRgAccel();syncMdGpu();syncRgIdle();
 }
@@ -2467,15 +2548,16 @@ $('#rg_provider').onchange=syncRgProvider;
 $('#rg_accel').onchange=syncRgAccel;
 $('#rg_md_gpu').onchange=syncMdGpu;
 $('#rg_idle_sel').onchange=syncRgIdle;
-function clearRgForm(){
-  $('#rg_id').value='';$('#rg_name').value='';$('#rg_provider').value='kaggle';
+function clearRgForm(keepProvider=false){
+  const curProv=$('#rg_provider').value||'kaggle';
+  $('#rg_id').value='';$('#rg_name').value='';$('#rg_provider').value=keepProvider?curProv:'kaggle';
   $('#rg_url').value='';$('#rg_token').value='';$('#rg_note').value='';$('#rg_note_solo').value='';
   $('#rg_kg_user').value='';$('#rg_kg_key').value='';$('#rg_kg_slug').value='autoclip-vn-gpu-worker';
   $('#rg_md_tid').value='';$('#rg_md_tsec').value='';$('#rg_md_app').value='autoclip-vn-gpu-worker';
   $('#rg_md_gpu').value='modal_t4';$('#rg_md_idle').value='5';$('#rg_md_note').value='';
   $('#rg_accel').value='gpu_t4x2';setRgIdleInputs(15);
   $('#rg_form_title').textContent='Thêm tài khoản / GPU Worker';
-  $('#rg_msg').textContent='';
+  setStatusHint($('#rg_msg'),'');
   syncRgProvider();
 }
 function fillRgForm(p){
@@ -2499,7 +2581,7 @@ function fillRgForm(p){
   if(p.has_kaggle_key)parts.push('Đã lưu Kaggle API Key');
   if(p.has_modal_token)parts.push(`Đã lưu Modal Token (${p.modal_token_id_hint||'ok'})`);
   if(p.has_token)parts.push('Đã lưu Worker Token');
-  $('#rg_msg').textContent=parts.length?(parts.join(' · ')+' (để trống nếu giữ nguyên).'):'Chưa có token/API key.';
+  setStatusHint($('#rg_msg'),parts.length?(parts.join(' · ')+' (để trống nếu giữ nguyên).'):'Chưa có token/API key.');
   syncRgProvider();
 }
 async function confirmIfJobBusy(actionLabel){
@@ -2517,15 +2599,28 @@ async function maybeStopOtherLiveKaggle(nextPid){
 }
 function renderRemoteGpu(){
   const st=rgState||{enabled:false,active_id:'',profiles:[]};
+  const hasProfiles=!!(st.profiles&&st.profiles.length);
   $('#rg_enabled').checked=!!st.enabled;
+  $('#rg_enabled').disabled=!hasProfiles;
   const active=(st.profiles||[]).find(p=>p.id===st.active_id);
   const badge=$('#rg_badge');
-  if(!st.profiles||!st.profiles.length){badge.textContent='Chưa có tài khoản';badge.className='pill';}
-  else if(st.enabled&&active){badge.textContent=`Đang bật: ${active.name} (${active.last_gpu||active.accelerator_label||active.provider})`;badge.className='pill ok';}
+  if(!hasProfiles){badge.textContent='Chưa có tài khoản';badge.className='pill';}
+  else if(st.enabled&&active){
+    const actBusy=['pushing','queued','running'].includes(active.launch_state||'');
+    const actStopped=active.launch_state==='stopped';
+    const actErr=(active.launch_state==='error'||active.last_ok===false)&&!actStopped;
+    const actLive=(active.launch_state==='ready'&&active.last_ok===true)||(!!active.url&&!actBusy&&!actStopped&&!actErr);
+    const actLbl=(active.provider==='kaggle'||active.provider==='modal')?(active.last_gpu||active.accelerator_label||active.provider):(active.last_gpu||active.provider.toUpperCase());
+    if(actLive){badge.textContent=`Đang bật: ${active.name} (${actLbl})`;badge.className='pill ok';}
+    else if(actBusy){badge.textContent=`Đang bật: ${active.name} (đang khởi động…)`;badge.className='pill warn';}
+    else if(actStopped){badge.textContent=`Đang bật công tắc · Đã tắt (${active.name})`;badge.className='pill';}
+    else if(actErr){badge.textContent=`Mất kết nối (${active.name})`;badge.className='pill err';}
+    else{badge.textContent=`Đã chọn ${active.name} (chưa bật Worker)`;badge.className='pill warn';}
+  }
   else if(active){badge.textContent=`Đã tắt (đã chọn: ${active.name})`;badge.className='pill';}
   else{badge.textContent='Chưa chọn tài khoản đang dùng';badge.className='pill';}
   const box=$('#rg_profiles_list');
-  if(!st.profiles||!st.profiles.length){
+  if(!hasProfiles){
     box.innerHTML='<div class="hint" style="margin:0">Chưa có tài khoản Remote GPU nào. Nhập Kaggle API hoặc Modal Token ở dưới, chọn GPU rồi bấm Khởi động / Deploy 1-click.</div>';
   }else{
     box.innerHTML=st.profiles.map(p=>{
@@ -2533,8 +2628,25 @@ function renderRemoteGpu(){
       const isMd=p.provider==='modal';
       const busy=['pushing','queued','running'].includes(p.launch_state||'');
       const live=p.launch_state==='ready'&&p.last_ok===true;
-      const stText=live?(isMd?`Serverless sẵn sàng · ${p.last_gpu||'Modal GPU'}`:`Sẵn sàng · ${p.last_gpu||'GPU'}`):(busy?(p.launch_message||(isMd?'Đang deploy Modal GPU…':'Đang khởi động GPU Kaggle…')):(p.last_ok===false?`Lỗi: ${p.last_error||'Không kết nối được'}`:'Chưa bật Worker'));
-      const stCls=live?'ok':(p.last_ok===false||p.launch_state==='error'?'err':'');
+      const stopped=p.launch_state==='stopped';
+      const errored=!live&&!busy&&!stopped&&(p.launch_state==='error'||p.last_ok===false);
+      let stText='Chưa bật Worker', stCls='';
+      if(live){
+        stText=isMd?`Serverless sẵn sàng · ${p.last_gpu||'Modal GPU'}`:`Sẵn sàng · ${p.last_gpu||'GPU'}`;
+        stCls='ok';
+      }else if(busy){
+        stText=p.launch_message||(isMd?'Đang deploy Modal GPU…':'Đang khởi động GPU Kaggle…');
+        stCls='warn rg-status-pill';
+      }else if(stopped){
+        stText=isMd?'Đã dừng (0 chi phí)':'Đã tắt';
+        stCls='';
+      }else if(errored){
+        stText='Lỗi: '+friendlyRgErr(p.last_error||p.launch_message||'');
+        stCls='err rg-status-pill';
+      }else if(p.url){
+        stText='Chưa kiểm tra';
+        stCls='';
+      }
       const canKg=p.provider==='kaggle'&&p.has_kaggle_key;
       const canMd=isMd&&p.has_modal_token;
       const idleMin=p.idle_minutes==null?(isMd?5:15):p.idle_minutes;
@@ -2556,11 +2668,17 @@ function renderRemoteGpu(){
             : `Đang chạy: <b>${fmtDur(p.session_elapsed_s)}</b>${p.last_idle_remaining_s!=null?` · Tự ngắt nếu rảnh sau: <b>${fmtDur(p.last_idle_remaining_s)}</b>`:''}${p.last_requests_handled?` · Đã xử lý ${p.last_requests_handled} lượt AI`:''}`)
         : '';
       const quotaWarn=ratio>=80?`<span style="color:var(--warn)"> · Sắp chạm ngưỡng quota ${isTpu?'TPU':'GPU'} tuần này — cân nhắc đổi acc hoặc chuyển ${isTpu?'sang GPU':'sang TPU'}</span>`:'';
+      const usageTip='Chỉ đặt lại đồng hồ ước tính lưu cục bộ trong Studio về 0 (không ảnh hưởng hạn mức thật trên Kaggle/Modal)';
+      const rstBtnStyle='height:auto;min-height:0;padding:2px 8px;font-size:11.5px;margin-left:4px';
       const usageLine=isMd
-        ? `<div class="hint" style="margin:3px 0 0">Ước tính tháng ${esc(p.usage_month||'')}: <span class="pill ${mdCls}" style="font-size:11px;padding:1px 6px">Modal ~${mdH.toFixed(2)}h (~$${mdCost.toFixed(2)} / $${mdCredit.toFixed(0)})</span> <button type="button" class="btn ghost" data-rg-rusage="${esc(p.id)}" style="padding:1px 7px;font-size:11px;margin-left:4px">Đặt lại</button></div>`
-        : (p.provider==='kaggle'?`<div class="hint" style="margin:3px 0 0">Ước tính tuần ${esc(p.usage_week||'')}: <span class="pill ${quotaCls}" style="font-size:11px;padding:1px 6px">${isTpu?'TPU':'GPU'} ${usedH.toFixed(2)}h / ${limH}h (${ratio}%)</span>${quotaWarn} <button type="button" class="btn ghost" data-rg-rusage="${esc(p.id)}" style="padding:1px 7px;font-size:11px;margin-left:4px">Đặt lại giờ</button></div>`:'');
-      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid ${isAct?'var(--pri)':'var(--line)'};border-radius:10px;background:${isAct?'rgba(124,92,255,.08)':'rgba(255,255,255,.015)'}">
-        <div style="min-width:220px;flex:1">
+        ? `<div class="hint" style="margin:4px 0 0">Bộ đếm cục bộ tháng ${esc(p.usage_month||'')}: <span class="pill ${mdCls}" style="font-size:11px;padding:0 7px">Modal ~${mdH.toFixed(2)}h (~$${mdCost.toFixed(2)} / $${mdCredit.toFixed(0)})</span> <button type="button" class="btn ghost" data-rg-rusage="${esc(p.id)}" title="${esc(usageTip)}" style="${rstBtnStyle}">Xoá bộ đếm cục bộ</button></div>`
+        : (p.provider==='kaggle'?`<div class="hint" style="margin:4px 0 0">Bộ đếm cục bộ tuần ${esc(p.usage_week||'')}: <span class="pill ${quotaCls}" style="font-size:11px;padding:0 7px">${isTpu?'TPU':'GPU'} ${usedH.toFixed(2)}h / ${limH}h (${ratio}%)</span>${quotaWarn} <button type="button" class="btn ghost" data-rg-rusage="${esc(p.id)}" title="${esc(usageTip)}" style="${rstBtnStyle}">Xoá bộ đếm cục bộ</button></div>`:'');
+      const showLaunchMsg=p.launch_message&&!busy&&!(errored&&stText.includes(p.launch_message))&&!(stopped&&p.launch_message===stText);
+      const showStopKg=canKg&&(busy||live||(p.url&&!stopped));
+      const showStopMd=canMd&&(busy||live||(p.url&&!stopped));
+      const showTest=!!p.url&&(!canKg||live);
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid ${isAct?'var(--acc2)':'var(--border)'};border-radius:var(--r-md);background:${isAct?'rgba(56,189,248,.07)':'rgba(255,255,255,.015)'}">
+        <div style="min-width:0;flex:1 1 260px">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <b>${esc(p.name)}</b>
             <span class="pill" style="text-transform:uppercase;font-size:11px">${esc(p.provider)}</span>
@@ -2570,19 +2688,19 @@ function renderRemoteGpu(){
             <span class="pill ${stCls}" style="font-size:11px">${esc(stText)}</span>
           </div>
           <div class="hint" style="margin:4px 0 0;overflow-wrap:anywhere;word-break:normal">${esc(meta)}</div>
-          ${timerLine?`<div class="hint" style="margin:3px 0 0;color:var(--fg)">${timerLine}</div>`:''}
+          ${timerLine?`<div class="hint" style="margin:3px 0 0;color:var(--text)">${timerLine}</div>`:''}
           ${usageLine}
-          ${p.launch_message&&!busy?`<div class="hint" style="margin:2px 0 0">${esc(p.launch_message)}</div>`:''}
+          ${showLaunchMsg?`<div class="hint" style="margin:2px 0 0">${esc(p.launch_message)}</div>`:''}
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${canKg&&!busy?`<button type="button" class="btn${live?' sec':''}" data-rg-kstart="${esc(p.id)}">${live?'Khởi động lại Kaggle':'Khởi động GPU/TPU'}</button>`:''}
-          ${canKg&&(busy||live||p.url)?`<button type="button" class="btn ghost" style="border:1px solid rgba(251,191,36,.42);color:#fde68a" data-rg-kstop="${esc(p.id)}">Tắt phiên</button>`:''}
-          ${canMd&&!busy?`<button type="button" class="btn${live?' sec':''}" data-rg-mstart="${esc(p.id)}">${live?'Deploy lại Modal':'Deploy Modal GPU'}</button>`:''}
-          ${canMd&&(busy||live||p.url)?`<button type="button" class="btn ghost" style="border:1px solid rgba(251,191,36,.42);color:#fde68a" data-rg-mstop="${esc(p.id)}">Dừng App Modal</button>`:''}
-          ${isAct?'':`<button type="button" class="btn sec" data-rg-use="${esc(p.id)}">Dùng acc này</button>`}
-          ${p.url?`<button type="button" class="btn sec" data-rg-test="${esc(p.id)}">Kiểm tra</button>`:''}
-          <button type="button" class="btn ghost" data-rg-edit="${esc(p.id)}">Sửa</button>
-          <button type="button" class="btn ghost" style="border:1px solid rgba(248,113,113,.38);color:#fca5a5" data-rg-del="${esc(p.id)}">Xoá</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          ${canKg&&!busy?`<button type="button" class="btn sm${live?' sec':''}" data-rg-kstart="${esc(p.id)}">${live?'Khởi động lại Kaggle':'Khởi động GPU/TPU'}</button>`:''}
+          ${showStopKg?`<button type="button" class="btn ghost sm" style="border:1px solid rgba(251,191,36,.42);color:#fde68a" data-rg-kstop="${esc(p.id)}">Tắt phiên</button>`:''}
+          ${canMd&&!busy?`<button type="button" class="btn sm${live?' sec':''}" data-rg-mstart="${esc(p.id)}">${live?'Deploy lại Modal':'Deploy Modal GPU'}</button>`:''}
+          ${showStopMd?`<button type="button" class="btn ghost sm" style="border:1px solid rgba(251,191,36,.42);color:#fde68a" data-rg-mstop="${esc(p.id)}">Dừng App Modal</button>`:''}
+          ${isAct?'':`<button type="button" class="btn sec sm" data-rg-use="${esc(p.id)}">Dùng acc này</button>`}
+          ${showTest?`<button type="button" class="btn sec sm" data-rg-test="${esc(p.id)}">${isMd?'Test GPU':'Kiểm tra'}</button>`:''}
+          <button type="button" class="btn sec sm" data-rg-edit="${esc(p.id)}">Sửa</button>
+          <button type="button" class="btn danger sm" data-rg-del="${esc(p.id)}">Xoá</button>
         </div>
       </div>`;
     }).join('');
@@ -2590,38 +2708,41 @@ function renderRemoteGpu(){
       const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgKstart);
       if(!await confirmIfJobBusy('Khởi động lại phiên Kaggle'))return;
       await maybeStopOtherLiveKaggle(b.dataset.rgKstart);
-      try{rgState=await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(b.dataset.rgKstart)}`,{method:'POST'});renderRemoteGpu();toast(`Đã đẩy kernel (${p?p.accelerator_label:''}) lên Kaggle…`,'ok');}
+      try{setRgState(await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(b.dataset.rgKstart)}`,{method:'POST'}));renderRemoteGpu();toast(`Đã đẩy kernel (${p?p.accelerator_label:''}) lên Kaggle…`,'ok');}
       catch(e){toast(e.message,'err');await loadRemoteGpu();}
     }));
     box.querySelectorAll('[data-rg-kstop]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
       if(!await confirmIfJobBusy('Tắt GPU/TPU Worker'))return;
-      try{rgState=await api(`/api/remote-gpu/kaggle/stop/${encodeURIComponent(b.dataset.rgKstop)}`,{method:'POST'});renderRemoteGpu();toast('Đã gửi lệnh tắt phiên Kaggle','ok');}
+      try{setRgState(await api(`/api/remote-gpu/kaggle/stop/${encodeURIComponent(b.dataset.rgKstop)}`,{method:'POST'}));renderRemoteGpu();toast('Đã gửi lệnh tắt phiên Kaggle','ok');}
       catch(e){toast(e.message,'err');}
     }));
     box.querySelectorAll('[data-rg-mstart]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
       const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgMstart);
+      if(rgState.modal_sdk_installed===false){toast('Vui lòng bấm "Cài Modal SDK ngay" trước khi Deploy.','warn');return;}
       if(!await confirmIfJobBusy('Deploy lại Modal GPU'))return;
       await maybeStopOtherLiveKaggle(b.dataset.rgMstart);
-      try{rgState=await api(`/api/remote-gpu/modal/start/${encodeURIComponent(b.dataset.rgMstart)}`,{method:'POST'});renderRemoteGpu();toast(`Đang build & deploy (${p?p.accelerator_label:''}) lên Modal…`,'ok');}
+      try{setRgState(await api(`/api/remote-gpu/modal/start/${encodeURIComponent(b.dataset.rgMstart)}`,{method:'POST'}));renderRemoteGpu();toast(`Đang build & deploy (${p?p.accelerator_label:''}) lên Modal…`,'ok');}
       catch(e){toast(e.message,'err');await loadRemoteGpu();}
     }));
     box.querySelectorAll('[data-rg-mstop]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
       if(!await confirmIfJobBusy('Dừng ứng dụng Modal'))return;
-      try{rgState=await api(`/api/remote-gpu/modal/stop/${encodeURIComponent(b.dataset.rgMstop)}`,{method:'POST'});renderRemoteGpu();toast('Đã dừng app Modal','ok');}
+      try{setRgState(await api(`/api/remote-gpu/modal/stop/${encodeURIComponent(b.dataset.rgMstop)}`,{method:'POST'}));renderRemoteGpu();toast('Đã dừng app Modal','ok');}
       catch(e){toast(e.message,'err');}
     }));
     box.querySelectorAll('[data-rg-use]').forEach(b=>b.onclick=async()=>{
       if(!await confirmIfJobBusy('Đổi tài khoản Remote GPU giữa chừng'))return;
       await maybeStopOtherLiveKaggle(b.dataset.rgUse);
-      try{rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{active_id:b.dataset.rgUse,enabled:true}});renderRemoteGpu();toast('Đã đổi tài khoản Remote GPU','ok');}catch(e){toast(e.message,'err')}
+      try{setRgState(await api('/api/remote-gpu/config',{method:'PUT',body:{active_id:b.dataset.rgUse,enabled:true}}));renderRemoteGpu();toast('Đã đổi tài khoản Remote GPU','ok');}catch(e){toast(e.message,'err')}
     });
     box.querySelectorAll('[data-rg-test]').forEach(b=>b.onclick=()=>withBusy(b,async()=>{
       const r=await api('/api/remote-gpu/test',{method:'POST',body:{id:b.dataset.rgTest}});
-      if(r.ok)toast(`Kết nối OK (${r.latency_ms} ms): ${r.gpu||r.device}`,'ok');else toast(r.error||'Không kết nối được','err');
+      const onnxTag=r.models?(r.models.onnx_gpu?' · ONNX-GPU: Sẵn sàng':' · ONNX: CPU'):'';
+      if(r.ok)toast(`GPU OK (${r.latency_ms} ms): ${r.gpu||r.device}${onnxTag}`,'ok');else toast(friendlyRgErr(r.error||'Không kết nối được'),'err');
       await loadRemoteGpu();
     }));
     box.querySelectorAll('[data-rg-rusage]').forEach(b=>b.onclick=async()=>{
-      try{rgState=await api(`/api/remote-gpu/usage/reset/${encodeURIComponent(b.dataset.rgRusage)}`,{method:'POST'});renderRemoteGpu();toast('Đã đặt lại đồng hồ ước tính về 0','ok');}catch(e){toast(e.message,'err')}
+      if(!await uiConfirm('Xoá bộ đếm cục bộ','Chỉ đặt lại đồng hồ ước tính lưu cục bộ trong Studio về 0; không ảnh hưởng hạn mức thật trên Kaggle hoặc Modal. Tiếp tục?',false))return;
+      try{setRgState(await api(`/api/remote-gpu/usage/reset/${encodeURIComponent(b.dataset.rgRusage)}`,{method:'POST'}));renderRemoteGpu();toast('Đã đặt lại bộ đếm ước tính cục bộ về 0','ok');}catch(e){toast(e.message,'err')}
     });
     box.querySelectorAll('[data-rg-edit]').forEach(b=>b.onclick=()=>{
       const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgEdit);if(p)fillRgForm(p);
@@ -2629,16 +2750,30 @@ function renderRemoteGpu(){
     box.querySelectorAll('[data-rg-del]').forEach(b=>b.onclick=async()=>{
       const p=(rgState.profiles||[]).find(x=>x.id===b.dataset.rgDel);
       if(!await uiConfirm('Xoá tài khoản GPU',`Xoá cấu hình "${p?p.name:b.dataset.rgDel}"?`,true))return;
-      try{rgState=await api(`/api/remote-gpu/profiles/${encodeURIComponent(b.dataset.rgDel)}`,{method:'DELETE'});if($('#rg_id').value===b.dataset.rgDel)clearRgForm();renderRemoteGpu();toast('Đã xoá cấu hình GPU','ok');}catch(e){toast(e.message,'err')}
+      try{setRgState(await api(`/api/remote-gpu/profiles/${encodeURIComponent(b.dataset.rgDel)}`,{method:'DELETE'}));if($('#rg_id').value===b.dataset.rgDel)clearRgForm(true);renderRemoteGpu();toast('Đã xoá cấu hình GPU','ok');}catch(e){toast(e.message,'err')}
     });
   }
+  renderSysOverview();
   const anyBusy=(st.profiles||[]).some(p=>['pushing','queued','running'].includes(p.launch_state||''));
   const anyLiveNonModal=(st.profiles||[]).some(p=>p.provider!=='modal'&&p.launch_state==='ready'&&p.last_ok===true);
-  if((anyBusy||(anyLiveNonModal&&tab==='settings'))&&!rgPollTimer){rgPollTimer=setInterval(loadRemoteGpu,4500);}
+  if((anyBusy||(anyLiveNonModal&&tab==='settings'))&&!rgPollTimer){rgPollTimer=setInterval(()=>{if(!document.hidden)loadRemoteGpu(true);},4500);}
   else if(!anyBusy&&(!anyLiveNonModal||tab!=='settings')&&rgPollTimer){clearInterval(rgPollTimer);rgPollTimer=null;}
 }
-async function loadRemoteGpu(){
-  try{const next=await api('/api/remote-gpu');rgState=next;renderRemoteGpu();syncRgProvider();}catch{}
+async function loadRemoteGpu(fromPoll=false){
+  try{
+    const prevBusy=new Map((rgState.profiles||[]).map(p=>[p.id,p.launch_state]));
+    const next=await api('/api/remote-gpu');
+    if(fromPoll){
+      for(const np of(next.profiles||[])){
+        const was=prevBusy.get(np.id);
+        if(['pushing','queued','running'].includes(was||'')){
+          if(np.launch_state==='ready')toast(`GPU "${np.name}" đã sẵn sàng (${np.last_gpu||'CUDA'})`,'ok');
+          else if(np.launch_state==='error')toast(`Khởi động "${np.name}" lỗi: ${friendlyRgErr(np.launch_message||np.last_error||'')}`,'err');
+        }
+      }
+    }
+    setRgState(next);renderRemoteGpu();syncRgProvider();
+  }catch{}
 }
 function rgFormPayload(){
   const prov=$('#rg_provider').value;
@@ -2664,10 +2799,10 @@ function rgFormPayload(){
 $('#rg_enabled').onchange=async()=>{
   const next=$('#rg_enabled').checked;
   if(!next&&!await confirmIfJobBusy('Tắt Remote GPU')){$('#rg_enabled').checked=true;return;}
-  try{rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:next}});renderRemoteGpu();}
+  try{setRgState(await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:next}}));renderRemoteGpu();}
   catch(e){toast(e.message,'err');$('#rg_enabled').checked=!!rgState.enabled;}
 };
-$('#rg_reset').onclick=clearRgForm;
+$('#rg_reset').onclick=()=>clearRgForm(false);
 $('#rg_save').onclick=()=>withBusy($('#rg_save'),async()=>{
   try{
     const prevId=$('#rg_id').value;
@@ -2678,40 +2813,88 @@ $('#rg_save').onclick=()=>withBusy($('#rg_save'),async()=>{
       const actLabel=prevProf.provider==='modal'?'Deploy lại Modal':'Khởi động lại Kaggle';
       if(!await uiConfirm('Đổi cấu hình GPU/TPU',`Tài khoản "${prevProf.name}" đang chạy ${prevProf.accelerator_label}. Bạn cần bấm "${actLabel}" sau khi lưu để áp dụng loại GPU/TPU mới. Lưu thay đổi?`,false))return;
     }
-    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:payload});
-    rgState=await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:!!rgState.active_id,active_id:rgState.active_id}});
-    clearRgForm();renderRemoteGpu();toast('Đã lưu tài khoản Remote GPU','ok');
-  }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message;toast(e.message,'err')}
+    setRgState(await api('/api/remote-gpu/profiles',{method:'POST',body:payload}));
+    setRgState(await api('/api/remote-gpu/config',{method:'PUT',body:{enabled:!!rgState.active_id,active_id:rgState.active_id}}));
+    clearRgForm(true);renderRemoteGpu();toast('Đã lưu tài khoản Remote GPU','ok');
+  }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err');toast(e.message,'err')}
 });
 $('#rg_save_start').onclick=()=>withBusy($('#rg_save_start'),async()=>{
   if(!await confirmIfJobBusy('Khởi động phiên Kaggle mới'))return;
   try{
-    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()});
+    setRgState(await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()}));
     const pid=rgState.active_id;
     await maybeStopOtherLiveKaggle(pid);
-    clearRgForm();renderRemoteGpu();
-    rgState=await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(pid)}`,{method:'POST'});
-    renderRemoteGpu();toast('Đã đẩy kernel lên Kaggle — đang chờ GPU/TPU sẵn sàng…','ok');
-  }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message;toast(e.message,'err');await loadRemoteGpu();}
+    renderRemoteGpu();
+    setRgState(await api(`/api/remote-gpu/kaggle/start/${encodeURIComponent(pid)}`,{method:'POST'}));
+    clearRgForm(true);renderRemoteGpu();toast('Đã đẩy kernel lên Kaggle — đang chờ GPU/TPU sẵn sàng…','ok');
+  }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err');toast(e.message,'err');await loadRemoteGpu();}
 });
 $('#rg_save_modal_start').onclick=()=>withBusy($('#rg_save_modal_start'),async()=>{
+  if(rgState.modal_sdk_installed===false){
+    setStatusHint($('#rg_msg'),'Máy chưa cài Modal SDK — bấm "Cài Modal SDK ngay" ở trên trước khi Deploy.','err');
+    toast('Vui lòng bấm "Cài Modal SDK ngay" ở khung Modal trước.','warn');
+    return;
+  }
   if(!await confirmIfJobBusy('Deploy GPU Worker lên Modal'))return;
   try{
-    rgState=await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()});
+    setRgState(await api('/api/remote-gpu/profiles',{method:'POST',body:rgFormPayload()}));
     const pid=rgState.active_id;
     await maybeStopOtherLiveKaggle(pid);
-    clearRgForm();renderRemoteGpu();
-    rgState=await api(`/api/remote-gpu/modal/start/${encodeURIComponent(pid)}`,{method:'POST'});
-    renderRemoteGpu();toast('Đang build & deploy GPU Worker lên Modal (1–3 phút)…','ok');
-  }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message;toast(e.message,'err');await loadRemoteGpu();}
+    renderRemoteGpu();
+    setRgState(await api(`/api/remote-gpu/modal/start/${encodeURIComponent(pid)}`,{method:'POST'}));
+    clearRgForm(true);renderRemoteGpu();toast('Đang build & deploy GPU Worker lên Modal (1–3 phút)…','ok');
+  }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err');toast(e.message,'err');await loadRemoteGpu();}
+});
+$('#rg_md_tid').addEventListener('input',()=>{
+  const raw=($('#rg_md_tid').value||'').trim();
+  if(!raw)return;
+  let tid='',tsec='';
+  if(raw.startsWith('{')){
+    try{const o=JSON.parse(raw);if(o&&typeof o==='object'){tid=String(o.token_id||'').trim();tsec=String(o.token_secret||'').trim();}}catch{}
+  }else if(raw.includes('token_id')&&raw.includes('token_secret')&&raw.includes('=')){
+    const m1=raw.match(/token_id\s*=\s*["']([^"']+)["']/);
+    const m2=raw.match(/token_secret\s*=\s*["']([^"']+)["']/);
+    if(m1)tid=m1[1].trim();if(m2)tsec=m2[1].trim();
+  }
+  if(tid&&tsec){
+    $('#rg_md_tid').value=tid;$('#rg_md_tsec').value=tsec;
+    setStatusHint($('#rg_msg'),'Đã tự tách Modal Token ID & Token Secret!','ok');
+  }
+});
+$('#rg_md_install_sdk').onclick=()=>withBusy($('#rg_md_install_sdk'),async()=>{
+  const msgEl=$('#rg_md_sdk_msg');if(msgEl){msgEl.dataset.busy='1';delete msgEl.dataset.sticky;msgEl.textContent='Đang cài modal>=1.0 (chờ 10–30s)…';}
+  try{
+    const r=await api('/api/remote-gpu/modal/install-sdk',{method:'POST'});
+    if(msgEl){delete msgEl.dataset.busy;delete msgEl.dataset.sticky;}
+    toast(r.message||'Đã cài Modal SDK!','ok');
+    await loadRemoteGpu();
+  }catch(e){
+    if(msgEl){delete msgEl.dataset.busy;msgEl.dataset.sticky='1';msgEl.textContent='Lỗi: '+e.message;}
+    toast(e.message,'err');
+  }
 });
 $('#rg_test_form').onclick=()=>withBusy($('#rg_test_form'),async()=>{
-  $('#rg_msg').textContent='Đang kiểm tra /health…';
+  const prov=$('#rg_provider').value;
+  const pid=$('#rg_id').value||null;
+  const prof=pid?(rgState.profiles||[]).find(x=>x.id===pid):null;
+  const effUrl=($('#rg_url').value||'').trim()||(prof?(prof.url||''):'');
+  const hasNewMdTok=!!(($('#rg_md_tid').value||'').trim()||($('#rg_md_tsec').value||'').trim());
+  if(prov==='modal'&&(!effUrl||hasNewMdTok)){
+    setStatusHint($('#rg_msg'),'Đang xác thực Modal Token…');
+    try{
+      const r=await api('/api/remote-gpu/modal/verify-token',{method:'POST',body:{id:pid,modal_token_id:$('#rg_md_tid').value||null,modal_token_secret:$('#rg_md_tsec').value||null}});
+      setStatusHint($('#rg_msg'),r.ok?`OK (${r.latency_ms} ms): ${r.message}`:`Lỗi: ${r.error||'Token không hợp lệ'}`,r.ok?'ok':'err');
+      toast(r.ok?r.message:(r.error||'Token không hợp lệ'),r.ok?'ok':'err');
+    }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err');toast(e.message,'err');}
+    return;
+  }
+  setStatusHint($('#rg_msg'),'Đang kiểm tra /health…');
   try{
-    const r=await api('/api/remote-gpu/test',{method:'POST',body:{id:$('#rg_id').value||null,url:$('#rg_url').value||null,token:$('#rg_token').value||null}});
-    $('#rg_msg').textContent=r.ok?`OK (${r.latency_ms} ms): ${r.gpu||r.device}${r.idle_remaining_s!=null?' · Tự ngắt sau '+fmtDur(r.idle_remaining_s):''}`:`Lỗi: ${r.error||'Không kết nối được'}`;
-    if($('#rg_id').value)await loadRemoteGpu();
-  }catch(e){$('#rg_msg').textContent='Lỗi: '+e.message}
+    const r=await api('/api/remote-gpu/test',{method:'POST',body:{id:pid,url:$('#rg_url').value||null,token:$('#rg_token').value||null}});
+    const onnxTag=r.models?(r.models.onnx_gpu?' · ONNX-GPU: Sẵn sàng':' · ONNX: CPU'):'';
+    setStatusHint($('#rg_msg'),r.ok?`GPU OK (${r.latency_ms} ms): ${r.gpu||r.device}${onnxTag}${r.idle_remaining_s!=null?' · Tự ngắt sau '+fmtDur(r.idle_remaining_s):''}`:`Lỗi: ${friendlyRgErr(r.error||'Không kết nối được')}`,r.ok?'ok':'err');
+    if(pid)await loadRemoteGpu();
+  }catch(e){setStatusHint($('#rg_msg'),'Lỗi: '+e.message,'err')}
 });
 syncRgProvider();
 
@@ -2723,7 +2906,7 @@ api('/api/auth').then(async a=>{
 }).catch(()=>{}).then(()=>api('/api/settings').then(s=>{settings=s}).catch(()=>{})).then(loadConcepts).then(()=>{
   CONCEPTS.forEach(c=>{KIND[c.kind]=KIND[c.kind]||c.title});
   syncDiscoverConcepts();
-  const b=$('#o_brand');if(b&&settings.brand&&!b.value)b.value=settings.brand.name||'';
+  const b=$('#o_brand');if(b&&settings.brand&&!b.value){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')b.value=bn;}
 });
 const pct=(a,b)=>b>0?Math.min(100,Math.round(100*a/b)):0;
 async function loadRes(){

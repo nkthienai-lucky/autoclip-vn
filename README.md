@@ -12,8 +12,8 @@ uv run autoclip-vn serve                      # http://127.0.0.1:8765 (chạy lo
 AUTOCLIP_TOKEN=matkhau uv run autoclip-vn serve --host 0.0.0.0   # chạy trên server, bắt buộc mã truy cập
 ```
 
-Tab **Tạo mới** (nhiều concept: hai đoạn, một đoạn, đo nốt cao, bảng đỉnh nốt, video lời nhạc, so sánh giọng; nhạc nền/lồng tiếng/dịch phụ đề) → **Tìm nguồn** (tìm metadata YouTube, chấm điểm, luôn chờ duyệt) → **Hàng đợi** (tiến độ từng giai đoạn, log, huỷ/chạy lại) → **Thư viện** (xem video, sửa timeline, tải `.srt` đã dịch, xuất 1:1 / 4:5 / 16:9) → **Đăng & Lịch** (duyệt bản quyền bắt buộc, xuất gói ZIP sẵn sàng đăng, YouTube Shorts / TikTok) → **Cài đặt** (CPU/GPU, bộ mã hoá, LLM, STT, nhạc nền CC0, TTS, thương hiệu, mã truy cập).
-Dữ liệu ở `data/` (SQLite + `settings.json`, khoá API được che khi gửi ra giao diện; OAuth kết nối kênh đăng lưu riêng ở `data/secrets.json` mode `0600`). Bản CPU cho server: `Dockerfile`.
+Tab **Tạo mới** (nhiều concept: hai đoạn, một đoạn, đo nốt cao, bảng đỉnh nốt, video lời nhạc, so sánh giọng; nhạc nền/lồng tiếng/dịch phụ đề) → **Tìm nguồn** (tìm metadata YouTube, chấm điểm, luôn chờ duyệt) → **Hàng đợi** (tiến độ từng giai đoạn, log, huỷ/chạy lại) → **Thư viện** (xem video, sửa timeline, tải `.srt` đã dịch, xuất 1:1 / 4:5 / 16:9) → **Đăng & Lịch** (duyệt bản quyền bắt buộc, xuất gói ZIP sẵn sàng đăng, YouTube Shorts / TikTok) → **Cài đặt** (CPU/GPU, bộ mã hoá, LLM API, STT API, TTS API, nhạc nền CC0, thương hiệu, mã truy cập, **Remote GPU Kaggle / Modal / Colab / Server**).
+Mọi khoá API model ngoài (**LLM / STT / TTS**) và tài khoản **Kaggle / Modal** đều thêm & sửa trực tiếp được trong **Tab Cài đặt** (lưu trong `data/settings.json` và `data/remote_gpu.json` mode `0600`, khoá bí mật được che khi gửi ra giao diện; OAuth kết nối kênh đăng lưu riêng ở `data/secrets.json` mode `0600`). Bản CPU cho server: `Dockerfile`.
 
 **Tối ưu CPU (cài *Chỉ CPU*, Quét nốt cao = *Nhanh*):** làm mờ nền 1/4 độ phân giải (PSNR ~48 dB), mã hoá khối song song tôn trọng giới hạn luồng, tái sử dụng STFT/mel và cache `WhisperModel` LRU-1 trên CPU. Đo lạnh trên CPU 16 luồng (`CUDA_VISIBLE_DEVICES=""`): `chorus` 40s giảm từ `107.0s -> 44.2s` (**2.42×**), sửa caption trên timeline `1.42s` (0 khối encode lại), xuất `4:5` `8.37s`. Chi tiết: `docs/superpowers/bench/final-cpu-results.md`.
 
@@ -52,14 +52,17 @@ autoclip-vn models export-fcpe  # export assets/models/fcpe.onnx (cần nhóm de
 
 ## Tăng tốc GPU từ xa (Kaggle T4 ×2 / TPU VM / Modal / Colab / Server) + Đổi tài khoản nhanh
 
-Nếu máy cá nhân chạy bản nhẹ `onnx-cpu` (không có GPU rời), bạn vẫn có thể tận dụng **Kaggle GPU T4 ×2 / TPU VM miễn phí** (~30h GPU/tuần + ~20h TPU/tuần quota riêng mỗi tài khoản) hoặc **Modal Serverless GPU** (`$30/tháng` credit miễn phí, scale-to-zero về `$0`) bằng các script / notebook đóng gói sẵn trong thư mục [`notebooks/`](notebooks/):
+Nếu máy cá nhân chạy bản nhẹ `onnx-cpu` (không có GPU rời), bạn vẫn có thể tận dụng **Kaggle GPU T4 ×2 / TPU VM miễn phí** (~30h GPU/tuần + ~20h TPU/tuần quota riêng mỗi tài khoản) hoặc **Modal Serverless GPU** (`$30/tháng` credit miễn phí, scale-to-zero về `$0`) bằng các script / notebook đóng gói sẵn trong [`notebooks/`](notebooks/). Xem hướng dẫn chi tiết từng bước tại [**`docs/remote-gpu-guide.md`**](docs/remote-gpu-guide.md).
 
-1. **Khuyên dùng — Local Studio + Kaggle GPU / TPU Worker 1-click ([`notebooks/kaggle_gpu_worker.ipynb`](notebooks/kaggle_gpu_worker.ipynb)):**
+1. **Local Studio + Kaggle GPU / TPU Worker 1-click ([`notebooks/kaggle_gpu_worker.ipynb`](notebooks/kaggle_gpu_worker.ipynb)):**
    - **Cách nhanh nhất (ngay trong Studio):** Vào **Cài đặt → Tăng tốc GPU / TPU từ xa**, chọn nền tảng `Kaggle`, điền **Kaggle Username** và **API Token (`KGAT_...` hoặc nội dung `kaggle.json`)**, chọn **GPU Tesla T4 ×2** (2×16 GB, tính 1:1 vào quota GPU ~30h/tuần) hoặc **TPU VM v5e-8** (quota riêng ~20h/tuần) cùng mốc tự ngắt (**15p / 20p / 30p / tuỳ chỉnh**), rồi bấm **Lưu & Khởi động GPU Kaggle**.
    - **Cách thủ công:** Upload notebook lên Kaggle (`Accelerator: GPU T4 x2`, bật `Internet On`), chạy 2 cell để lấy **Worker URL** + **Bearer Token** rồi dán vào Studio (hoặc chạy `autoclip-vn gpu-worker --idle-minutes 15` trên server GPU riêng).
    - Hỗ trợ lưu **nhiều tài khoản Kaggle / Modal / Colab / Server** trong `data/remote_gpu.json` (mode `0600`), theo dõi thời lượng phiên & ước tính quota tuần GPU/TPU (reset thứ Bảy 00:00 UTC), truyền tải FLAC cắt đúng đoạn âm thanh (giảm băng thông 15–90×) và cảnh báo khi đổi tài khoản lúc job đang chạy hoặc phiên cũ còn mở. Nếu Worker tắt hoặc rớt mạng, Studio tự động chuyển về ONNX CPU cục bộ.
 2. **Modal Serverless GPU — Tự ngủ về `$0`, không cần tunnel rời ([`notebooks/modal_gpu_worker.py`](notebooks/modal_gpu_worker.py)):**
-   - **Deploy 1-click trong Studio:** cài thêm `uv pip install -e ".[modal]"` (hoặc `uv pip install "modal>=1.0"`), chọn nền tảng **Modal Serverless**, dán **Token ID (`ak-...`) + Token Secret (`as-...`)** (hoặc `~/.modal.toml`), chọn GPU (**T4 / L4 / A10G / L40S**) và mốc **scale-to-zero (1–20p)** rồi bấm **Lưu & Deploy Modal GPU**. Studio tự mount `modal.Volume` (`autoclip-vn-models`) để cache model ONNX/Whisper và theo dõi ước tính chi phí tháng.
+   - **Deploy 1-click trong Studio:**
+     1. Lấy **Token ID (`ak-...`) + Token Secret (`as-...`)** tại *modal.com → Settings → API Tokens* (hoặc `modal token new` → `~/.modal.toml`).
+     2. Cài SDK trên máy chạy Studio: `uv pip install -e ".[modal]"` (hoặc `uv pip install "modal>=1.0"`).
+     3. Vào **Cài đặt → Tăng tốc GPU / TPU từ xa**, chọn **Modal Serverless**, dán token, chọn GPU (**T4 / L4 / A10G / L40S**) và mốc **scale-to-zero (1–20p, khuyên dùng 5p)** rồi bấm **Lưu & Deploy Modal GPU**. Studio tự mount `modal.Volume` (`autoclip-vn-models`) để cache model ONNX/Whisper và ước tính chi phí tháng.
    - **Chạy độc lập qua CLI:** `modal token new && AUTOCLIP_WORKER_TOKEN="mat-khau" MODAL_GPU=L4 modal deploy notebooks/modal_gpu_worker.py`, sau đó dán URL `https://...modal.run` + token vào Studio.
 3. **Chạy trọn bộ trên Kaggle ([`notebooks/kaggle_studio.ipynb`](notebooks/kaggle_studio.ipynb)):** chạy cả giao diện Web Studio trực tiếp trên Kaggle kèm mã truy cập bảo vệ.
 
@@ -166,6 +169,8 @@ uv run autoclip-vn publish export-pack 1   # tạo publish_pack_1.zip (video, co
 |---|---|---|
 | Nạp nguồn (+ phụ đề YouTube json3) | `ingest.py` | yt-dlp |
 | Beat, downbeat, năng lượng, độ lặp lại | `analysis/audio.py` | librosa |
+| Tách giọng & đo cao độ | `analysis/vocals.py`, `analysis/onnx_ai.py` | UVR-MDX-NET ONNX, Swift-F0 / FCPE |
+| Remote GPU Worker (tuỳ chọn) | `analysis/remote_gpu.py`, `kaggle_api.py`, `modal_api.py`, `gpu_worker.py` | Kaggle API (T4×2/TPU), Modal Serverless, FLAC slice |
 | Chọn đoạn hay (điệp khúc/cao trào, khớp downbeat) | `select.py` | — |
 | Cắt cảnh | `analysis/shots.py` | PySceneDetect |
 | Crop 9:16 theo mặt / nền mờ | `analysis/faces.py` | OpenCV YuNet |
