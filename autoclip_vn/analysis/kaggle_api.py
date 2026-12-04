@@ -96,7 +96,7 @@ else:
 
 os.chdir(REPO_DIR)
 mode_tag = "gpu" if CFG["is_gpu"] else "tpu"
-marker = f".venv/.worker_ready_{{mode_tag}}"
+marker = f".venv/.worker_ready_v2_{{mode_tag}}"
 
 if not os.path.isfile(marker):
     os.environ.setdefault("UV_LINK_MODE", "copy")
@@ -107,19 +107,18 @@ if not os.path.isfile(marker):
     worker_pkgs = (
         '"fastapi>=0.165.0" "uvicorn[standard]>=0.55.0" "python-multipart>=0.0.34" '
         '"httpx>=0.27" "pydantic>=2.7" "typer>=0.12" "rich>=13.7" "python-dotenv>=1.0" '
-        '"numpy>=1.26" "librosa>=0.10.2" "soundfile>=0.12" "swift-f0>=0.2" "faster-whisper>=1.1.0"'
+        '"numpy>=1.26" "librosa>=0.10.2" "soundfile>=0.12" "faster-whisper>=1.1.0"'
     )
     ort_pkg = '"onnxruntime-gpu[cuda,cudnn]>=1.19,<1.24"' if CFG["is_gpu"] else '"onnxruntime>=1.19"'
     run(f'export PATH="$HOME/.local/bin:$PATH"; UV_LINK_MODE=copy uv pip install --python .venv/bin/python {{ort_pkg}} {{worker_pkgs}}')
-    run('export PATH="$HOME/.local/bin:$PATH"; UV_LINK_MODE=copy uv pip install --python .venv/bin/python --no-deps -e .')
+    run('export PATH="$HOME/.local/bin:$PATH"; UV_LINK_MODE=copy uv pip install --python .venv/bin/python --no-deps "swift-f0>=0.2" -e .')
     subprocess.run(
         [".venv/bin/python", "-c", "from autoclip_vn.analysis import onnx_ai; p = onnx_ai.ensure_mdx_vocal(download=True); print('MDX_READY:', p)"],
         check=True,
     )
     open(marker, "w").write("ok\\n")
 
-sys_plat = sysconfig.get_path("platlib") or ""
-extra_libs = sorted(glob.glob(f"{{sys_plat}}/nvidia/*/lib")) + ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
+extra_libs = ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
 CFG["ld_extra"] = ":".join([p for p in extra_libs if os.path.isdir(p)])
 
 launch_worker = """

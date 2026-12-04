@@ -135,6 +135,7 @@ def worker_health(_: None = Depends(_require_auth)) -> dict[str, Any]:
         "ok": True,
         "device": device,
         "gpu": gpu_name,
+        "nvidia_gpu": _nvidia_smi_name(),
         "accelerator": os.environ.get("AUTOCLIP_WORKER_ACCEL", ""),
         "cpu_cores": os.cpu_count() or 1,
         "uptime_s": max(0, int(now - _started_at)),
