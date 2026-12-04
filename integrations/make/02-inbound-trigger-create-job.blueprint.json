@@ -29,8 +29,8 @@
             "value": "{{formatDate(now; \"X\")}}"
           },
           {
-            "name": "raw_body",
-            "value": "{\"action\":\"create_job\",\"idempotency_key\":\"{{ifempty(1.idempotency_key; \"make-\" + formatDate(now; \"X\"))}}\",\"payload\":{\"kind\":\"{{ifempty(1.kind; \"chorus\")}}\",\"sources\":[\"{{1.source_url}}\"]}}"
+            "name": "kind",
+            "value": "{{ifempty(1.kind; \"chorus\")}}"
           }
         ],
         "scope": "roundtrip"
@@ -39,7 +39,7 @@
         "designer": {
           "x": 280,
           "y": 0,
-          "name": "Dựng timestamp & raw JSON body"
+          "name": "Chuẩn bị timestamp & kind"
         }
       }
     },
@@ -50,8 +50,8 @@
       "mapper": {
         "variables": [
           {
-            "name": "signature",
-            "value": "sha256={{sha256(2.ts + \".\" + 2.raw_body; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>\"; \"text\")}}"
+            "name": "raw_body",
+            "value": "{\"action\":\"create_job\",\"idempotency_key\":\"{{ifempty(1.idempotency_key; join(add(emptyarray; \"make\"; 2.ts); \"-\"))}}\",\"payload\":{\"kind\":\"{{2.kind}}\",\"sources\":[\"{{1.source_url}}\"]}}"
           }
         ],
         "scope": "roundtrip"
@@ -60,12 +60,33 @@
         "designer": {
           "x": 560,
           "y": 0,
-          "name": "Tính chữ ký HMAC-SHA256"
+          "name": "Dựng raw JSON body"
         }
       }
     },
     {
       "id": 4,
+      "module": "util:SetMultipleVariables",
+      "version": 1,
+      "mapper": {
+        "variables": [
+          {
+            "name": "signature",
+            "value": "sha256={{sha256(join(add(emptyarray; 2.ts; 3.raw_body); \".\"); \"hex\"; \"<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>\"; \"text\")}}"
+          }
+        ],
+        "scope": "roundtrip"
+      },
+      "metadata": {
+        "designer": {
+          "x": 840,
+          "y": 0,
+          "name": "Tính chữ ký HMAC-SHA256"
+        }
+      }
+    },
+    {
+      "id": 5,
       "module": "http:ActionSendData",
       "version": 3,
       "parameters": {
@@ -86,14 +107,14 @@
           },
           {
             "name": "X-AutoClip-Signature",
-            "value": "{{3.signature}}"
+            "value": "{{4.signature}}"
           }
         ],
         "qs": [],
         "bodyType": "raw",
         "contentType": "application/json",
-        "data": "{{2.raw_body}}",
-        "parseResponse": true,
+        "data": "{{3.raw_body}}",
+        "parseResponse": false,
         "timeout": 120,
         "shareCookies": false,
         "rejectUnauthorized": true,
@@ -105,19 +126,19 @@
       },
       "metadata": {
         "designer": {
-          "x": 840,
+          "x": 1120,
           "y": 0,
           "name": "POST /api/webhooks/trigger (create_job)"
         }
       }
     },
     {
-      "id": 5,
+      "id": 6,
       "module": "gateway:WebhookRespond",
       "version": 1,
       "mapper": {
         "status": "200",
-        "body": "{{4.data}}",
+        "body": "{{5.data}}",
         "headers": [
           {
             "key": "Content-Type",
@@ -127,7 +148,7 @@
       },
       "metadata": {
         "designer": {
-          "x": 1120,
+          "x": 1400,
           "y": 0,
           "name": "Trả kết quả job_ids"
         }

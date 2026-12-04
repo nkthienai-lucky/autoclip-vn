@@ -20,12 +20,58 @@
     },
     {
       "id": 2,
+      "module": "util:SetMultipleVariables",
+      "version": 1,
+      "mapper": {
+        "variables": [
+          {
+            "name": "ts_hdr",
+            "value": "{{ifempty(get(map(1.headers; \"value\"; \"name\"; \"x-autoclip-timestamp\"); 1); get(1.headers; \"x-autoclip-timestamp\"))}}"
+          },
+          {
+            "name": "sig_hdr",
+            "value": "{{ifempty(get(map(1.headers; \"value\"; \"name\"; \"x-autoclip-signature\"); 1); get(1.headers; \"x-autoclip-signature\"))}}"
+          }
+        ],
+        "scope": "roundtrip"
+      },
+      "metadata": {
+        "designer": {
+          "x": 260,
+          "y": 0,
+          "name": "Đọc header X-AutoClip-Timestamp & Signature"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "module": "util:SetMultipleVariables",
+      "version": 1,
+      "mapper": {
+        "variables": [
+          {
+            "name": "expected_sig",
+            "value": "sha256={{sha256(join(add(emptyarray; 2.ts_hdr; 1.value); \".\"); \"hex\"; \"<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>\"; \"text\")}}"
+          }
+        ],
+        "scope": "roundtrip"
+      },
+      "metadata": {
+        "designer": {
+          "x": 520,
+          "y": 0,
+          "name": "Tính chữ ký HMAC-SHA256 kỳ vọng"
+        }
+      }
+    },
+    {
+      "id": 4,
       "module": "builtin:BasicRouter",
       "version": 1,
       "mapper": null,
       "metadata": {
         "designer": {
-          "x": 280,
+          "x": 780,
           "y": 0
         }
       },
@@ -33,7 +79,7 @@
         {
           "flow": [
             {
-              "id": 3,
+              "id": 5,
               "module": "gateway:WebhookRespond",
               "version": 1,
               "filter": {
@@ -41,8 +87,8 @@
                 "conditions": [
                   [
                     {
-                      "a": "{{get(1.headers; \"x-autoclip-signature\")}}",
-                      "b": "sha256={{sha256(get(1.headers; \"x-autoclip-timestamp\") + \".\" + 1.value; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>\"; \"text\")}}",
+                      "a": "{{2.sig_hdr}}",
+                      "b": "{{3.expected_sig}}",
                       "o": "text:equal"
                     }
                   ]
@@ -60,14 +106,14 @@
               },
               "metadata": {
                 "designer": {
-                  "x": 560,
+                  "x": 1060,
                   "y": -140,
                   "name": "Trả 200 OK ngay"
                 }
               }
             },
             {
-              "id": 4,
+              "id": 6,
               "module": "json:ParseJSON",
               "version": 1,
               "parameters": {
@@ -78,20 +124,20 @@
               },
               "metadata": {
                 "designer": {
-                  "x": 840,
+                  "x": 1340,
                   "y": -140,
                   "name": "Parse Envelope JSON"
                 }
               }
             },
             {
-              "id": 5,
+              "id": 7,
               "module": "builtin:BasicRouter",
               "version": 1,
               "mapper": null,
               "metadata": {
                 "designer": {
-                  "x": 1120,
+                  "x": 1620,
                   "y": -140
                 }
               },
@@ -99,7 +145,7 @@
                 {
                   "flow": [
                     {
-                      "id": 6,
+                      "id": 8,
                       "module": "google-sheets:addRow",
                       "version": 2,
                       "filter": {
@@ -107,9 +153,30 @@
                         "conditions": [
                           [
                             {
-                              "a": "{{4.event}}",
-                              "b": "job.done|job.failed|post.published|post.failed",
-                              "o": "text:contain"
+                              "a": "{{6.event}}",
+                              "b": "job.done",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "job.failed",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "post.published",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "post.failed",
+                              "o": "text:equal"
                             }
                           ]
                         ]
@@ -125,20 +192,20 @@
                         "includesHeaders": true,
                         "tableFirstRow": "A1:Z1",
                         "values": {
-                          "0": "{{4.id}}",
-                          "1": "{{4.event}}",
-                          "2": "{{4.timestamp}}",
-                          "3": "{{4.data.job_id}}",
-                          "4": "{{4.data.post_id}}",
-                          "5": "{{4.data.title}}",
-                          "6": "{{4.data.status}}",
-                          "7": "{{4.data.video_url}}",
-                          "8": "{{4.data.error}}"
+                          "0": "{{6.id}}",
+                          "1": "{{6.event}}",
+                          "2": "{{6.timestamp}}",
+                          "3": "{{6.data.job_id}}",
+                          "4": "{{6.data.post_id}}",
+                          "5": "{{6.data.title}}",
+                          "6": "{{6.data.status}}",
+                          "7": "{{6.data.video_url}}",
+                          "8": "{{6.data.error}}"
                         }
                       },
                       "metadata": {
                         "designer": {
-                          "x": 1400,
+                          "x": 1900,
                           "y": -260,
                           "name": "Ghi nhật ký Google Sheets"
                         }
@@ -149,7 +216,7 @@
                 {
                   "flow": [
                     {
-                      "id": 7,
+                      "id": 9,
                       "module": "telegram:SendMessage",
                       "version": 1,
                       "filter": {
@@ -157,9 +224,30 @@
                         "conditions": [
                           [
                             {
-                              "a": "{{4.event}}",
-                              "b": "job.done|job.failed|post.published|post.failed",
-                              "o": "text:contain"
+                              "a": "{{6.event}}",
+                              "b": "job.done",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "job.failed",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "post.published",
+                              "o": "text:equal"
+                            }
+                          ],
+                          [
+                            {
+                              "a": "{{6.event}}",
+                              "b": "post.failed",
+                              "o": "text:equal"
                             }
                           ]
                         ]
@@ -169,13 +257,13 @@
                       },
                       "mapper": {
                         "chatId": "<REPLACE_WITH_TELEGRAM_CHAT_ID>",
-                        "text": "📣 AutoClip-VN: {{4.event}}\n• Tiêu đề: {{4.data.title}}\n• Trạng thái: {{4.data.status}}\n• Job #{{4.data.job_id}} | Post #{{4.data.post_id}}\n• Video: {{4.data.video_url}}\n• Lỗi: {{4.data.error}}",
+                        "text": "📣 AutoClip-VN: {{6.event}}\n• Tiêu đề: {{6.data.title}}\n• Trạng thái: {{6.data.status}}\n• Job #{{6.data.job_id}} | Post #{{6.data.post_id}}\n• Video: {{6.data.video_url}}\n• Lỗi: {{6.data.error}}",
                         "parseMode": "",
                         "disableNotification": false
                       },
                       "metadata": {
                         "designer": {
-                          "x": 1400,
+                          "x": 1900,
                           "y": -20,
                           "name": "Báo Telegram"
                         }
@@ -190,7 +278,7 @@
         {
           "flow": [
             {
-              "id": 8,
+              "id": 10,
               "module": "gateway:WebhookRespond",
               "version": 1,
               "filter": {
@@ -198,8 +286,8 @@
                 "conditions": [
                   [
                     {
-                      "a": "{{get(1.headers; \"x-autoclip-signature\")}}",
-                      "b": "sha256={{sha256(get(1.headers; \"x-autoclip-timestamp\") + \".\" + 1.value; \"hex\"; \"<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>\"; \"text\")}}",
+                      "a": "{{2.sig_hdr}}",
+                      "b": "{{3.expected_sig}}",
                       "o": "text:notequal"
                     }
                   ]
@@ -217,7 +305,7 @@
               },
               "metadata": {
                 "designer": {
-                  "x": 560,
+                  "x": 1060,
                   "y": 140,
                   "name": "Trả 401 Invalid Signature"
                 }

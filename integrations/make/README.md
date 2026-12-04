@@ -37,7 +37,7 @@ Thư mục `integrations/make/` cung cấp **2 Blueprint JSON** import trực ti
    - **JSON pass-through:** `Yes` *(bắt buộc để giữ nguyên raw JSON string tại `1.value` khi verify HMAC)*
 2. Copy URL webhook dạng `https://hook.eu2.make.com/...`.
 3. Mở AutoClip Studio → **Cài đặt → Webhooks**, tạo Outbound Webhook chọn nền tảng **Make.com**, dán URL trên và copy **Signing Secret** (hiện 1 lần).
-4. Trong Make, mở 2 Filter trên `BasicRouter` (nhánh `200` và nhánh `401`) và thay `<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>` bằng Signing Secret vừa copy.
+4. Trong Make, mở module 3 (`Set multiple variables` — tính `expected_sig`) và thay `<REPLACE_WITH_AUTOCLIP_WEBHOOK_SECRET>` bằng Signing Secret vừa copy.
 5. Gắn kết nối **Google Sheets** (chọn Spreadsheet/Sheet) và **Telegram Bot** (`chatId`), bật **Scheduling: ON (Immediately as data arrives)**.
 6. Quay lại AutoClip Studio bấm **Gửi thử** để xác nhận `delivered (200)`.
 
@@ -47,5 +47,5 @@ Thư mục `integrations/make/` cung cấp **2 Blueprint JSON** import trực ti
    ./scripts/tunnel.sh autoclip
    ```
 2. Import `integrations/make/02-inbound-trigger-create-job.blueprint.json`.
-3. Tạo Custom Webhook cho module 1, thay `<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>` trong module 3 bằng `webhook.inbound_secret` của Studio, và thay `<REPLACE_WITH_CLOUDFLARED_TUNNEL_HOST>` trong module 4 bằng domain `*.trycloudflare.com` vừa mở.
+3. Tạo Custom Webhook cho module 1, thay `<REPLACE_WITH_AUTOCLIP_INBOUND_SECRET>` trong module 4 bằng `webhook.inbound_secret` của Studio, và thay `<REPLACE_WITH_CLOUDFLARED_TUNNEL_HOST>` trong module 5 bằng domain `*.trycloudflare.com` vừa mở.
 4. Bật **Scheduling: ON** và thử gửi `POST` JSON `{"kind": "chorus", "source_url": "ytsearch1:nhac tre"}` vào webhook của Make để kiểm tra job mới được tạo kèm `idempotency_key`.

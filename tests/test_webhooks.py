@@ -2055,15 +2055,38 @@ def test_make_blueprints_schema_and_hmac_parity(api_env):
         all_strings = "\n".join(_collect_strings(bp))
         assert "sha256(" in all_strings and '"hex"' in all_strings and '"text"' in all_strings
         assert "sha256=" in all_strings
+
+        # Make IML guards: never use '+' inside {{...}} expressions (arithmetic only in IML),
+        # and never use text:contain with '|' pipe patterns (not regex OR in Make)
+        for s in _collect_strings(bp):
+            for expr in re.findall(r"\{\{(.*?)\}\}", s):
+                assert "+" not in expr, f"Invalid '+' in Make IML expression in {fname}: {expr!r}"
+        for mod in mods:
+            for cond_group in mod.get("filter", {}).get("conditions", []):
+                for cond in cond_group:
+                    assert not (cond.get("o") == "text:contain" and "|" in str(cond.get("b", ""))), (
+                        f"Broken pipe text:contain filter in {fname}: {cond!r}"
+                    )
+
         blueprints[fname] = bp
 
-    bp1_mods = [m["module"] for m in _collect_modules(blueprints["01-outbound-events-sheets-telegram.blueprint.json"]["flow"])]
+    bp1_all_mods = _collect_modules(blueprints["01-outbound-events-sheets-telegram.blueprint.json"]["flow"])
+    bp1_mods = [m["module"] for m in bp1_all_mods]
     assert "gateway:CustomWebHook" in bp1_mods
     assert "builtin:BasicRouter" in bp1_mods
     assert "gateway:WebhookRespond" in bp1_mods
     assert "json:ParseJSON" in bp1_mods
     assert any(m.startswith("google-sheets:") for m in bp1_mods)
     assert any(m.startswith("telegram:") for m in bp1_mods)
+
+    bp1_text = "\n".join(_collect_strings(blueprints["01-outbound-events-sheets-telegram.blueprint.json"]))
+    assert 'map(1.headers; "value"; "name"; "x-autoclip-timestamp")' in bp1_text
+    assert 'map(1.headers; "value"; "name"; "x-autoclip-signature")' in bp1_text
+    for event_sink in ("google-sheets:addRow", "telegram:SendMessage"):
+        sink_mod = next(m for m in bp1_all_mods if m["module"] == event_sink)
+        cond_blocks = sink_mod["filter"]["conditions"]
+        assert len(cond_blocks) == 4
+        assert all(len(grp) == 1 and grp[0]["o"] == "text:equal" for grp in cond_blocks)
 
     bp2_mods = [m["module"] for m in _collect_modules(blueprints["02-inbound-trigger-create-job.blueprint.json"]["flow"])]
     assert "gateway:CustomWebHook" in bp2_mods
@@ -2072,6 +2095,7 @@ def test_make_blueprints_schema_and_hmac_parity(api_env):
     assert "gateway:WebhookRespond" in bp2_mods
     bp2_http = next(m for m in _collect_modules(blueprints["02-inbound-trigger-create-job.blueprint.json"]["flow"]) if m["module"] == "http:ActionSendData")
     assert "/api/webhooks/trigger" in str(bp2_http.get("mapper", {}).get("url", ""))
+    assert bp2_http.get("mapper", {}).get("parseResponse") is False
 
     # Live HMAC parity matching Make's built-in sha256(ts + "." + body; "hex"; secret; "text")
     def make_sha256_hex(text: str, secret: str) -> str:
