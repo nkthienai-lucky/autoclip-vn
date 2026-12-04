@@ -99,6 +99,7 @@ mode_tag = "gpu" if CFG["is_gpu"] else "tpu"
 marker = f".venv/.worker_ready_{{mode_tag}}"
 
 if not os.path.isfile(marker):
+    os.environ.setdefault("UV_LINK_MODE", "copy")
     run('export PATH="$HOME/.local/bin:$PATH"; command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh')
     py_ok = sys.version_info[:2] in ((3, 11), (3, 12))
     py_spec = f'"{{sys.executable}}"' if py_ok else "3.12"
@@ -108,26 +109,13 @@ if not os.path.isfile(marker):
         '"httpx>=0.27" "pydantic>=2.7" "typer>=0.12" "rich>=13.7" "python-dotenv>=1.0" '
         '"numpy>=1.26" "librosa>=0.10.2" "soundfile>=0.12" "swift-f0>=0.2" "faster-whisper>=1.1.0"'
     )
-    if CFG["is_gpu"]:
-        run(f'export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime-gpu>=1.19,<1.24" {{worker_pkgs}}')
-    else:
-        run(f'export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime>=1.19" {{worker_pkgs}}')
-    run('export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python --no-deps -e .')
-    if CFG["is_gpu"]:
-        sys_plat = sysconfig.get_path("platlib") or ""
-        extra_libs = sorted(glob.glob(f"{{sys_plat}}/nvidia/*/lib")) + ["/usr/local/cuda/lib64", "/usr/local/nvidia/lib64"]
-        ld_prefix = ":".join([p for p in extra_libs if os.path.isdir(p)])
-        probe_env = dict(os.environ)
-        if ld_prefix:
-            probe_env["LD_LIBRARY_PATH"] = f"{{ld_prefix}}:{{probe_env.get('LD_LIBRARY_PATH', '')}}".strip(":")
-        has_cuda = subprocess.run(
-            [".venv/bin/python", "-c", "from autoclip_vn.analysis import onnx_ai; raise SystemExit(0 if onnx_ai.onnx_has_cuda() else 1)"],
-            env=probe_env,
-        ).returncode == 0
-        if not has_cuda:
-            print("CUDA system libs chua du -> cai bo sung onnxruntime-gpu[cuda,cudnn]...", flush=True)
-            run('export PATH="$HOME/.local/bin:$PATH"; uv pip install --python .venv/bin/python "onnxruntime-gpu[cuda,cudnn]>=1.19,<1.24"')
-    run('.venv/bin/python -c "from autoclip_vn.analysis import onnx_ai; p=onnx_ai.ensure_mdx_vocal(download=True); print(\\"MDX_READY:\\", p)"')
+    ort_pkg = '"onnxruntime-gpu[cuda,cudnn]>=1.19,<1.24"' if CFG["is_gpu"] else '"onnxruntime>=1.19"'
+    run(f'export PATH="$HOME/.local/bin:$PATH"; UV_LINK_MODE=copy uv pip install --python .venv/bin/python {{ort_pkg}} {{worker_pkgs}}')
+    run('export PATH="$HOME/.local/bin:$PATH"; UV_LINK_MODE=copy uv pip install --python .venv/bin/python --no-deps -e .')
+    subprocess.run(
+        [".venv/bin/python", "-c", "from autoclip_vn.analysis import onnx_ai; p = onnx_ai.ensure_mdx_vocal(download=True); print('MDX_READY:', p)"],
+        check=True,
+    )
     open(marker, "w").write("ok\\n")
 
 sys_plat = sysconfig.get_path("platlib") or ""
@@ -280,6 +268,29 @@ def get_kernel_status(username: str, api_key: str, slug: str) -> dict[str, Any]:
     if resp.status_code >= 400:
         raise RuntimeError(_extract_kaggle_error(resp))
     return dict(resp.json() if resp.content else {})
+
+
+def get_kernel_error_tail(username: str, api_key: str, slug: str) -> str:
+    """Lấy dòng lỗi cuối từ /kernels/output khi kernel Kaggle dừng vì lỗi."""
+    clean_user, clean_key = parse_kaggle_credentials(username, api_key)
+    kernel_slug = slug.split("/", 1)[-1] if "/" in slug else slug
+    kw = _auth_kwargs(clean_user, api_key)
+    try:
+        with _kaggle_client(timeout=15.0) as client:
+            resp = client.get(
+                f"{KAGGLE_API_BASE}/kernels/output",
+                params={"userName": clean_user, "kernelSlug": kernel_slug},
+                **kw,
+            )
+        if resp.status_code >= 400 or not resp.content:
+            return ""
+        data = resp.json()
+        entries = json.loads(data.get("log") or "[]")
+        lines = [str(it.get("data") or "").strip() for it in entries if str(it.get("stream_name") or "") == "stderr"]
+        err_lines = [ln for ln in lines if ln and not ln.startswith("[NbConvertApp]") and "SyntaxWarning" not in ln]
+        return " | ".join(err_lines[-3:])[:260]
+    except Exception:
+        return ""
 
 
 def _start_callback_server(
@@ -485,7 +496,10 @@ def launch_kaggle_profile(
                                 launch_message="Kaggle đang cài thư viện & mở GPU Worker…",
                             )
                         elif kstatus in ("error", "cancelled", "cancel_acknowledged"):
-                            fail = str(st.get("failureMessage") or st.get("status") or "Kernel gặp lỗi trên Kaggle")
+                            fail = str(st.get("failureMessage") or "").strip()
+                            if not fail and kstatus == "error":
+                                fail = get_kernel_error_tail(kuser, kkey, slug)
+                            fail = fail or str(st.get("status") or "Kernel gặp lỗi trên Kaggle")
                             remote_gpu.update_profile_runtime(
                                 profile_id,
                                 launch_state="error",
