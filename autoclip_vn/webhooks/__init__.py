@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from . import dispatcher
+from .dispatcher import (
+    build_job_data,
+    build_post_data,
+    dispatch_due,
+    send_delivery,
+    test_webhook_now,
+)
 from .security import (
     clear_replay_cache,
     redact_all,
@@ -45,12 +53,16 @@ __all__ = [
     "WEBHOOK_EVENTS",
     "WebhookConflictError",
     "WebhookNotFoundError",
+    "build_job_data",
+    "build_post_data",
     "claim_due",
     "clear_replay_cache",
     "clear_stale_in_progress",
     "create_test_delivery",
     "create_webhook",
     "delete_webhook",
+    "dispatch_due",
+    "dispatcher",
     "ensure_schema",
     "enqueue_event",
     "get_webhook",
@@ -64,7 +76,9 @@ __all__ = [
     "redact_all",
     "reset_stale_delivering",
     "retry_delivery",
+    "send_delivery",
     "sign_payload",
+    "test_webhook_now",
     "truncate_redacted",
     "update_webhook",
     "validate_resolved_ip",

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from .. import webhooks
 from ..studio import db
 from . import secrets, store
 from .connectors import PublishConnector, PublishError, TikTokConnector, YouTubeShortsConnector
@@ -142,17 +143,28 @@ def _require_approved(p: dict) -> None:
 
 
 def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
-    p = _require_post(post_id)
-    if p["status"] == "canceled":
-        raise ValueError("Bài đăng đã bị huỷ.")
-    if not copyright_ack:
-        raise ValueError("Bắt buộc xác nhận bản quyền (copyright_ack=True) khi duyệt bài đăng.")
     now = time.time()
-    next_status = "scheduled" if p.get("scheduled_at") is not None else "approved"
-    if p["status"] == "published":
-        next_status = "published"
-    out = store.update_post(post_id, copyright_ack=1, approved_at=p.get("approved_at") or now, status=next_status, error="")
-    assert out is not None
+    with db.transaction() as conn:
+        p = store.get_post(post_id, conn=conn)
+        if p is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        if p["status"] == "canceled":
+            raise ValueError("Bài đăng đã bị huỷ.")
+        if not copyright_ack:
+            raise ValueError("Bắt buộc xác nhận bản quyền (copyright_ack=True) khi duyệt bài đăng.")
+        next_status = "scheduled" if p.get("scheduled_at") is not None else "approved"
+        if p["status"] == "published":
+            next_status = "published"
+        out = store.update_post(
+            post_id,
+            conn=conn,
+            copyright_ack=1,
+            approved_at=p.get("approved_at") or now,
+            status=next_status,
+            error="",
+        )
+        assert out is not None
+        webhooks.enqueue_event("post.approved", webhooks.build_post_data(out), conn=conn, now=now)
     return out
 
 
@@ -267,55 +279,57 @@ def publish_post(
     video_path = out_dir / "video.mp4"
 
     creds: dict[str, str] = {}
+    update_fields: dict = {}
     try:
         if p["platform"] == "export":
             pack = build_export_pack(post_id)
-            out = store.update_post(
-                post_id,
-                status="published",
-                published_at=time.time(),
-                export_path=str(pack),
-                error="",
+            update_fields = {"export_path": str(pack)}
+        else:
+            creds = secrets.get_secret(p["platform"])
+            if connector is None:
+                if p["platform"] == "youtube":
+                    connector = YouTubeShortsConnector(transport=transport)
+                elif p["platform"] == "tiktok":
+                    connector = TikTokConnector(transport=transport)
+                else:
+                    raise ValueError(f"Nền tảng không hỗ trợ kết nối trực tiếp: {p['platform']}")
+
+            post_obj = Post(
+                id=p["id"],
+                job_id=p["job_id"],
+                platform=p["platform"],
+                title=p["title"],
+                description=p["description"],
+                hashtags=list(p["hashtags"]),
+                scheduled_at=p["scheduled_at"],
+                status="publishing",
+                copyright_ack=bool(p["copyright_ack"]),
+                approved_at=p["approved_at"],
             )
-            assert out is not None
-            return out
-
-        creds = secrets.get_secret(p["platform"])
-        if connector is None:
-            if p["platform"] == "youtube":
-                connector = YouTubeShortsConnector(transport=transport)
-            elif p["platform"] == "tiktok":
-                connector = TikTokConnector(transport=transport)
-            else:
-                raise ValueError(f"Nền tảng không hỗ trợ kết nối trực tiếp: {p['platform']}")
-
-        post_obj = Post(
-            id=p["id"],
-            job_id=p["job_id"],
-            platform=p["platform"],
-            title=p["title"],
-            description=p["description"],
-            hashtags=list(p["hashtags"]),
-            scheduled_at=p["scheduled_at"],
-            status="publishing",
-            copyright_ack=bool(p["copyright_ack"]),
-            approved_at=p["approved_at"],
-        )
-        res = connector.publish(post_obj, video_path, creds)
+            res = connector.publish(post_obj, video_path, creds)
+            update_fields = {"remote_id": res.remote_id, "remote_url": res.remote_url}
     except Exception as e:  # noqa: BLE001
-        msg = secrets.redact(str(e), tuple(creds.values()))
-        store.update_post(post_id, status="failed", error=msg)
+        extra_vals = tuple(v for k, v in creds.items() if k != "account_name")
+        msg = webhooks.redact_all(str(e), extra=extra_vals)
+        err_ts = time.time()
+        with db.transaction() as conn:
+            failed_post = store.update_post(post_id, conn=conn, status="failed", error=msg)
+            if failed_post is not None:
+                webhooks.enqueue_event("post.failed", webhooks.build_post_data(failed_post), conn=conn, now=err_ts)
         raise PublishError(msg) from e
 
-    out = store.update_post(
-        post_id,
-        status="published",
-        published_at=time.time(),
-        remote_id=res.remote_id,
-        remote_url=res.remote_url,
-        error="",
-    )
-    assert out is not None
+    pub_ts = time.time()
+    with db.transaction() as conn:
+        out = store.update_post(
+            post_id,
+            conn=conn,
+            status="published",
+            published_at=pub_ts,
+            error="",
+            **update_fields,
+        )
+        assert out is not None
+        webhooks.enqueue_event("post.published", webhooks.build_post_data(out), conn=conn, now=pub_ts)
     return out
 
 

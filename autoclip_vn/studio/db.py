@@ -217,18 +217,39 @@ def reset_orphans() -> None:
     import signal
 
     from ..sched import LeaseClient
+    from ..webhooks import dispatcher, store as wh_store
 
     with _lock:
-        for r in conn().execute("SELECT id,pid FROM jobs WHERE status='running' AND pid>0").fetchall():
-            try:
-                cmd = Path(f"/proc/{r['pid']}/cmdline").read_bytes()
-                if b"autoclip_vn.studio.runner" in cmd:
-                    os.killpg(r["pid"], signal.SIGTERM)
-            except (OSError, ProcessLookupError):
-                pass
-        conn().execute("UPDATE jobs SET status='failed', error='Server dừng giữa chừng', finished=? "
-                       "WHERE status='running'", (time.time(),))
-        conn().commit()
+        pids = conn().execute("SELECT id, pid FROM jobs WHERE status='running' AND pid>0").fetchall()
+    for r in pids:
+        try:
+            cmd = Path(f"/proc/{r['pid']}/cmdline").read_bytes()
+            if b"autoclip_vn.studio.runner" in cmd:
+                os.killpg(r["pid"], signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+
+    now = time.time()
+    with transaction() as c:
+        orphans = c.execute("SELECT * FROM jobs WHERE status='running' ORDER BY id ASC").fetchall()
+        if orphans:
+            c.execute(
+                "UPDATE jobs SET status='failed', error='Server dừng giữa chừng', finished=? "
+                "WHERE status='running'",
+                (now,),
+            )
+            for r in orphans:
+                job_dict = _row(r)
+                assert job_dict is not None
+                job_dict["status"] = "failed"
+                job_dict["error"] = "Server dừng giữa chừng"
+                job_dict["finished"] = now
+                wh_store.enqueue_event(
+                    "job.failed",
+                    dispatcher.build_job_data(job_dict),
+                    conn=c,
+                    now=now,
+                )
     LeaseClient(settings.DATA / "studio.db").reap()
 
 

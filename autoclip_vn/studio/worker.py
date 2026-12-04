@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 import fcntl
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import traceback
 
-from .. import settings
+from .. import settings, webhooks
 from ..config import ROOT
+from ..publish import store as pub_store
 from ..sched import LeaseClient
 from . import db
+
+
+def _enqueue_job_event(conn: sqlite3.Connection, job_id: int, event_name: str, now: float) -> None:
+    row = conn.execute("SELECT * FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+    if row is None:
+        return
+    job_dict = db._row(row)
+    if job_dict is not None:
+        webhooks.enqueue_event(event_name, webhooks.build_job_data(job_dict), conn=conn, now=now)
 
 
 def auto_max_jobs() -> int:
@@ -45,6 +57,8 @@ class Worker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lockfd = None
+        self._wh_executor: ThreadPoolExecutor | None = None
+        self._wh_inflight: set[Future[object]] = set()
 
     def _acquire_instance_lock(self) -> None:
         """Chỉ một server dùng một thư mục dữ liệu (tránh reset_orphans giết job của server kia)."""
@@ -61,6 +75,19 @@ class Worker:
         self._acquire_instance_lock()
         self._stop.clear()
         db.reset_orphans()
+        webhooks.reset_stale_delivering()
+        webhooks.clear_stale_in_progress()
+        now = time.time()
+        with db.transaction() as conn:
+            for post in pub_store.recover_stale_publishing(conn=conn):
+                webhooks.enqueue_event(
+                    "post.failed",
+                    webhooks.build_post_data(post),
+                    conn=conn,
+                    now=now,
+                )
+        self._wh_inflight = set()
+        self._wh_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wh-dispatch")
         self._thread = threading.Thread(target=self._loop, daemon=True, name="job-worker")
         self._thread.start()
 
@@ -68,8 +95,18 @@ class Worker:
         self._stop.set()
         for jid in list(self.procs):
             self.cancel(jid)
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        if self._wh_executor is not None:
+            self._wh_executor.shutdown(wait=False, cancel_futures=True)
+            self._wh_executor = None
+        self._wh_inflight.clear()
         if self._lockfd:
-            self._lockfd.close()
+            try:
+                self._lockfd.close()
+            finally:
+                self._lockfd = None
 
     def cancel(self, job_id: int) -> bool:
         p = self.procs.get(job_id)
@@ -83,23 +120,50 @@ class Worker:
         job = db.get(job_id)
         if job and job["status"] == "queued":
             # Chỉ huỷ nếu vẫn còn queued (worker có thể vừa nhận job này).
-            with db._lock:
-                cur = db.conn().execute("UPDATE jobs SET status='canceled', finished=? WHERE id=? AND status='queued'",
-                                        (time.time(), job_id))
-                db.conn().commit()
-            if cur.rowcount == 1:
+            now = time.time()
+            canceled_ok = False
+            with db.transaction() as c:
+                cur = c.execute(
+                    "UPDATE jobs SET status='canceled', finished=? WHERE id=? AND status='queued'",
+                    (now, job_id),
+                )
+                if cur.rowcount == 1:
+                    canceled_ok = True
+                    _enqueue_job_event(c, job_id, "job.canceled", now)
+            if canceled_ok:
                 return True
             return self.cancel(job_id) if job_id in self.procs else False
         return False
 
+    def _reap_wh_inflight(self) -> None:
+        done_futs = {f for f in self._wh_inflight if f.done()}
+        for fut in done_futs:
+            self._wh_inflight.discard(fut)
+            try:
+                fut.result()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
     def _loop(self) -> None:
         last_reap = time.monotonic() - 5.0
+        last_prune = time.monotonic() - 3600.0
         while not self._stop.is_set():
             try:
                 now = time.monotonic()
                 if now - last_reap >= 5.0:
                     last_reap = now
                     LeaseClient(settings.DATA / "studio.db").reap()
+                if now - last_prune >= 3600.0:
+                    last_prune = now
+                    webhooks.prune_old()
+
+                self._reap_wh_inflight()
+                wh_slots = max(0, 2 - len(self._wh_inflight))
+                if wh_slots > 0 and self._wh_executor is not None and not self._stop.is_set():
+                    for delivery in webhooks.claim_due(limit=wh_slots):
+                        fut = self._wh_executor.submit(webhooks.send_delivery, delivery)
+                        self._wh_inflight.add(fut)
+
                 free = max_jobs() - len(self.procs)
                 if free > 0:
                     for job in db.queued(free + 8):
@@ -139,7 +203,14 @@ class Worker:
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                                     start_new_session=True)
         except OSError as e:
-            db.update(jid, status="failed", error=f"Không chạy được tiến trình: {e}", finished=time.time())
+            now = time.time()
+            err_msg = webhooks.redact_all(f"Không chạy được tiến trình: {e}")
+            with db.transaction() as c:
+                c.execute(
+                    "UPDATE jobs SET status='failed', error=?, finished=? WHERE id=?",
+                    (err_msg, now, jid),
+                )
+                _enqueue_job_event(c, jid, "job.failed", now)
             return False
         self.procs[jid] = proc
         db.update(jid, pid=proc.pid)
@@ -201,15 +272,30 @@ class Worker:
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
             try:
+                now = time.time()
                 if jid in self.canceled:
                     self.canceled.discard(jid)
-                    db.update(jid, status="canceled", finished=time.time(), error="Đã huỷ")
+                    event_name = "job.canceled"
+                    fields: dict[str, object] = {"status": "canceled", "finished": now, "error": "Đã huỷ"}
                 elif code == 0 and result is not None:
-                    db.update(jid, status="done", progress=1.0, stage="xong", result=result,
-                              title=result.get("title", ""), out_dir=result.get("out_dir") or job["out_dir"],
-                              finished=time.time())
+                    event_name = "job.done"
+                    fields = {
+                        "status": "done",
+                        "progress": 1.0,
+                        "stage": "xong",
+                        "result": json.dumps(result, ensure_ascii=False),
+                        "title": result.get("title", ""),
+                        "out_dir": result.get("out_dir") or job["out_dir"],
+                        "finished": now,
+                    }
                 else:
-                    db.update(jid, status="failed", error=error or f"Tiến trình thoát với mã {code}",
-                              finished=time.time())
+                    event_name = "job.failed"
+                    err_txt = webhooks.redact_all(error or f"Tiến trình thoát với mã {code}")
+                    fields = {"status": "failed", "error": err_txt, "finished": now}
+
+                with db.transaction() as c:
+                    sets = ",".join(f"{k}=?" for k in fields)
+                    c.execute(f"UPDATE jobs SET {sets} WHERE id=?", (*fields.values(), jid))
+                    _enqueue_job_event(c, jid, event_name, now)
             except Exception:  # noqa: BLE001
                 traceback.print_exc()

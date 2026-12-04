@@ -9,7 +9,7 @@ import uuid
 from dataclasses import asdict
 from typing import Callable
 
-from .. import config
+from .. import config, webhooks
 from ..concepts import registry
 from ..studio import db, validate
 from . import expand, rank, store
@@ -208,6 +208,19 @@ def approve(did: int, candidate_ids: list[int], kind: str, options: dict | None 
                 (jid, now, cid),
             )
             job_ids.append(jid)
+        if job_ids:
+            webhooks.enqueue_event(
+                "discover.approved",
+                {
+                    "discovery_id": int(did),
+                    "kind": kind,
+                    "job_ids": list(job_ids),
+                    "batch": batch,
+                    "count": len(job_ids),
+                },
+                conn=conn,
+                now=now,
+            )
 
     return {"job_ids": job_ids, "batch": batch, "skipped": skipped}
 
