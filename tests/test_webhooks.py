@@ -2074,6 +2074,24 @@ def test_n8n_workflows_schema_and_security():
     assert slow_nodes.issubset(reach_after_200)
     assert any("/files/" in str(n.get("parameters", {}).get("content", "")) for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.stickyNote")
 
+    sheets_node = next(n for n in wf2["nodes"] if n["type"] == "n8n-nodes-base.googleSheets")
+    doc_val = str(sheets_node["parameters"]["documentId"]["value"])
+    assert "$env.GOOGLE_SHEETS_URL" in doc_val and "$env.GOOGLE_SHEETS_ID" in doc_val
+    assert "/spreadsheets\\/d\\/" in doc_val
+    schema_ids = [col["id"] for col in sheets_node["parameters"]["columns"]["schema"]]
+    assert schema_ids == [
+        "delivery_id",
+        "event",
+        "timestamp",
+        "job_id",
+        "post_id",
+        "kind",
+        "title",
+        "status",
+        "video_url",
+        "error",
+    ]
+
     # Workflow 3: 5-min publish_due_posts + 08:00 discover crons, 120000 ms timeout
     wf3 = workflows["03-daily-discover-and-scheduled-publish.json"]
     sched_nodes = [n for n in wf3["nodes"] if n["type"] == "n8n-nodes-base.scheduleTrigger"]

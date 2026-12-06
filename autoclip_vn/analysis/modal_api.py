@@ -392,7 +392,7 @@ def stop_modal_profile(profile_id: str) -> dict[str, Any]:
         try:
             modal_cmd = find_modal_cmd()
             proc = subprocess.run(
-                [*modal_cmd, "app", "stop", app_name],
+                [*modal_cmd, "app", "stop", "-y", app_name],
                 env=_modal_env(mtid, mtsec),
                 capture_output=True,
                 text=True,

@@ -139,7 +139,7 @@
         "documentId": {
           "__rl": true,
           "mode": "id",
-          "value": "={{ $env.GOOGLE_SHEETS_ID || '' }}"
+          "value": "={{ ((($env.GOOGLE_SHEETS_URL || $env.GOOGLE_SHEETS_ID || '').trim()).match(/\\/spreadsheets\\/d\\/([a-zA-Z0-9-_]+)/) || [])[1] || ($env.GOOGLE_SHEETS_URL || $env.GOOGLE_SHEETS_ID || '').trim() }}"
         },
         "sheetName": {
           "__rl": true,
@@ -159,7 +159,19 @@
             "status": "={{ $json.status }}",
             "video_url": "={{ $json.video_url }}",
             "error": "={{ $json.error }}"
-          }
+          },
+          "schema": [
+            {"id": "delivery_id", "displayName": "delivery_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "event", "displayName": "event", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "timestamp", "displayName": "timestamp", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "job_id", "displayName": "job_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "post_id", "displayName": "post_id", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "kind", "displayName": "kind", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "title", "displayName": "title", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "status", "displayName": "status", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "video_url", "displayName": "video_url", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true},
+            {"id": "error", "displayName": "error", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true}
+          ]
         },
         "options": {}
       }

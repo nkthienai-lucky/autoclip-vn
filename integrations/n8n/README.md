@@ -26,8 +26,8 @@ Các biến quan trọng (tuyệt đối **không** dùng `$vars` trả phí c�
 | `AUTOCLIP_WEBHOOK_SECRET` | Signing Secret copy 1 lần khi tạo Outbound Webhook trong Studio → **Cài đặt → Webhooks** |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Danh sách Telegram Chat ID được phép điều khiển bot, phân cách dấu phẩy |
 | `AUTOCLIP_INTAKE_KEY` | (Tuỳ chọn) Chuỗi kiểm tra header `X-Intake-Secret` trên `/webhook/autoclip-intake` *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
-| `GOOGLE_SHEETS_ID` | (Tuỳ chọn) ID bảng tính Google Sheets cho Workflow 2 *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
-| `AUTOCLIP_DISCOVER_TOPIC` | (Tuỳ chọn) Từ khoá mặc định cho cron tìm nguồn 08:00 sáng *(cần khai báo thêm vào `services.n8n.environment` trong `docker-compose.n8n.yml` nếu dùng)* |
+| `GOOGLE_SHEETS_URL` / `GOOGLE_SHEETS_ID` | (Tuỳ chọn) Dán nguyên link Google Sheet (`https://docs.google.com/spreadsheets/d/.../edit`) vào `GOOGLE_SHEETS_URL` (workflow tự tách lấy ID) hoặc điền trực tiếp ID vào `GOOGLE_SHEETS_ID` *(đã khai báo sẵn trong `docker-compose.n8n.yml`)* |
+| `AUTOCLIP_DISCOVER_TOPIC` | (Tuỳ chọn) Từ khoá mặc định cho cron tìm nguồn 08:00 sáng *(đã khai báo sẵn trong `docker-compose.n8n.yml`)* |
 
 ---
 

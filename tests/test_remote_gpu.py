@@ -832,7 +832,7 @@ def test_modal_credentials_script_cost_and_studio_api(isolated_data: Path, monke
     r_stop = stc.post(f"/api/remote-gpu/modal/stop/{pid}")
     assert r_stop.status_code == 200
     assert r_stop.json()["profiles"][0]["launch_state"] == "stopped"
-    assert any(cmd[-3:] == ["app", "stop", "autoclip-modal-test"] for cmd in stop_cmds)
+    assert any(cmd[-4:] == ["app", "stop", "-y", "autoclip-modal-test"] for cmd in stop_cmds)
 
     # 7. Modal SDK install & token verification endpoints
     state_installed = {"ok": False}

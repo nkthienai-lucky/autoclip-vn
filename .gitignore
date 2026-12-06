@@ -1,4 +1,5 @@
 .env
+.env.n8n
 .venv/
 __pycache__/
 *.pyc
