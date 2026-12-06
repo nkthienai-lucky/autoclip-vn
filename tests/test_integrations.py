@@ -243,3 +243,447 @@ def test_resolve_google_client_precedence(monkeypatch: pytest.MonkeyPatch):
 
     # 1. Custom params override env vars & defaults
     assert resolve_google_client("custom-cid", "custom-csec") == ("custom-cid", "custom-csec", True)
+
+
+def _make_request(scheme: str = "http", host: str = "127.0.0.1:8765", path: str = "/api/integrations/google/start"):
+    from starlette.requests import Request
+
+    headers = [(b"host", host.encode("latin-1"))] if host else []
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "scheme": scheme,
+        "path": path,
+        "headers": headers,
+        "query_string": b"",
+    }
+    return Request(scope)
+
+
+def test_google_oauth_pkce_redirect_and_granular_scopes(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlparse
+
+    import httpx
+    from autoclip_vn.integrations import google_oauth
+    from autoclip_vn.publish.connectors import YouTubeShortsConnector
+    from autoclip_vn.publish.models import Post
+
+    # validate_public_url
+    assert google_oauth.validate_public_url("https://studio.example.com/") == "https://studio.example.com"
+    for bad_url in (
+        "",
+        "ftp://studio.example.com",
+        "https://user:pass@studio.example.com",
+        "https://studio.example.com?x=1",
+        "https://studio.example.com#frag",
+    ):
+        with pytest.raises(ValueError):
+            google_oauth.validate_public_url(bad_url)
+
+    # build_redirect_uri: từ chối non-loopback khi chưa có AUTOCLIP_PUBLIC_URL
+    monkeypatch.delenv("AUTOCLIP_PUBLIC_URL", raising=False)
+    with pytest.raises(ValueError):
+        google_oauth.build_redirect_uri(_make_request(host="evil.example.com"))
+
+    # IPv6 loopback có và không có port (không bao giờ ra :None)
+    assert (
+        google_oauth.build_redirect_uri(_make_request(host="[::1]:8765"))
+        == "http://[::1]:8765/api/integrations/google/callback"
+    )
+    ipv6_no_port = google_oauth.build_redirect_uri(_make_request(host="[::1]"))
+    assert ipv6_no_port == "http://[::1]/api/integrations/google/callback"
+    assert ":None" not in ipv6_no_port
+    assert (
+        google_oauth.build_redirect_uri(_make_request(scheme="http", host="127.0.0.1:80"))
+        == "http://127.0.0.1/api/integrations/google/callback"
+    )
+
+    # AUTOCLIP_PUBLIC_URL chỉ dùng khi host khớp hoặc giữ nguyên loopback
+    monkeypatch.setenv("AUTOCLIP_PUBLIC_URL", "https://studio.example.com")
+    with pytest.raises(ValueError):
+        google_oauth.build_redirect_uri(_make_request(host="other.example.com"))
+    assert (
+        google_oauth.build_redirect_uri(_make_request(scheme="http", host="studio.example.com"))
+        == "https://studio.example.com/api/integrations/google/callback"
+    )
+    assert (
+        google_oauth.build_redirect_uri(_make_request(host="127.0.0.1:8765"))
+        == "http://127.0.0.1:8765/api/integrations/google/callback"
+    )
+
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_ID", "cid-desktop-1")
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_SECRET", "GOCSPX-desktop-secret-1")
+
+    redir = google_oauth.build_redirect_uri(_make_request(host="127.0.0.1:8765"))
+    started = google_oauth.start_oauth(redir, include_sheets=True)
+    parsed_auth = urlparse(started["auth_url"])
+    q = parse_qs(parsed_auth.query)
+    assert q["code_challenge_method"] == ["S256"]
+    assert q["access_type"] == ["offline"]
+    assert q["prompt"] == ["consent"]
+    assert q["include_granted_scopes"] == ["true"]
+    assert "https://www.googleapis.com/auth/spreadsheets" in q["scope"][0]
+
+    captured_token_forms: list[dict[str, str]] = []
+    token_responses = [
+        # Lần 1: user bỏ tick Google Sheets -> chỉ trả youtube.upload + userinfo.email
+        {
+            "access_token": "ya29-short-lived-1",
+            "refresh_token": "1//refresh-token-first-123456",
+            "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/userinfo.email",
+        },
+        # Lần 2: re-consent cùng client_id nhưng Google không trả refresh_token mới
+        {
+            "access_token": "ya29-short-lived-2",
+            "scope": (
+                "https://www.googleapis.com/auth/youtube.upload "
+                "https://www.googleapis.com/auth/userinfo.email "
+                "https://www.googleapis.com/auth/spreadsheets"
+            ),
+        },
+    ]
+
+    def oauth_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/token":
+            form = {k: v[0] for k, v in parse_qs(req.content.decode("utf-8")).items()}
+            captured_token_forms.append(form)
+            return httpx.Response(200, json=token_responses.pop(0))
+        if req.url.host == "www.googleapis.com" and req.url.path == "/oauth2/v2/userinfo":
+            return httpx.Response(200, json={"email": "creator@example.com"})
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/revoke":
+            return httpx.Response(200, text="")
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(oauth_handler)
+    code_1, html_1, hdrs_1 = google_oauth.handle_callback("auth-code-1", started["state"], None, transport=transport)
+    assert code_1 == 200
+    assert hdrs_1.get("Cache-Control") == "no-store"
+    assert hdrs_1.get("X-Frame-Options") == "DENY"
+    assert "default-src 'none'" in hdrs_1.get("Content-Security-Policy", "")
+    assert "autoclip-oauth-done" in html_1
+
+    # Kiểm tra code_verifier gửi lên /token khớp S256 code_challenge
+    form_1 = captured_token_forms[0]
+    assert form_1["client_secret"] == "GOCSPX-desktop-secret-1"
+    expected_chal = (
+        base64.urlsafe_b64encode(hashlib.sha256(form_1["code_verifier"].encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    assert expected_chal == q["code_challenge"][0]
+
+    st1 = google_oauth.google_status()
+    assert st1["connected"] is True
+    assert st1["has_youtube"] is True
+    assert st1["has_sheets"] is False
+    assert st1["email"] == "creator@example.com"
+    saved_yt = pub_secrets.get_integration_secret("youtube")
+    assert saved_yt["refresh_token"] == "1//refresh-token-first-123456"
+    assert "access_token" not in saved_yt
+
+    # Re-consent không trả refresh_token mới -> giữ nguyên refresh_token cũ cùng client_id
+    started_2 = google_oauth.start_oauth(redir, include_sheets=True)
+    code_2, _, _ = google_oauth.handle_callback("auth-code-2", started_2["state"], None, transport=transport)
+    assert code_2 == 200
+    st2 = google_oauth.google_status()
+    assert st2["has_sheets"] is True
+    assert pub_secrets.get_integration_secret("youtube")["refresh_token"] == "1//refresh-token-first-123456"
+
+    # refresh_google_access_token & YouTubeShortsConnector hỗ trợ refresh không có client_secret (Desktop PKCE/test)
+    refresh_forms: list[dict[str, str]] = []
+
+    def refresh_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/token":
+            refresh_forms.append({k: v[0] for k, v in parse_qs(req.content.decode("utf-8")).items()})
+            return httpx.Response(200, json={"access_token": "ya29-no-secret-fresh"})
+        if req.method == "POST":
+            return httpx.Response(200, headers={"Location": "https://upload.youtube.local/s/1"})
+        if req.method == "PUT":
+            return httpx.Response(200, json={"id": "ytNoSec123"})
+        return httpx.Response(404)
+
+    rt_transport = httpx.MockTransport(refresh_handler)
+    tok = google_oauth.refresh_google_access_token(
+        {"client_id": "cid-pkce-only", "refresh_token": "1//rtok-pkce-only-12345"},
+        transport=rt_transport,
+    )
+    assert tok == "ya29-no-secret-fresh"
+    assert "client_secret" not in refresh_forms[0]
+
+    vid = int_env.parent / "pkce.mp4"
+    vid.write_bytes(b"mp4")
+    res_yt = YouTubeShortsConnector(transport=rt_transport).publish(
+        Post(id=9, job_id=1, platform="youtube", title="PKCE", description="Desc"),
+        vid,
+        {"client_id": "cid-pkce-only", "refresh_token": "1//rtok-pkce-only-12345"},
+    )
+    assert res_yt.remote_id == "ytNoSec123"
+
+    # disconnect_google xóa secret và tắt google_sheets_enabled
+    settings.save({"automation": {"google_sheets_enabled": True}})
+    assert google_oauth.disconnect_google(transport=transport) is True
+    assert pub_secrets.get_integration_secret("youtube") == {}
+    assert settings.load()["automation"]["google_sheets_enabled"] is False
+
+
+def test_google_oauth_callback_xss_and_single_use_state(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from autoclip_vn.integrations import google_oauth
+
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_ID", "cid-xss")
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_SECRET", "GOCSPX-xss-secret-1")
+
+    xss_payload = "</script><img src=x onerror=alert(1)>"
+    status_bad, html_bad, hdrs_bad = google_oauth.handle_callback(
+        code="c",
+        state="bad",
+        error=xss_payload,
+    )
+    assert status_bad == 400
+    assert hdrs_bad.get("Cache-Control") == "no-store"
+    assert hdrs_bad.get("X-Frame-Options") == "DENY"
+    assert "default-src 'none'" in hdrs_bad.get("Content-Security-Policy", "")
+    assert "</script><img" not in html_bad
+    assert "onerror" not in html_bad
+    assert "alert(1)" not in html_bad
+
+    # State hợp lệ + error chứa XSS -> vẫn trả 400 không phản chiếu raw error, và dùng lại lần 2 phải fail
+    started = google_oauth.start_oauth("http://127.0.0.1:8765/api/integrations/google/callback")
+    s1, h1, _ = google_oauth.handle_callback(code=None, state=started["state"], error=xss_payload)
+    assert s1 == 400
+    assert "onerror" not in h1
+    assert "</script><img" not in h1
+
+    # Single-use: dùng lại state lần 2 phải bị từ chối
+    s2, h2, _ = google_oauth.handle_callback(code="c", state=started["state"], error=None)
+    assert s2 == 400
+    assert "onerror" not in h2
+
+
+def test_sheets_logger_raw_mapping_autocreate_and_errors(int_env: Path):
+    import httpx
+    from autoclip_vn.integrations import sheets_logger
+
+    pub_secrets.replace_secret(
+        "youtube",
+        {
+            "client_id": "cid-sheets",
+            "client_secret": "GOCSPX-sheets-sec-99",
+            "refresh_token": "1//sheets-rtok-0123456789",
+            "scopes": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/spreadsheets",
+        },
+    )
+
+    # extract_sheet_id
+    sid = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    assert (
+        sheets_logger.extract_sheet_id(
+            f"https://docs.google.com/spreadsheets/d/{sid}/edit#gid=0"
+        )
+        == sid
+    )
+    assert sheets_logger.extract_sheet_id(sid) == sid
+    for bad_sid in ("../bad", "abc?foo=1", "short", f"https://evil.com/spreadsheets/d/{sid}"):
+        with pytest.raises(ValueError):
+            sheets_logger.extract_sheet_id(bad_sid)
+
+    assert len(sheets_logger.SHEETS_HEADERS) == 10
+    assert sheets_logger.SHEETS_HEADERS == (
+        "delivery_id",
+        "event",
+        "timestamp",
+        "job_id",
+        "post_id",
+        "kind",
+        "title",
+        "status",
+        "video_url",
+        "error",
+    )
+
+    # create_events_spreadsheet
+    create_calls: list[tuple[str, str, dict]] = []
+
+    def create_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "ya29-sheets-tok"})
+        body = json.loads(req.content.decode("utf-8")) if req.content else {}
+        create_calls.append((req.method, str(req.url), body))
+        if req.method == "POST" and req.url.path == "/v4/spreadsheets":
+            return httpx.Response(
+                200,
+                json={
+                    "spreadsheetId": sid,
+                    "spreadsheetUrl": f"https://docs.google.com/spreadsheets/d/{sid}/edit",
+                    "sheets": [{"properties": {"sheetId": 0, "title": "AutoClipEvents"}}],
+                },
+            )
+        return httpx.Response(200, json={})
+
+    created = sheets_logger.create_events_spreadsheet(transport=httpx.MockTransport(create_handler))
+    assert created["sheet_id"] == sid
+    assert settings.load()["automation"]["google_sheets_enabled"] is True
+    assert settings.load()["automation"]["google_sheets_id"] == sid
+    put_hdr = [c for c in create_calls if c[0] == "PUT" and "A1:J1" in c[1]]
+    assert len(put_hdr) == 1
+    assert "valueInputOption=RAW" in put_hdr[0][1]
+    assert put_hdr[0][2]["values"] == [list(sheets_logger.SHEETS_HEADERS)]
+
+    # append_event_row: 400 Unable to parse range -> auto-create AutoClipEvents tab + retry once
+    append_attempts = 0
+    captured_rows: list[tuple[str, list[str]]] = []
+
+    def append_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal append_attempts
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "ya29-sheets-tok"})
+        body = json.loads(req.content.decode("utf-8")) if req.content else {}
+        if req.method == "POST" and ":append" in req.url.path:
+            append_attempts += 1
+            if append_attempts == 1:
+                return httpx.Response(
+                    400,
+                    json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "Unable to parse range: AutoClipEvents!A:J"}},
+                )
+            captured_rows.append((str(req.url), body["values"][0]))
+            return httpx.Response(200, json={"updates": {"updatedRange": "AutoClipEvents!A2:J2"}})
+        if req.method == "POST" and ":batchUpdate" in req.url.path:
+            return httpx.Response(200, json={"replies": [{"addSheet": {"properties": {"sheetId": 42}}}]})
+        if req.method == "PUT" and "A1:J1" in req.url.path:
+            captured_rows.append((str(req.url), body["values"][0]))
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    tr_append = httpx.MockTransport(append_handler)
+    # post.* với formula injection attempt
+    sheets_logger.append_event_row(
+        sid,
+        {
+            "id": "deliv-post-1",
+            "event": "post.published",
+            "timestamp": 1700000001,
+            "data": {
+                "post_id": 12,
+                "job_id": 5,
+                "platform": "youtube",
+                "title": '=IMPORTXML("https://evil.example/x","//a")',
+                "status": "published",
+                "remote_url": "https://www.youtube.com/shorts/abc",
+                "error": "",
+            },
+        },
+        transport=tr_append,
+    )
+    assert append_attempts == 2
+    assert captured_rows[0][1] == list(sheets_logger.SHEETS_HEADERS)
+    post_url, post_row = captured_rows[1]
+    assert "valueInputOption=RAW" in post_url
+    assert "insertDataOption=INSERT_ROWS" in post_url
+    assert post_row == [
+        "deliv-post-1",
+        "post.published",
+        "1700000001",
+        "5",
+        "12",
+        "youtube",
+        '=IMPORTXML("https://evil.example/x","//a")',
+        "published",
+        "https://www.youtube.com/shorts/abc",
+        "",
+    ]
+
+    # job.* & discover.approved mapping
+    sheets_logger.append_event_row(
+        sid,
+        {
+            "id": "deliv-job-1",
+            "event": "job.done",
+            "timestamp": 1700000002,
+            "data": {
+                "job_id": 8,
+                "kind": "chorus",
+                "title": "Điệp khúc",
+                "status": "done",
+                "video_url": "/files/8/video.mp4",
+                "error": "",
+            },
+        },
+        transport=tr_append,
+    )
+    assert captured_rows[-1][1] == [
+        "deliv-job-1",
+        "job.done",
+        "1700000002",
+        "8",
+        "",
+        "chorus",
+        "Điệp khúc",
+        "done",
+        "/files/8/video.mp4",
+        "",
+    ]
+
+    sheets_logger.append_event_row(
+        sid,
+        {
+            "id": "deliv-disc-1",
+            "event": "discover.approved",
+            "timestamp": 1700000003,
+            "data": {
+                "discovery_id": 3,
+                "kind": "notcao",
+                "job_ids": [21, 22],
+                "count": 2,
+            },
+        },
+        transport=tr_append,
+    )
+    assert captured_rows[-1][1] == [
+        "deliv-disc-1",
+        "discover.approved",
+        "1700000003",
+        "21",
+        "",
+        "notcao",
+        "",
+        "",
+        "",
+        "",
+    ]
+
+    # test_sheets_connection gửi webhook.test
+    test_res = sheets_logger.test_sheets_connection(transport=tr_append)
+    assert test_res["ok"] is True
+    assert captured_rows[-1][1][1] == "webhook.test"
+
+    # 403 PERMISSION_DENIED -> SheetsError(permanent=True) với hướng dẫn Drive/quyền tiếng Việt
+    def err_403_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "ya29-sheets-tok"})
+        return httpx.Response(403, json={"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "Forbidden"}})
+
+    with pytest.raises(sheets_logger.SheetsError) as exc_403:
+        sheets_logger.append_event_row(
+            sid,
+            {"id": "d403", "event": "webhook.test", "timestamp": 1, "data": {}},
+            transport=httpx.MockTransport(err_403_handler),
+        )
+    assert exc_403.value.permanent is True
+    assert exc_403.value.status_code == 403
+    assert "Drive" in str(exc_403.value) or "quyền" in str(exc_403.value)
+
+    # 429 -> transient (permanent=False)
+    def err_429_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "ya29-sheets-tok"})
+        return httpx.Response(429, text="Rate Limit Exceeded")
+
+    with pytest.raises(sheets_logger.SheetsError) as exc_429:
+        sheets_logger.append_event_row(
+            sid,
+            {"id": "d429", "event": "webhook.test", "timestamp": 1, "data": {}},
+            transport=httpx.MockTransport(err_429_handler),
+        )
+    assert exc_429.value.permanent is False
+    assert exc_429.value.status_code == 429

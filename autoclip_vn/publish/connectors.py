@@ -39,24 +39,17 @@ class YouTubeShortsConnector:
         tok = creds.get("access_token", "").strip()
         if tok:
             return tok
-        cid = creds.get("client_id", "").strip()
-        csec = creds.get("client_secret", "").strip()
-        rtok = creds.get("refresh_token", "").strip()
-        if not (cid and csec and rtok):
-            raise PublishError("Thiếu thông tin YouTube OAuth trong data/secrets.json (access_token hoặc refresh_token + client_id + client_secret).")
+        from ..integrations.google_oauth import GoogleAuthError, refresh_google_access_token
+
         try:
-            r = client.post(
-                self.TOKEN_URL,
-                data={"client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token"},
+            return refresh_google_access_token(
+                creds,
+                transport=self.transport,
+                timeout=self.timeout,
+                _client=client,
             )
-        except httpx.HTTPError as e:
-            raise PublishError(redact(f"Không làm mới được YouTube token: {e}", sensitive_values(creds))) from e
-        if r.status_code >= 400:
-            raise _http_err("YouTube OAuth thất bại", r, creds)
-        new_tok = (r.json() or {}).get("access_token", "")
-        if not new_tok:
-            raise PublishError("YouTube OAuth không trả về access_token")
-        return str(new_tok)
+        except (GoogleAuthError, ValueError) as exc:
+            raise PublishError(str(exc)) from exc
 
     def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult:
         if not video_path.is_file():
