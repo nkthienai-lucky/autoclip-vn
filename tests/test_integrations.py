@@ -1866,3 +1866,16 @@ def test_scheduler_tick_interval_and_worker_integration_lifecycle(
     assert "int_stop" in order
 
 
+def test_integrations_package_all_exports_resolve_cleanly():
+    from autoclip_vn import integrations
+
+    resolved = [getattr(integrations, name) for name in integrations.__all__]
+    assert len(resolved) == len(integrations.__all__)
+
+    ns: dict[str, object] = {}
+    exec("from autoclip_vn.integrations import *", ns)
+    for name in integrations.__all__:
+        assert name in ns
+
+
+
