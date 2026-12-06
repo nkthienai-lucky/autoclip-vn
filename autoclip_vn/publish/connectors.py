@@ -22,7 +22,7 @@ class PublishConnector(Protocol):
 
 
 def _http_err(prefix: str, resp: httpx.Response, creds: dict[str, str]) -> PublishError:
-    body = redact(resp.text[:300], sensitive_values(creds))
+    body = redact(resp.text, sensitive_values(creds))[:300]
     return PublishError(f"{prefix} (HTTP {resp.status_code}): {body or 'lỗi phản hồi API'}")
 
 

@@ -137,6 +137,18 @@ def test_secrets_namespaces_threadsafe_replace_and_redaction(int_env: Path):
         tk_conn.publish(post_tk, vid, {"access_token": "act_tiktok_secret_999", "use_custom_client": "1"})
     assert "HTTP 401" in str(tk_exc.value) and "act_tiktok_secret_999" not in str(tk_exc.value)
 
+    # Secret cắt ngang biên 300 ký tự trong _http_err phải được redact TRƯỚC khi cắt [:300]
+    straddle_secret = "GOCSPX-straddle300secret99"
+    straddle_body = ("e" * 292) + straddle_secret + " trailing"
+    yt_straddle = YouTubeShortsConnector(
+        transport=httpx.MockTransport(lambda req: httpx.Response(400, text=straddle_body))
+    )
+    with pytest.raises(PublishError) as straddle_exc:
+        yt_straddle.publish(post_yt, vid, {"access_token": "ya29-valid-tok-123", "client_secret": straddle_secret})
+    assert "GOCSPX-" not in str(straddle_exc.value)
+    assert "straddle300" not in str(straddle_exc.value)
+    assert str(straddle_exc.value).endswith("*** trai")
+
     # clear_secret chỉ xóa platform chỉ định, giữ telegram
     assert pub_secrets.clear_secret("youtube") is True
     assert pub_secrets.get_secret("youtube") == {}
