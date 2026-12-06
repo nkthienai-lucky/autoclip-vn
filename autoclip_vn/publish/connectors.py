@@ -8,7 +8,7 @@ from typing import Protocol
 import httpx
 
 from .models import Post, PublishResult
-from .secrets import redact
+from .secrets import redact, sensitive_values
 
 
 class PublishError(RuntimeError):
@@ -22,7 +22,7 @@ class PublishConnector(Protocol):
 
 
 def _http_err(prefix: str, resp: httpx.Response, creds: dict[str, str]) -> PublishError:
-    body = redact(resp.text[:300], tuple(creds.values()))
+    body = redact(resp.text[:300], sensitive_values(creds))
     return PublishError(f"{prefix} (HTTP {resp.status_code}): {body or 'lỗi phản hồi API'}")
 
 
@@ -50,7 +50,7 @@ class YouTubeShortsConnector:
                 data={"client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token"},
             )
         except httpx.HTTPError as e:
-            raise PublishError(redact(f"Không làm mới được YouTube token: {e}", tuple(creds.values()))) from e
+            raise PublishError(redact(f"Không làm mới được YouTube token: {e}", sensitive_values(creds))) from e
         if r.status_code >= 400:
             raise _http_err("YouTube OAuth thất bại", r, creds)
         new_tok = (r.json() or {}).get("access_token", "")
@@ -110,7 +110,7 @@ class YouTubeShortsConnector:
                     raise PublishError("YouTube không trả về video id")
                 return PublishResult(remote_id=vid, remote_url=f"https://www.youtube.com/shorts/{vid}", raw=data)
         except httpx.HTTPError as e:
-            raise PublishError(redact(f"Lỗi mạng YouTube upload: {e}", tuple(creds.values()))) from e
+            raise PublishError(redact(f"Lỗi mạng YouTube upload: {e}", sensitive_values(creds))) from e
 
 
 class TikTokConnector:
@@ -173,4 +173,4 @@ class TikTokConnector:
                     raise _http_err("TikTok tải video lên thất bại", up, creds)
                 return PublishResult(remote_id=pub_id, remote_url="", raw=body)
         except httpx.HTTPError as e:
-            raise PublishError(redact(f"Lỗi mạng TikTok upload: {e}", tuple(creds.values()))) from e
+            raise PublishError(redact(f"Lỗi mạng TikTok upload: {e}", sensitive_values(creds))) from e

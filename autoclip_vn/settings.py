@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import secrets
 import threading
 from pathlib import Path
@@ -34,9 +35,26 @@ DEFAULTS: dict[str, Any] = {
     "brand": {"name": "TÊN KÊNH", "tagline": "ÂM NHẠC • SHOWBIZ • CONCERT"},
     "access_token": "",  # đặt khi mở ra mạng/server
     "webhook": {"inbound_secret": ""},  # khoá HMAC-SHA256 cho POST /api/webhooks/trigger
+    "automation": {
+        "google_sheets_enabled": False,
+        "google_sheets_id": "",
+        "google_sheets_url": "",
+        "telegram_enabled": False,
+        "telegram_chat_ids": "",
+        "telegram_notify_events": "job.done,job.failed,post.published,post.failed",
+        "auto_publish_enabled": False,
+        "auto_publish_interval_min": 5,
+        "daily_discover_enabled": False,
+        "daily_discover_hour": 8,
+        "daily_discover_minute": 0,
+        "daily_discover_topic": "",
+    },
 }
 SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token", "webhook.inbound_secret")
 WHISPER = {"tiny", "base", "small", "medium", "large-v2", "large-v3"}
+_SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
+_SHEET_URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})")
+_CHAT_ID_RE = re.compile(r"^-?\d{1,20}$")
 
 # (kiểu, ràng buộc) cho từng khoá
 SPEC: dict[str, Any] = {
@@ -58,6 +76,20 @@ SPEC: dict[str, Any] = {
     "brand": {"name": ("str", 80), "tagline": ("str", 120)},
     "access_token": ("str", 128),
     "webhook": {"inbound_secret": ("str", 128)},
+    "automation": {
+        "google_sheets_enabled": ("bool", None),
+        "google_sheets_id": ("sheet_id", None),
+        "google_sheets_url": ("url", 500),
+        "telegram_enabled": ("bool", None),
+        "telegram_chat_ids": ("chat_ids", 500),
+        "telegram_notify_events": ("event_list", 500),
+        "auto_publish_enabled": ("bool", None),
+        "auto_publish_interval_min": ("int", (1, 60)),
+        "daily_discover_enabled": ("bool", None),
+        "daily_discover_hour": ("int", (0, 23)),
+        "daily_discover_minute": ("int", (0, 59)),
+        "daily_discover_topic": ("str", 200),
+    },
 }
 
 
@@ -66,6 +98,10 @@ def _check_value(spec: tuple, v: Any) -> Any:
     if kind == "enum":
         if not isinstance(v, str) or v not in arg:
             raise ValueError(f"giá trị phải thuộc {sorted(arg)}")
+        return v
+    if kind == "bool":
+        if not isinstance(v, bool):
+            raise ValueError("phải là boolean (true/false)")
         return v
     if kind == "int":
         if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v or not arg[0] <= v <= arg[1]:
@@ -78,6 +114,41 @@ def _check_value(spec: tuple, v: Any) -> Any:
         if kind == "url" and v and not v.lower().startswith(("http://", "https://")):
             raise ValueError("URL phải bắt đầu bằng http:// hoặc https://")
         return v
+    if kind == "sheet_id":
+        if not isinstance(v, str):
+            raise ValueError("phải là chuỗi")
+        s = v.strip()
+        if s and not _SHEET_ID_RE.fullmatch(s):
+            raise ValueError("Google Sheet ID không hợp lệ (10..128 ký tự A-Za-z0-9_-)")
+        return s
+    if kind == "chat_ids":
+        if not isinstance(v, str) or len(v) > arg:
+            raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")
+        s = v.strip()
+        if not s:
+            return ""
+        parts = [p.strip() for p in s.split(",")]
+        if any(not p or not _CHAT_ID_RE.fullmatch(p) for p in parts):
+            raise ValueError("danh sách Telegram chat_id phải là các số nguyên cách nhau bằng dấu phẩy")
+        normalized = ",".join(dict.fromkeys(parts))
+        if len(normalized) > arg:
+            raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")
+        return normalized
+    if kind == "event_list":
+        if not isinstance(v, str) or len(v) > arg:
+            raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")
+        s = v.strip()
+        if not s:
+            return ""
+        if s == "*":
+            return "*"
+        from .webhooks.store import WEBHOOK_EVENTS
+
+        valid = frozenset(WEBHOOK_EVENTS)
+        parts = [p.strip() for p in s.split(",")]
+        if any(not p or p not in valid for p in parts):
+            raise ValueError(f"sự kiện không hợp lệ (chấp nhận '*' hoặc {list(WEBHOOK_EVENTS)})")
+        return ",".join(dict.fromkeys(parts))
     raise AssertionError(kind)
 
 
@@ -98,6 +169,10 @@ def _normalize(cfg: Any, spec: Any, defaults: Any, strict: bool, path: str = "")
             extra = set(cfg) - set(spec) - {"_clear"}
             if extra:
                 raise ValueError(f"{path or 'cài đặt'}: khoá không hợp lệ {sorted(extra)}")
+        if path == "automation" and out.get("google_sheets_url") and not out.get("google_sheets_id"):
+            m = _SHEET_URL_ID_RE.search(out["google_sheets_url"])
+            if m:
+                out["google_sheets_id"] = m.group(1)
         return out
     try:
         val = _check_value(spec, cfg)
@@ -130,28 +205,29 @@ def corrupt() -> bool:
 
 def load() -> dict:
     global _corrupt
-    data = _read_file()
-    _corrupt = data is None and (SETTINGS_FILE.exists() or SETTINGS_FILE.with_suffix(".bak").exists())
-    cfg = _normalize(data or {}, SPEC, DEFAULTS, strict=False)
-    if _corrupt:
-        # Đóng cửa an toàn: file hỏng thì KHÔNG mở API; đặt mã ngẫu nhiên không ai biết cho tới khi sửa file.
-        cfg["access_token"] = secrets.token_hex(16)
+    with _lock:
+        data = _read_file()
+        _corrupt = data is None and (SETTINGS_FILE.exists() or SETTINGS_FILE.with_suffix(".bak").exists())
+        cfg = _normalize(data or {}, SPEC, DEFAULTS, strict=False)
+        if _corrupt:
+            # Đóng cửa an toàn: file hỏng thì KHÔNG mở API; đặt mã ngẫu nhiên không ai biết cho tới khi sửa file.
+            cfg["access_token"] = secrets.token_hex(16)
+            return cfg
+        # .env chỉ là mặc định cho LLM, và khoá chỉ dùng khi base_url đúng là base_url trong .env.
+        env_url = os.getenv("LLM_BASE_URL", "").rstrip("/")
+        if not cfg["llm"]["base_url"] and env_url:
+            cfg["llm"]["base_url"] = env_url
+        if not cfg["llm"]["model"] and os.getenv("LLM_MODEL"):
+            cfg["llm"]["model"] = os.getenv("LLM_MODEL", "")
+        if not cfg["llm"]["api_key"] and os.getenv("LLM_API_KEY") and cfg["llm"]["base_url"] == env_url:
+            cfg["llm"]["api_key"] = os.getenv("LLM_API_KEY", "")
+        if not cfg["access_token"] and os.getenv("AUTOCLIP_TOKEN"):
+            cfg["access_token"] = os.getenv("AUTOCLIP_TOKEN", "")
+        if not cfg["webhook"]["inbound_secret"]:
+            env_sec = os.getenv("AUTOCLIP_INBOUND_SECRET", "").strip()
+            if len(env_sec) >= 16:
+                cfg["webhook"]["inbound_secret"] = env_sec
         return cfg
-    # .env chỉ là mặc định cho LLM, và khoá chỉ dùng khi base_url đúng là base_url trong .env.
-    env_url = os.getenv("LLM_BASE_URL", "").rstrip("/")
-    if not cfg["llm"]["base_url"] and env_url:
-        cfg["llm"]["base_url"] = env_url
-    if not cfg["llm"]["model"] and os.getenv("LLM_MODEL"):
-        cfg["llm"]["model"] = os.getenv("LLM_MODEL", "")
-    if not cfg["llm"]["api_key"] and os.getenv("LLM_API_KEY") and cfg["llm"]["base_url"] == env_url:
-        cfg["llm"]["api_key"] = os.getenv("LLM_API_KEY", "")
-    if not cfg["access_token"] and os.getenv("AUTOCLIP_TOKEN"):
-        cfg["access_token"] = os.getenv("AUTOCLIP_TOKEN", "")
-    if not cfg["webhook"]["inbound_secret"]:
-        env_sec = os.getenv("AUTOCLIP_INBOUND_SECRET", "").strip()
-        if len(env_sec) >= 16:
-            cfg["webhook"]["inbound_secret"] = env_sec
-    return cfg
 
 
 def _get(d: dict, path: str) -> Any:

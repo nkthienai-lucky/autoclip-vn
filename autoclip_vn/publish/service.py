@@ -309,7 +309,7 @@ def publish_post(
             res = connector.publish(post_obj, video_path, creds)
             update_fields = {"remote_id": res.remote_id, "remote_url": res.remote_url}
     except Exception as e:  # noqa: BLE001
-        extra_vals = tuple(v for k, v in creds.items() if k != "account_name")
+        extra_vals = secrets.sensitive_values(creds)
         msg = webhooks.redact_all(str(e), extra=extra_vals)
         err_ts = time.time()
         with db.transaction() as conn:

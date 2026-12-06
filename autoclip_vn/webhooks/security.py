@@ -18,7 +18,9 @@ _MAX_REPLAY_CACHE = 8192
 
 _TS_RE = re.compile(r"^\d{1,12}$")
 _SIG_RE = re.compile(r"^sha256=[0-9a-f]{64}$")
-_TOKEN_PAT = re.compile(r"(Bearer\s+[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})")
+_TOKEN_PAT = re.compile(
+    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
+)
 
 _replay_lock = threading.Lock()
 _replay_cache: OrderedDict[tuple[str, str], float] = OrderedDict()
@@ -36,7 +38,6 @@ def _is_valid_secret_candidate(val: object) -> str | None:
 def _collect_secrets(extra: Iterable[str] = ()) -> list[str]:
     from ..analysis import remote_gpu
     from ..publish import secrets as pub_secrets
-    from ..publish.models import CONNECTOR_PLATFORMS
 
     found: set[str] = set()
 
@@ -45,14 +46,13 @@ def _collect_secrets(extra: Iterable[str] = ()) -> list[str]:
         if cand is not None:
             found.add(cand)
 
-    for plat in CONNECTOR_PLATFORMS:
+    for ns in pub_secrets.SECRET_NAMESPACES:
         try:
-            sec_map = pub_secrets.get_secret(plat)
+            sec_map = pub_secrets.get_integration_secret(ns)
         except Exception:
             sec_map = {}
-        for key, val in sec_map.items():
-            if key != "account_name":
-                _add(val)
+        for val in pub_secrets.sensitive_values(sec_map):
+            _add(val)
 
     try:
         cfg = settings.load()
@@ -86,9 +86,9 @@ def redact_all(text: str, extra: Iterable[str] = ()) -> str:
     s = str(text or "")
     if not s:
         return ""
-    for secret in _collect_secrets(extra):
-        s = s.replace(secret, "***")
-    return _TOKEN_PAT.sub("***", s)
+    pats = [re.escape(secret) for secret in _collect_secrets(extra) if secret]
+    pats.append(_TOKEN_PAT.pattern)
+    return re.compile("|".join(pats)).sub("***", s)
 
 
 def truncate_redacted(text: str, extra: Iterable[str] = (), limit: int = 500) -> str:
