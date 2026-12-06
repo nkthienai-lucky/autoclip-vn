@@ -31,6 +31,15 @@ services:
     volumes:
       - n8n_data:/home/node/.n8n
 
+  tailscale:
+    profiles: ["tailscale"]
+    image: tailscale/tailscale:latest
+    hostname: autoclip-n8n
+    restart: unless-stopped
+    command: ["tailscaled", "--tun=userspace-networking", "--state=/var/lib/tailscale/tailscaled.state"]
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+
   autoclip:
     profiles: ["full"]
     build: .
@@ -47,3 +56,4 @@ services:
 
 volumes:
   n8n_data:
+  tailscale_state:
