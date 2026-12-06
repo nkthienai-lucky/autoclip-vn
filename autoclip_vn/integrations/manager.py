@@ -118,6 +118,7 @@ class IntegrationManager:
                     poll_timeout=self._tg_poll_timeout,
                     http_timeout=self._tg_http_timeout,
                     bot_username=bot_username,
+                    should_continue=lambda: not self._is_tg_cancelled(gen, stop_ev),
                 )
                 if self._is_tg_cancelled(gen, stop_ev):
                     break

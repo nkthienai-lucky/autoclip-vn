@@ -47,6 +47,7 @@ services:
     ports:
       - "127.0.0.1:8765:8765"
     environment:
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
       - AUTOCLIP_TOKEN=${AUTOCLIP_TOKEN:?required}
       - AUTOCLIP_INBOUND_SECRET=${AUTOCLIP_INBOUND_SECRET:-}
       - AUTOCLIP_ALLOW_HOSTS=autoclip,localhost,127.0.0.1

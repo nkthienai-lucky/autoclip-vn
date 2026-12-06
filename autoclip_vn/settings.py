@@ -79,7 +79,7 @@ SPEC: dict[str, Any] = {
     "automation": {
         "google_sheets_enabled": ("bool", None),
         "google_sheets_id": ("sheet_id", None),
-        "google_sheets_url": ("url", 500),
+        "google_sheets_url": ("sheets_url", 500),
         "telegram_enabled": ("bool", None),
         "telegram_chat_ids": ("chat_ids", 500),
         "telegram_notify_events": ("event_list", 500),
@@ -107,12 +107,18 @@ def _check_value(spec: tuple, v: Any) -> Any:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v or not arg[0] <= v <= arg[1]:
             raise ValueError(f"phải là số nguyên trong {arg[0]}..{arg[1]}")
         return int(v)
-    if kind in ("str", "url"):
+    if kind in ("str", "url", "sheets_url"):
         if not isinstance(v, str) or len(v) > arg:
             raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")
-        v = v.strip() if kind == "url" else v
-        if kind == "url" and v and not v.lower().startswith(("http://", "https://")):
+        v = v.strip() if kind in ("url", "sheets_url") else v
+        if kind in ("url", "sheets_url") and v and not v.lower().startswith(("http://", "https://")):
             raise ValueError("URL phải bắt đầu bằng http:// hoặc https://")
+        if kind == "sheets_url" and v:
+            from urllib.parse import urlparse
+
+            host = (urlparse(v).hostname or "").lower()
+            if host not in {"docs.google.com", "sheets.google.com"}:
+                raise ValueError("Google Sheet URL phải thuộc docs.google.com hoặc sheets.google.com")
         return v
     if kind == "sheet_id":
         if not isinstance(v, str):
@@ -301,8 +307,13 @@ def save(patch: dict) -> dict:
         DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
         if SETTINGS_FILE.exists() and stored is not None:
             bak = SETTINGS_FILE.with_suffix(".bak")
-            bak.write_text(SETTINGS_FILE.read_text(encoding="utf-8"), encoding="utf-8")
-            os.chmod(bak, 0o600)
+            bak_fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(bak_fd, "w", encoding="utf-8") as bf:
+                bf.write(SETTINGS_FILE.read_text(encoding="utf-8"))
+            try:
+                os.chmod(bak, 0o600)
+            except OSError:
+                pass
         tmp = SETTINGS_FILE.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # tạo với quyền 600 ngay từ đầu
         with os.fdopen(fd, "w", encoding="utf-8") as f:

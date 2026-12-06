@@ -96,6 +96,11 @@ class Worker:
             self._thread.start()
         except BaseException:
             integration_manager.stop()
+            if self._lockfd:
+                try:
+                    self._lockfd.close()
+                finally:
+                    self._lockfd = None
             raise
 
     def stop(self) -> None:

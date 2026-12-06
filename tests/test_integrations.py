@@ -2425,3 +2425,183 @@ def test_sheets_and_settings_edge_cases_and_408(int_env: Path):
 
 
 
+
+def test_hardening_windows_fchmod_ssrf_and_discover_cooldown(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+    import time
+    from autoclip_vn import settings
+    from autoclip_vn.discover import service as discover_service
+    from autoclip_vn.integrations import outbox, scheduler
+    from autoclip_vn.publish import secrets as pub_secrets, service as pub_service
+    from autoclip_vn.studio import db, jobs_service
+
+    # 1. Windows không có os.fchmod -> _write_secrets vẫn chạy sạch không AttributeError
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    pub_secrets.save_secret("youtube", {"client_id": "win-cid", "client_secret": "GOCSPX-winsecret99", "refresh_token": "1//win-rtok-1234567890"})
+    assert pub_secrets.get_secret("youtube")["client_id"] == "win-cid"
+
+    # 2. check_remote_source & source_b chặn loopback/LAN ngay cả khi AUTOCLIP_WEBHOOK_BLOCK_PRIVATE chưa bật
+    monkeypatch.delenv("AUTOCLIP_WEBHOOK_BLOCK_PRIVATE", raising=False)
+    with pytest.raises(ValueError):
+        jobs_service.check_remote_source("http://127.0.0.1:8765/api/system")
+    with pytest.raises(jobs_service.JobValidationError) as sb_exc:
+        jobs_service.create_jobs_payload(
+            "compare",
+            ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
+            {"source_b": "http://127.0.0.1:8765/secret.mp4"},
+            restrict_remote_sources=True,
+        )
+    assert sb_exc.value.status_code == 422
+
+    # 3. daily_discover thất bại kích hoạt cooldown 30 phút (không spam every 30s) trừ khi force=True
+    settings.save(
+        {
+            "automation": {
+                "daily_discover_enabled": True,
+                "daily_discover_hour": 0,
+                "daily_discover_minute": 0,
+                "daily_discover_topic": "nhạc chill",
+            }
+        }
+    )
+    calls = {"n": 0}
+
+    def failing_discover(**kwargs):
+        calls["n"] += 1
+        raise RuntimeError("yt rate limit 429")
+
+    monkeypatch.setattr(discover_service, "discover", failing_discover)
+    t1 = scheduler.run_tick()
+    assert t1["daily_discover"]["ok"] is False and t1["daily_discover"]["status"] == "error"
+    assert calls["n"] == 1
+
+    # Nhịp run_tick thứ 2 ngay sau đó (< 30 phút) phải bị skip bởi retry_cooldown (không spam YouTube mỗi 30s)
+    t2 = scheduler.run_tick()
+    assert t2["daily_discover"]["skipped"] is True and t2["daily_discover"]["reason"] == "retry_cooldown"
+    assert calls["n"] == 1
+
+    # force=True bỏ qua cooldown
+    r3 = scheduler.run_daily_discover(force=True, searcher=object())
+    assert r3["ok"] is False and calls["n"] == 2
+
+    # 4. PublishConflictError không ghi bẩn scheduler_last_publish_error
+    jid = db.create("chorus", "https://www.youtube.com/watch?v=pubconflict", {}, out_dir=str(int_env / "out_pc"))
+    (int_env / "out_pc").mkdir(parents=True, exist_ok=True)
+    (int_env / "out_pc" / "video.mp4").write_bytes(b"mp4")
+    db.update(jid, status="done")
+    past = time.time() - 60
+    p = pub_service.create_post(jid, platform="export", title="Conflict Post", scheduled_at=past)
+    pub_service.approve_post(p["id"], copyright_ack=True)
+    # Đẩy vào trạng thái publishing hoặc không thể claim -> PublishConflictError
+    monkeypatch.setattr(pub_service, "publish_post", lambda *a, **kw: (_ for _ in ()).throw(pub_service.PublishConflictError("busy")))
+    pub_res = scheduler.run_publish_due()
+    assert p["id"] in pub_res["skipped_ids"]
+    assert scheduler.scheduler_status()["last_publish_error"] == ""
+
+
+def test_hardening_telegram_outbox_oauth_and_tiktok(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import time
+    from fastapi.testclient import TestClient
+    import httpx
+    from autoclip_vn import settings
+    from autoclip_vn.integrations import google_oauth, outbox, telegram_bot
+    from autoclip_vn.publish import connectors, models as pub_models, secrets as pub_secrets
+    from autoclip_vn.studio import app as appmod, db
+
+    # 1. poll_once(should_continue=lambda: False) KHÔNG ghi đè telegram_last_update_id
+    outbox.set_state("telegram_last_update_id", "")
+    bot_tok = "111222333:ABCdefGHIjklMNOpqrsTUVwxyz12345"
+
+    def upd_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": [{"update_id": 999, "message": {"chat": {"id": 55, "type": "private"}, "text": "/help"}}]})
+
+    telegram_bot.poll_once(bot_tok, transport=httpx.MockTransport(upd_handler), should_continue=lambda: False)
+    assert outbox.get_state("telegram_last_update_id") == ""
+
+    # 2. Mã ghép đôi KHÔNG bị đốt nếu settings.save ném ValueError (telegram_chat_ids quá 500 ký tự)
+    pub_secrets.save_integration_secret("telegram", {"bot_token": bot_tok, "bot_username": "AutoClipTestBot"})
+    pair = telegram_bot.create_pairing_code()
+    monkeypatch.setattr(telegram_bot, "_add_paired_chat_id", lambda cid: (_ for _ in ()).throw(ValueError("Quá 500 ký tự")))
+    res_fail = telegram_bot.handle_update(
+        {
+            "update_id": 1001,
+            "message": {"chat": {"id": 55, "type": "private"}, "date": int(time.time()), "text": f"/start {pair['code']}"},
+        },
+        bot_tok,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})),
+    )
+    assert res_fail["action"] == "pair_error"
+    assert telegram_bot._verify_and_consume_pairing_code(pair["code"], consume=False) is True
+
+    # 3. dispatch_due_outbox không để kẹt 'processing' nếu dispatch_outbox_item văng lỗi bất ngờ; outbox_summary xóa last_error khi mới nhất thành công
+    settings.save({"automation": {"telegram_enabled": True, "telegram_chat_ids": "55"}})
+    with db.transaction() as c:
+        outbox.enqueue_from_tx(c, "job.done", {"job_id": 1, "status": "done"}, time.time())
+    with monkeypatch.context() as mp:
+        mp.setattr(outbox, "dispatch_outbox_item", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-token-111222333:ABCdefGHIjklMNOpqrsTUVwxyz12345")))
+        outbox.dispatch_due_outbox(limit=5, now=time.time())
+    assert outbox.outbox_summary()["processing"] == 0
+    assert outbox.outbox_summary()["pending"] == 1
+    assert "111222333:" not in outbox.outbox_summary()["last_error"]
+
+    # Đưa bản ghi mới thành công -> outbox_summary()["last_error"] trở về rỗng
+    with db.transaction() as c:
+        outbox.enqueue_from_tx(c, "job.done", {"job_id": 2, "status": "done"}, time.time())
+    # Clear item 1 trước hoặc dispatch item 2 thành công để id lớn nhất là done không lỗi
+    outbox.dispatch_due_outbox(
+        limit=10,
+        now=time.time() + 100,
+        tg_transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True, "result": {"message_id": 9}})),
+    )
+    assert outbox.outbox_summary()["last_error"] == ""
+
+    # 4. google_oauth: khác email từ chối tái sử dụng refresh_token cũ, Referrer-Policy: no-referrer, tắt google_sheets_enabled khi bỏ tick Sheets
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_ID", "cid-multi-acct")
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_SECRET", "GOCSPX-multisecret99")
+    pub_secrets.replace_secret(
+        "youtube",
+        {
+            "client_id": "cid-multi-acct",
+            "client_secret": "GOCSPX-multisecret99",
+            "refresh_token": "1//old-acct-rtok-1234567890",
+            "email": "old@gmail.com",
+            "scopes": google_oauth.SCOPE_YOUTUBE_UPLOAD,
+        },
+    )
+    settings.save({"automation": {"google_sheets_enabled": True}})
+
+    st_diff = google_oauth.start_oauth("http://127.0.0.1:8765/api/integrations/google/callback", include_sheets=False)
+    code_st_diff, _html_diff, hdr_diff = google_oauth.handle_callback(
+        "code-1",
+        st_diff["state"],
+        None,
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"access_token": "ya29.a0DiffAcctTok", "scope": google_oauth.SCOPE_YOUTUBE_UPLOAD})
+            if "oauth2.googleapis.com/token" in str(req.url)
+            else httpx.Response(200, json={"email": "new@gmail.com"})
+        ),
+    )
+    assert code_st_diff == 400
+    assert hdr_diff.get("Referrer-Policy") == "no-referrer"
+
+    # Cùng email, user bỏ tick Sheets -> thành công và google_sheets_enabled tự tắt về False
+    st_same = google_oauth.start_oauth("http://127.0.0.1:8765/api/integrations/google/callback", include_sheets=True)
+    code_st_same, _html_same, _hdr_same = google_oauth.handle_callback(
+        "code-2",
+        st_same["state"],
+        None,
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"access_token": "ya29.a0SameAcctTok", "scope": google_oauth.SCOPE_YOUTUBE_UPLOAD})
+            if "oauth2.googleapis.com/token" in str(req.url)
+            else httpx.Response(200, json={"email": "old@gmail.com"})
+        ),
+    )
+    assert code_st_same == 200
+    assert settings.load()["automation"]["google_sheets_enabled"] is False
+
+    # 5. TikTokConnector từ chối file rỗng 0 byte sạch sẽ trước khi tạo Content-Range
+    empty_mp4 = int_env / "empty.mp4"
+    empty_mp4.write_bytes(b"")
+    post_obj = pub_models.Post(id=1, job_id=1, platform="tiktok", title="Empty", description="", hashtags=[])
+    with pytest.raises(connectors.PublishError, match="rỗng"):
+        connectors.TikTokConnector().publish(post_obj, empty_mp4, {"access_token": "act.valid-tok-123456"})

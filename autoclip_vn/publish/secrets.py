@@ -104,7 +104,11 @@ def _write_secrets(data: dict[str, dict[str, str]]) -> None:
         pass
     fd, tmp = tempfile.mkstemp(prefix=".secrets-", dir=p.parent)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.flush()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import inspect
 import threading
 import time
 from typing import Any
@@ -17,12 +18,15 @@ from ..publish.secrets import get_integration_secret
 from ..webhooks.security import redact_all, truncate_redacted
 from . import outbox, telegram_bot
 
-_tick_lock = threading.Lock()
+_publish_lock = threading.Lock()
+_discover_lock = threading.Lock()
+_DISCOVER_RETRY_COOLDOWN = 1800.0
 
 _STATE_LAST_PUBLISH_CHECK = "scheduler_last_publish_check"
 _STATE_LAST_PUBLISH_ERROR = "scheduler_last_publish_error"
 _STATE_LAST_DISCOVER_DATE = "daily_discover_last_date"
 _STATE_LAST_DISCOVER_AT = "scheduler_last_discover_at"
+_STATE_LAST_DISCOVER_ATTEMPT = "scheduler_last_discover_attempt"
 _STATE_LAST_DISCOVER_STATUS = "scheduler_last_discover_status"
 _STATE_LAST_DISCOVER_ERROR = "scheduler_last_discover_error"
 
@@ -58,7 +62,12 @@ def _format_discover_summary(
     return truncate_redacted("\n".join(lines), extra=extra, limit=telegram_bot.MAX_TEXT_LENGTH)
 
 
-def _run_publish_due_impl(*, now: float | None = None, limit: int = 20) -> dict[str, Any]:
+def _run_publish_due_impl(
+    *,
+    now: float | None = None,
+    limit: int = 20,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
     now_ts = time.time() if now is None else float(now)
     posts = pub_store.list_posts(status="scheduled", limit=limit, due=True, now=now_ts)
 
@@ -67,13 +76,14 @@ def _run_publish_due_impl(*, now: float | None = None, limit: int = 20) -> dict[
     errors: list[dict[str, Any]] = []
 
     for post in posts:
+        if stop_event is not None and stop_event.is_set():
+            break
         pid = int(post["id"])
         try:
             pub_service.publish_post(pid, require_due_now=now_ts)
             published_ids.append(pid)
-        except pub_service.PublishConflictError as exc:
+        except pub_service.PublishConflictError:
             skipped_ids.append(pid)
-            errors.append({"post_id": pid, "error": redact_all(str(exc))})
         except (pub_service.PublishError, ValueError) as exc:
             errors.append({"post_id": pid, "error": redact_all(str(exc))})
         except Exception as exc:  # noqa: BLE001
@@ -94,10 +104,15 @@ def _run_publish_due_impl(*, now: float | None = None, limit: int = 20) -> dict[
     }
 
 
-def run_publish_due(*, now: float | None = None, limit: int = 20) -> dict[str, Any]:
+def run_publish_due(
+    *,
+    now: float | None = None,
+    limit: int = 20,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
     """Đăng các bài đã hẹn giờ, đã duyệt bản quyền và đến hạn (bắt lỗi từng bài)."""
-    with _tick_lock:
-        return _run_publish_due_impl(now=now, limit=limit)
+    with _publish_lock:
+        return _run_publish_due_impl(now=now, limit=limit, stop_event=stop_event)
 
 
 def _send_discover_telegram(
@@ -131,6 +146,7 @@ def _send_discover_telegram(
 def _run_daily_discover_impl(
     *,
     force: bool = False,
+    respect_cooldown: bool = False,
     stop_event: threading.Event | None = None,
     searcher: Any = None,
     tg_transport: httpx.BaseTransport | None = None,
@@ -144,6 +160,7 @@ def _run_daily_discover_impl(
     now_dt = datetime.now()
     today = now_dt.strftime("%Y-%m-%d")
 
+    now_ts = time.time()
     if not force:
         if not bool(auto.get("daily_discover_enabled")):
             return {"ok": True, "skipped": True, "reason": "disabled", "status": "skipped"}
@@ -167,12 +184,22 @@ def _run_daily_discover_impl(
                 "status": "skipped",
                 "today": today,
             }
+        if respect_cooldown:
+            last_attempt = _parse_float(outbox.get_state(_STATE_LAST_DISCOVER_ATTEMPT))
+            if last_attempt and (now_ts - last_attempt) < _DISCOVER_RETRY_COOLDOWN:
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "retry_cooldown",
+                    "status": "skipped",
+                    "today": today,
+                }
     elif not topic:
         return {"ok": False, "skipped": True, "reason": "missing_topic", "status": "skipped"}
 
     ev = stop_event if stop_event is not None else threading.Event()
     srch = searcher if searcher is not None else YtDlpSearcher()
-    now_ts = time.time()
+    outbox.set_state(_STATE_LAST_DISCOVER_ATTEMPT, str(now_ts), now=now_ts)
 
     try:
         res = discover_service.discover(
@@ -245,7 +272,7 @@ def run_daily_discover(
     tg_transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Chạy tìm kiếm chủ đề hằng ngày (mỗi ngày local tối đa 1 lần trừ khi force=True)."""
-    with _tick_lock:
+    with _discover_lock:
         return _run_daily_discover_impl(
             force=force,
             stop_event=stop_event,
@@ -256,36 +283,40 @@ def run_daily_discover(
 
 def run_tick(*, stop_event: threading.Event | None = None) -> dict[str, Any]:
     """Thực hiện 1 nhịp kiểm tra lịch (auto-publish theo chu kỳ và daily discover)."""
-    with _tick_lock:
-        if stop_event is not None and stop_event.is_set():
-            return {"ok": True, "stopped": True}
+    if stop_event is not None and stop_event.is_set():
+        return {"ok": True, "stopped": True}
 
-        cfg = settings.load()
-        if settings.corrupt():
-            return {"ok": False, "reason": "settings_corrupt"}
+    cfg = settings.load()
+    if settings.corrupt():
+        return {"ok": False, "reason": "settings_corrupt"}
 
-        auto = cfg.get("automation") if isinstance(cfg.get("automation"), dict) else {}
-        now_ts = time.time()
+    auto = cfg.get("automation") if isinstance(cfg.get("automation"), dict) else {}
+    now_ts = time.time()
 
-        publish_res: dict[str, Any] | None = None
-        if bool(auto.get("auto_publish_enabled")):
+    publish_res: dict[str, Any] | None = None
+    if bool(auto.get("auto_publish_enabled")):
+        with _publish_lock:
             last_check = _parse_float(outbox.get_state(_STATE_LAST_PUBLISH_CHECK))
             interval_sec = max(1, int(auto.get("auto_publish_interval_min") or 5)) * 60.0
             if now_ts - last_check >= interval_sec:
-                publish_res = _run_publish_due_impl(now=now_ts, limit=20)
+                if "stop_event" in inspect.signature(_run_publish_due_impl).parameters:
+                    publish_res = _run_publish_due_impl(now=now_ts, limit=20, stop_event=stop_event)
+                else:
+                    publish_res = _run_publish_due_impl(now=now_ts, limit=20)
 
-        discover_res: dict[str, Any] | None = None
-        if bool(auto.get("daily_discover_enabled")) and not (
-            stop_event is not None and stop_event.is_set()
-        ):
-            discover_res = _run_daily_discover_impl(force=False, stop_event=stop_event)
+    discover_res: dict[str, Any] | None = None
+    if bool(auto.get("daily_discover_enabled")) and not (
+        stop_event is not None and stop_event.is_set()
+    ):
+        with _discover_lock:
+            discover_res = _run_daily_discover_impl(force=False, respect_cooldown=True, stop_event=stop_event)
 
-        return {
-            "ok": True,
-            "now": now_ts,
-            "publish_due": publish_res,
-            "daily_discover": discover_res,
-        }
+    return {
+        "ok": True,
+        "now": now_ts,
+        "publish_due": publish_res,
+        "daily_discover": discover_res,
+    }
 
 
 def scheduler_status() -> dict[str, Any]:

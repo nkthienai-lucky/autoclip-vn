@@ -222,6 +222,14 @@ def approve(did: int, candidate_ids: list[int], kind: str, options: dict | None 
                 now=now,
             )
 
+    if job_ids:
+        try:
+            from ..integrations import integration_manager
+
+            integration_manager.notify_outbox()
+        except Exception:  # noqa: BLE001
+            pass
+
     return {"job_ids": job_ids, "batch": batch, "skipped": skipped}
 
 

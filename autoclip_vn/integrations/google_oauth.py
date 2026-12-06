@@ -22,6 +22,7 @@ from ..publish.secrets import (
     clear_integration_secret,
     get_integration_secret,
     replace_secret,
+    secrets_path,
     sensitive_values,
 )
 from ..webhooks.security import redact_all
@@ -48,10 +49,13 @@ _STATE_TTL = 600.0
 
 _pkce_lock = threading.Lock()
 _pkce_states: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_token_cache_lock = threading.Lock()
+_token_cache: dict[tuple[str, str, str], tuple[str, float]] = {}
 
 _CALLBACK_HEADERS: dict[str, str] = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
     "Content-Type": "text/html; charset=utf-8",
 }
@@ -372,21 +376,24 @@ def handle_callback(
         granted_scopes = list(entry.get("requested_scopes") or [])
 
     prior = get_integration_secret("youtube")
+    prior_email = str(prior.get("email") or "").strip()
+    same_client = prior.get("client_id") == entry["client_id"]
+    same_account = same_client and (not email or not prior_email or email.lower() == prior_email.lower())
     refresh_token = str(tok_data.get("refresh_token") or "").strip()
-    if not refresh_token and prior.get("client_id") == entry["client_id"]:
+    if not refresh_token and same_account:
         refresh_token = str(prior.get("refresh_token") or "").strip()
     if not refresh_token:
         return (
             400,
             _render_callback_html(
                 ok=False,
-                error="Google không trả về refresh_token. Hãy thu hồi quyền ứng dụng trong Google Account rồi kết nối lại.",
+                error="Google không trả về refresh_token (hoặc tài khoản Google đã thay đổi). Hãy thu hồi quyền ứng dụng trong Google Account rồi kết nối lại.",
             ),
             dict(_CALLBACK_HEADERS),
         )
 
-    if not email and prior.get("client_id") == entry["client_id"]:
-        email = str(prior.get("email") or "").strip()
+    if not email and same_client:
+        email = prior_email
 
     secret_payload: dict[str, str] = {
         "client_id": entry["client_id"],
@@ -402,7 +409,26 @@ def handle_callback(
         secret_payload["account_name"] = email
 
     replace_secret("youtube", secret_payload)
+    clear_token_cache()
+    if SCOPE_SHEETS not in granted_scopes:
+        try:
+            cur_auto = settings.load().get("automation") or {}
+            if cur_auto.get("google_sheets_enabled"):
+                settings.save({"automation": {"google_sheets_enabled": False}})
+        except ValueError:
+            pass
     return 200, _render_callback_html(ok=True, email=email), dict(_CALLBACK_HEADERS)
+
+
+def clear_token_cache(creds: dict[str, str] | None = None) -> None:
+    """Xoá bộ nhớ đệm Google access_token (toàn bộ hoặc theo cặp client_id/refresh_token)."""
+    with _token_cache_lock:
+        if creds is None:
+            _token_cache.clear()
+            return
+        cid = str(creds.get("client_id") or "").strip()
+        rtok = str(creds.get("refresh_token") or "").strip()
+        _token_cache.pop((str(secrets_path()), cid, rtok), None)
 
 
 def refresh_google_access_token(
@@ -411,6 +437,7 @@ def refresh_google_access_token(
     transport: httpx.BaseTransport | None = None,
     timeout: float = 15.0,
     _client: httpx.Client | None = None,
+    use_cache: bool = True,
 ) -> str:
     """Làm mới `access_token` từ `refresh_token` (`client_secret` tùy chọn khi rỗng)."""
     cid = str((creds or {}).get("client_id") or "").strip()
@@ -422,6 +449,13 @@ def refresh_google_access_token(
             status_code=401,
             permanent=True,
         )
+
+    cache_key = (str(secrets_path()), cid, rtok)
+    if use_cache:
+        with _token_cache_lock:
+            cached = _token_cache.get(cache_key)
+            if cached and time.monotonic() < cached[1]:
+                return cached[0]
 
     form: dict[str, str] = {
         "client_id": cid,
@@ -443,6 +477,8 @@ def refresh_google_access_token(
         raise GoogleAuthError(msg, status_code=0, permanent=False) from exc
 
     if resp.status_code >= 400:
+        if resp.status_code in (400, 401, 403):
+            clear_token_cache(creds)
         body = redact_all(resp.text, extra=extra)[:300]
         permanent = resp.status_code in (400, 401, 403)
         raise GoogleAuthError(
@@ -459,6 +495,15 @@ def refresh_google_access_token(
     new_tok = str((data or {}).get("access_token") or "").strip() if isinstance(data, dict) else ""
     if not new_tok:
         raise GoogleAuthError("Google OAuth không trả về access_token", status_code=502, permanent=False)
+    if use_cache:
+        raw_exp = (data or {}).get("expires_in", 3600) if isinstance(data, dict) else 3600
+        try:
+            ttl = max(0.0, min(3000.0, float(raw_exp) - 120.0))
+        except (TypeError, ValueError):
+            ttl = 3000.0
+        if ttl > 0.0:
+            with _token_cache_lock:
+                _token_cache[cache_key] = (new_tok, time.monotonic() + ttl)
     return new_tok
 
 
@@ -507,6 +552,7 @@ def disconnect_google(*, transport: httpx.BaseTransport | None = None, timeout: 
             pass
 
     existed = clear_integration_secret("youtube")
+    clear_token_cache(creds)
     try:
         settings.save({"automation": {"google_sheets_enabled": False}})
     except ValueError:

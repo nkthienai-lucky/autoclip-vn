@@ -165,6 +165,12 @@ def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
         )
         assert out is not None
         webhooks.enqueue_event("post.approved", webhooks.build_post_data(out), conn=conn, now=now)
+    try:
+        from ..integrations import integration_manager
+
+        integration_manager.notify_outbox()
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
@@ -316,6 +322,12 @@ def publish_post(
             failed_post = store.update_post(post_id, conn=conn, status="failed", error=msg)
             if failed_post is not None:
                 webhooks.enqueue_event("post.failed", webhooks.build_post_data(failed_post), conn=conn, now=err_ts)
+        try:
+            from ..integrations import integration_manager
+
+            integration_manager.notify_outbox()
+        except Exception:  # noqa: BLE001
+            pass
         raise PublishError(msg) from e
 
     pub_ts = time.time()
@@ -330,6 +342,12 @@ def publish_post(
         )
         assert out is not None
         webhooks.enqueue_event("post.published", webhooks.build_post_data(out), conn=conn, now=pub_ts)
+    try:
+        from ..integrations import integration_manager
+
+        integration_manager.notify_outbox()
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 

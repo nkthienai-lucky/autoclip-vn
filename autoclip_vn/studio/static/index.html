@@ -3669,9 +3669,10 @@ $('#int_g_disconnect').onclick=async()=>{
 function parseSheetPatch(raw){
   const v=String(raw||'').trim();
   if(!v)return {google_sheets_id:'',google_sheets_url:''};
-  const m=v.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{10,128})/);
+  const m=v.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{10,128})(?=[/?#]|$)/);
   if(m)return {google_sheets_url:v,google_sheets_id:m[1]};
-  return {google_sheets_id:v,google_sheets_url:`https://docs.google.com/spreadsheets/d/${v}/edit`};
+  if(/^[A-Za-z0-9_-]{10,128}$/.test(v))return {google_sheets_id:v,google_sheets_url:`https://docs.google.com/spreadsheets/d/${v}/edit`};
+  return {google_sheets_url:v,google_sheets_id:''};
 }
 
 $('#int_sh_enabled').onchange=async()=>{
@@ -3805,6 +3806,7 @@ $('#int_ap_run').onclick=()=>withBusy($('#int_ap_run'),async()=>{
 });
 
 $('#int_dd_run').onclick=()=>withBusy($('#int_dd_run'),async()=>{
+  if(!($('#int_dd_topic')?.value||'').trim())return toast('Vui lòng nhập chủ đề Daily Discover trước khi chạy thử','warn');
   try{
     await saveSchedulerSettings(true);
     const r=await api('/api/integrations/scheduler/run-now',{method:'POST',body:{task:'daily_discover'}});

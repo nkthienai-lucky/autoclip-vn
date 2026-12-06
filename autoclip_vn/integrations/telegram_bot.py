@@ -209,7 +209,12 @@ def create_pairing_code(*, now: float | None = None) -> dict[str, Any]:
     }
 
 
-def _verify_and_consume_pairing_code(candidate: str, *, now: float | None = None) -> bool:
+def _verify_and_consume_pairing_code(
+    candidate: str,
+    *,
+    now: float | None = None,
+    consume: bool = True,
+) -> bool:
     global _active_pairing
 
     cand = (candidate or "").strip()
@@ -224,9 +229,21 @@ def _verify_and_consume_pairing_code(candidate: str, *, now: float | None = None
             return False
         expected = str(_active_pairing["code"])
         if hmac.compare_digest(cand.encode("utf-8"), expected.encode("utf-8")):
-            _active_pairing = None
+            if consume:
+                _active_pairing = None
             return True
         return False
+
+
+def _clear_pairing_code_if_matches(candidate: str) -> None:
+    global _active_pairing
+
+    cand = (candidate or "").strip()
+    with _pair_lock:
+        if _active_pairing is not None and hmac.compare_digest(
+            cand.encode("utf-8"), str(_active_pairing["code"]).encode("utf-8")
+        ):
+            _active_pairing = None
 
 
 def _add_paired_chat_id(chat_id: str) -> None:
@@ -394,7 +411,7 @@ def _handle_start_command(
         )
         return {"action": "pair_rejected", "reason": "missing_code", "chat_id": chat_id}
 
-    if not _verify_and_consume_pairing_code(arg, now=now):
+    if not _verify_and_consume_pairing_code(arg, now=now, consume=False):
         send_text(
             bot_token,
             chat_id,
@@ -403,7 +420,18 @@ def _handle_start_command(
         )
         return {"action": "pair_rejected", "reason": "invalid_or_expired", "chat_id": chat_id}
 
-    _add_paired_chat_id(chat_id)
+    try:
+        _add_paired_chat_id(chat_id)
+    except ValueError as exc:
+        send_text(
+            bot_token,
+            chat_id,
+            truncate_redacted(f"Không lưu được Chat ID ghép đôi: {exc}", extra=(bot_token,), limit=500),
+            transport=transport,
+        )
+        return {"action": "pair_error", "reason": "save_failed", "chat_id": chat_id}
+
+    _clear_pairing_code_if_matches(arg)
     send_text(
         bot_token,
         chat_id,
@@ -600,8 +628,9 @@ def poll_once(
     transport: httpx.BaseTransport | None = None,
     stale_after: float = 300.0,
     now: float | None = None,
+    should_continue: Callable[[], bool] | None = None,
 ) -> int:
-    """Thực hiện 1 chu kỳ getUpdates, lưu telegram_last_update_id theo từng update và trả về offset mới."""
+    """Thực hiện 1 chu kỳ getUpdates, kiểm tra `should_continue`, lưu `telegram_last_update_id` sau mỗi update hợp lệ."""
     saved = outbox.get_state("telegram_last_update_id")
     cur_saved = int(saved) if saved.isascii() and saved.isdigit() else 0
     if offset > 0:
@@ -621,18 +650,17 @@ def poll_once(
         transport=transport,
         timeout=http_timeout,
     )
+    if should_continue is not None and not should_continue():
+        return next_offset
     if not isinstance(updates, list):
         return next_offset
 
     for upd in updates:
+        if should_continue is not None and not should_continue():
+            break
         if not isinstance(upd, dict):
             continue
         uid = upd.get("update_id")
-        if isinstance(uid, int) and not isinstance(uid, bool):
-            if uid > cur_saved:
-                outbox.set_state("telegram_last_update_id", str(uid))
-                cur_saved = uid
-            next_offset = max(next_offset, uid + 1)
         try:
             handle_update(
                 upd,
@@ -642,7 +670,18 @@ def poll_once(
                 now=now,
                 stale_after=stale_after,
             )
-        except TelegramApiError:
+        except TelegramApiError as exc:
+            if not getattr(exc, "permanent", False):
+                continue
+        except Exception:  # noqa: BLE001
             continue
+
+        if isinstance(uid, int) and not isinstance(uid, bool):
+            if should_continue is not None and not should_continue():
+                break
+            if uid > cur_saved:
+                outbox.set_state("telegram_last_update_id", str(uid))
+                cur_saved = uid
+            next_offset = max(next_offset, uid + 1)
 
     return next_offset

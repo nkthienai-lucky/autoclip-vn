@@ -310,6 +310,7 @@ def _dispatch_sheets_target(
     sheet_id_raw: str,
     envelope: dict[str, Any],
     *,
+    sheets_enabled: bool = True,
     extra_secrets: tuple[str, ...],
     sheets_transport: httpx.BaseTransport | None,
     sheets_sender: Callable[[str, dict[str, Any]], Any] | None,
@@ -317,6 +318,8 @@ def _dispatch_sheets_target(
 ) -> str:
     if sheets_state != "pending":
         return sheets_state
+    if not sheets_enabled:
+        return "skip"
 
     try:
         sheet_id = sheets_logger.extract_sheet_id(sheet_id_raw)
@@ -390,8 +393,9 @@ def dispatch_outbox_item(
     )
     sheets_state = _dispatch_sheets_target(
         sheets_state,
-        str(auto.get("google_sheets_id") or ""),
+        str(auto.get("google_sheets_id") or "") if bool(auto.get("google_sheets_enabled")) else "",
         envelope,
+        sheets_enabled=bool(auto.get("google_sheets_enabled")),
         extra_secrets=extra_secrets,
         sheets_transport=sheets_transport,
         sheets_sender=sheets_sender,
@@ -450,15 +454,35 @@ def dispatch_due_outbox(
 ) -> int:
     """Chiếm và gửi tối đa `limit` bản ghi outbox đến hạn; trả về số bản ghi đã xử lý."""
     items = claim_due_outbox(limit=limit, now=now)
+    ts = time.time() if now is None else float(now)
     for item in items:
-        dispatch_outbox_item(
-            item,
-            now=now,
-            tg_transport=tg_transport,
-            sheets_transport=sheets_transport,
-            tg_sender=tg_sender,
-            sheets_sender=sheets_sender,
-        )
+        try:
+            dispatch_outbox_item(
+                item,
+                now=now,
+                tg_transport=tg_transport,
+                sheets_transport=sheets_transport,
+                tg_sender=tg_sender,
+                sheets_sender=sheets_sender,
+            )
+        except Exception as exc:  # noqa: BLE001
+            new_attempts = int(item.get("attempts", 0)) + 1
+            max_attempts = max(1, int(item.get("max_attempts", 3)))
+            safe_err = truncate_redacted(str(exc), limit=500)
+            if new_attempts < max_attempts:
+                idx = min(new_attempts - 1, len(RETRY_DELAYS) - 1)
+                new_status = "pending"
+                next_at = ts + RETRY_DELAYS[idx]
+                finished_at = None
+            else:
+                new_status = "dead"
+                next_at = float(item.get("next_attempt_at", ts))
+                finished_at = ts
+            with _db().transaction() as c:
+                c.execute(
+                    "UPDATE automation_outbox SET status=?, attempts=?, next_attempt_at=?, last_error=?, finished_at=? WHERE id=?",
+                    (new_status, new_attempts, next_at, safe_err, finished_at, int(item["id"])),
+                )
     return len(items)
 
 
@@ -487,12 +511,16 @@ def outbox_summary() -> dict[str, Any]:
             st = str(row["status"])
             if st in counts:
                 counts[st] = int(row["cnt"])
-        err_row = c.execute(
-            "SELECT event, last_error FROM automation_outbox "
-            "WHERE last_error != '' ORDER BY id DESC LIMIT 1"
+        latest_row = c.execute(
+            "SELECT status, event, last_error FROM automation_outbox "
+            "WHERE status IN ('done', 'dead', 'pending') ORDER BY id DESC LIMIT 1"
         ).fetchone()
-    last_error = redact_all(str(err_row["last_error"] or "")) if err_row is not None else ""
-    last_error_event = str(err_row["event"] or "") if err_row is not None else ""
+    if latest_row is not None and str(latest_row["last_error"] or ""):
+        last_error = redact_all(str(latest_row["last_error"] or ""))
+        last_error_event = str(latest_row["event"] or "")
+    else:
+        last_error = ""
+        last_error_event = ""
     return {
         **counts,
         "last_error": last_error,

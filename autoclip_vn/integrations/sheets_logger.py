@@ -13,7 +13,11 @@ import httpx
 from .. import settings
 from ..publish.secrets import get_integration_secret, sensitive_values
 from ..webhooks.security import redact_all
-from .google_oauth import GoogleAuthError, refresh_google_access_token
+from .google_oauth import (
+    GoogleAuthError,
+    clear_token_cache,
+    refresh_google_access_token,
+)
 
 SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
 SHEET_TAB_NAME = "AutoClipEvents"
@@ -83,7 +87,13 @@ def _acquire_access_token(
 ) -> str:
     if creds.get("refresh_token") and creds.get("client_id"):
         try:
-            return refresh_google_access_token(creds, transport=transport, timeout=timeout, _client=client)
+            return refresh_google_access_token(
+                creds,
+                transport=transport,
+                timeout=timeout,
+                _client=client,
+                use_cache=(transport is None),
+            )
         except GoogleAuthError as exc:
             if exc.permanent:
                 raise SheetsError(
@@ -374,6 +384,14 @@ def append_event_row(
                 headers={"Authorization": f"Bearer {token}"},
                 json=body,
             )
+            if resp.status_code == 401 and creds.get("refresh_token"):
+                clear_token_cache(creds)
+                token = _acquire_access_token(creds, transport=transport, timeout=timeout, client=client)
+                resp = client.post(
+                    append_url,
+                    headers={"Authorization": f"Bearer {token}"},
+                    json=body,
+                )
             if resp.status_code == 400 and "unable to parse range" in resp.text.lower():
                 _ensure_events_tab(client, sid, token, creds)
                 resp = client.post(

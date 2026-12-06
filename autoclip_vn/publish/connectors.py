@@ -53,6 +53,7 @@ class YouTubeShortsConnector:
                 transport=self.transport,
                 timeout=self.timeout,
                 _client=client,
+                use_cache=(self.transport is None),
             )
         except (GoogleAuthError, ValueError) as exc:
             raise PublishError(str(exc)) from exc
@@ -130,6 +131,8 @@ class TikTokConnector:
             raise PublishError(f"Không thấy file video: {video_path}")
         raw_bytes = video_path.read_bytes()
         size = len(raw_bytes)
+        if size == 0:
+            raise PublishError("File video rỗng (0 byte).")
         tags = " ".join(f"#{t.lstrip('#')}" for t in post.hashtags if t.strip())
         caption = " ".join(x for x in (post.title, post.description, tags) if x).strip()[:2200]
         payload = {

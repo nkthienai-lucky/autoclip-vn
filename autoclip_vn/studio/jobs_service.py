@@ -30,7 +30,7 @@ def check_remote_source(src: str) -> str:
     if _YTSEARCH_RE.match(src):
         return src
     if _HTTP_URL_RE.match(src):
-        return webhooks.validate_webhook_url(src, max_length=2000)
+        return webhooks.validate_webhook_url(src, max_length=2000, block_private=True)
     uploads_dir = (settings.DATA / "uploads").resolve()
     resolved = Path(src).resolve()
     if resolved == uploads_dir or not resolved.is_relative_to(uploads_dir) or not resolved.is_file():
@@ -51,12 +51,14 @@ def create_jobs_payload(
     """Kiểm tra nguồn/tuỳ chọn, gắn brand/tagline mặc định và ghi batch job vào SQLite."""
     validator = source_validator or (check_remote_source if restrict_remote_sources else None)
     try:
-        sources = [check_source(x) for x in sources_raw if x.strip()]
+        raw_sources = [str(x) for x in sources_raw if str(x).strip()]
         if validator is not None:
-            sources = [validator(s) for s in sources]
-        opts = clean_options(kind, options or {}, sources)
-        if validator is not None and "source_b" in opts:
-            opts["source_b"] = validator(opts["source_b"])
+            raw_sources = [validator(s.strip()) for s in raw_sources]
+        sources = [check_source(x) for x in raw_sources]
+        raw_opts = dict(options or {})
+        if validator is not None and isinstance(raw_opts.get("source_b"), str) and raw_opts["source_b"].strip():
+            raw_opts["source_b"] = validator(raw_opts["source_b"].strip())
+        opts = clean_options(kind, raw_opts, sources)
     except ValueError as e:
         raise JobValidationError(str(e), status_code=422) from e
 
