@@ -24,6 +24,8 @@ def test_pyproject_and_lock_exclude_gui_opencv_and_scenedetect():
 
 def test_kiri_docker_and_ci_packaging_files():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "static-ffmpeg" in dockerfile
+    assert "fontconfig" in dockerfile
     assert "HEALTHCHECK" in dockerfile
     assert "/api/health" in dockerfile
     assert "PRELOAD_MODELS" in dockerfile

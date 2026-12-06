@@ -1,6 +1,8 @@
 # AutoClip-VN All-in-One Slim CPU ONNX (1 container cho Kiri / Docker)
 # Build: docker build -t autoclip-vn:slim .
 # Chay:  docker compose -f docker-compose.kiri.yml up -d
+FROM mwader/static-ffmpeg:7.1.1 AS ffmpeg-bin
+
 FROM python:3.12-slim AS builder
 
 ARG PRELOAD_MODELS=1
@@ -21,13 +23,18 @@ COPY assets ./assets
 
 RUN uv sync --frozen --no-dev --extra onnx-cpu --no-editable \
  && if [ "$PRELOAD_MODELS" = "1" ]; then AUTOCLIP_HOME=/app /opt/venv/bin/autoclip-vn models download; fi \
+ && find /opt/venv -type d -name '__pycache__' -exec rm -rf {} + \
+ && find /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete \
  && rm -rf /root/.cache
 
 FROM python:3.12-slim AS runtime
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata fontconfig libgomp1 \
  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ffmpeg-bin /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg-bin /ffprobe /usr/local/bin/ffprobe
 
 WORKDIR /app
 
