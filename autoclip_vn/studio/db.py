@@ -225,7 +225,7 @@ def reset_orphans() -> None:
     for r in pids:
         cmd = platform_compat.process_cmdline(r["pid"])
         if "autoclip_vn.studio.runner" in cmd:
-            platform_compat.terminate_process_tree(r["pid"], force=False)
+            platform_compat.terminate_process_tree(r["pid"], force=(os.name == "nt"))
 
     now = time.time()
     with transaction() as c:

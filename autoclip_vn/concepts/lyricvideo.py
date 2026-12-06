@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pysubs2
@@ -18,7 +18,7 @@ from rich.console import Console
 
 from .. import audiomix, beatbg, engine, qa, trace, tts
 from ..analysis.lyrics import words_from_json3
-from ..config import FONTS_DIR
+from ..config import FONTS_DIR, default_dir
 from ..graph import Ctx, Graph, Stage
 from ..models import Window, Word
 from ..pipeline import slug, snap_to_lyrics
@@ -45,8 +45,8 @@ class Opts(_audio_opts.AudioFields):
     start: float | None = None
     lyrics: bool = True
     whisper_model: str | None = None
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_OUT", "out"))
 
     def __post_init__(self) -> None:
         d = self.duration

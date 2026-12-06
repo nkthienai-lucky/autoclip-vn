@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pysubs2
 from rich.console import Console
 
-from .. import audiomix, engine, qa, trace, tts
+from .. import audiomix, config, engine, qa, trace, tts
 from ..analysis.lyrics import nfc, words_from_json3
 from ..analysis.notes import NoteEvent, grid_range, sustained_notes, voice_stats
 from ..compare_panel import render_battle_bar, render_compare
@@ -44,8 +44,8 @@ class Opts(_audio_opts.AudioFields):
     source_b: str = ""
     duration: float = 30.0
     pre_roll: float = 20.0
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_OUT", "out"))
 
 
 def make_opts(raw: dict) -> Opts:

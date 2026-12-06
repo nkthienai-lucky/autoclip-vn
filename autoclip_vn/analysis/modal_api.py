@@ -396,6 +396,8 @@ def stop_modal_profile(profile_id: str) -> dict[str, Any]:
                 env=_modal_env(mtid, mtsec),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
             )
             if proc is not None and getattr(proc, "returncode", 0) != 0:

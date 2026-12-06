@@ -398,8 +398,17 @@ def system():
                     info["gpu"] = out.splitlines()[0].strip()
             except Exception:  # noqa: BLE001
                 pass
-    du = shutil.disk_usage(ROOT)
-    info["disk_free_gb"] = round(du.free / 1e9, 1)
+    disk_free_gb = 0.0
+    from .. import config as _cfg
+
+    for candidate in (_out_root(), _cfg.WORK_DIR, settings.DATA, ROOT):
+        if Path(candidate).exists():
+            try:
+                disk_free_gb = round(shutil.disk_usage(candidate).free / 1e9, 1)
+                break
+            except OSError:
+                continue
+    info["disk_free_gb"] = disk_free_gb
     return info
 
 

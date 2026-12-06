@@ -5,13 +5,15 @@ if "%HOME_DIR:~-1%"=="\" set "HOME_DIR=%HOME_DIR:~0,-1%"
 cd /d "%HOME_DIR%"
 
 set "PORT=%~1"
+if "%PORT%"=="" if not "%AUTOCLIP_PORT%"=="" set "PORT=%AUTOCLIP_PORT%"
 if "%PORT%"=="" set "PORT=8765"
 
 set "AUTOCLIP_HOME=%HOME_DIR%"
-set "AUTOCLIP_DATA=%HOME_DIR%\data"
-set "AUTOCLIP_OUT=%HOME_DIR%\out"
-set "AUTOCLIP_WORK=%HOME_DIR%\work"
+if "%AUTOCLIP_DATA%"=="" set "AUTOCLIP_DATA=%HOME_DIR%\data"
+if "%AUTOCLIP_OUT%"=="" set "AUTOCLIP_OUT=%HOME_DIR%\out"
+if "%AUTOCLIP_WORK%"=="" set "AUTOCLIP_WORK=%HOME_DIR%\work"
 set "PYTHONUTF8=1"
+set "PYTHONNOUSERSITE=1"
 if exist "%HOME_DIR%\bin" set "PATH=%HOME_DIR%\bin;%PATH%"
 
 set "PY_EXE="
@@ -39,7 +41,7 @@ if "%PY_EXE%"=="" (
 set "URL=http://127.0.0.1:%PORT%"
 set "HEALTH_URL=%URL%/api/health"
 
-"%PY_EXE%" -c "import sys, urllib.request, webbrowser; urllib.request.urlopen(sys.argv[1], timeout=1.5); webbrowser.open(sys.argv[2])" "%HEALTH_URL%" "%URL%" >nul 2>&1
+"%PY_EXE%" -m autoclip_vn.platform_compat --open-if-running "%HEALTH_URL%" "%URL%" >nul 2>&1
 if %errorlevel%==0 (
   echo Autoclip Studio dang chay san tai: %URL%
   exit /b 0
@@ -47,6 +49,12 @@ if %errorlevel%==0 (
 
 echo Autoclip Studio dang khoi dong...
 echo Truy cap giao dien tai: %URL%
-start /b "" "%PY_EXE%" -c "import sys, time, urllib.request, webbrowser; h, u = sys.argv[1], sys.argv[2]; d = time.monotonic() + 60.0; exec('while time.monotonic() < d:\n try:\n  urllib.request.urlopen(h, timeout=1.5)\n  webbrowser.open(u)\n  break\n except Exception:\n  time.sleep(0.5)')" "%HEALTH_URL%" "%URL%"
+start /b "" "%PY_EXE%" -m autoclip_vn.platform_compat --wait-open "%HEALTH_URL%" "%URL%"
 
 "%PY_EXE%" -m autoclip_vn.cli serve --host 127.0.0.1 --port %PORT%
+if errorlevel 1 (
+  echo.
+  echo Studio da dung voi ma loi %errorlevel%.
+  pause
+  exit /b %errorlevel%
+)

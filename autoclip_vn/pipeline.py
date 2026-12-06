@@ -9,14 +9,14 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
 
-from . import editing, qa, trace
+from . import config, editing, qa, trace
 from .concepts._audio_opts import AudioFields, TransFields
 from .analysis.faces import FaceSampler, plan_crop
 from .analysis.lyrics import transcribe_words, words_from_json3
@@ -49,8 +49,8 @@ class Options(TransFields, AudioFields):
     brand: str = "TÊN KÊNH"
     tagline: str = "ÂM NHẠC • SHOWBIZ • CONCERT"
     collection: int | None = None
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_OUT", "out"))
 
 
 def build_index(source: str, work_root: Path) -> tuple[MediaIndex, Path]:

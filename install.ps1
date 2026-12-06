@@ -10,6 +10,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Invoke-Checked {
+    param([Parameter(Mandatory)][scriptblock]$Cmd)
+    $global:LASTEXITCODE = 0
+    & $Cmd
+    if ($LASTEXITCODE -ne 0) {
+        throw "Lenh that bai voi ma loi $LASTEXITCODE"
+    }
+}
+
 $MyPath = $MyInvocation.MyCommand.Path
 if ($MyPath) {
     $ScriptDir = Split-Path -Parent $MyPath
@@ -22,27 +32,30 @@ if (-not (Test-Path "pyproject.toml")) {
     Write-Host "Chua thay ma nguon Autoclip VN o day - dang tai ma nguon..." -ForegroundColor Cyan
     if ((Test-Path $Dir) -and (Test-Path (Join-Path $Dir "pyproject.toml"))) {
         Write-Host "-> Da co san thu muc $Dir, dung luon."
-    } elseif (Get-Command git -ErrorAction SilentlyContinue) {
+    } else {
         if (Test-Path $Dir) {
             $Items = Get-ChildItem -Force $Dir
             if ($Items.Count -gt 0) {
                 throw "Thu muc $Dir da ton tai va khong rong."
             }
         }
-        & git clone --depth 1 $RepoUrl $Dir
-    } else {
-        Write-Host "Khong co git - tu tai file ZIP ma nguon tu GitHub..." -ForegroundColor Cyan
-        $TmpZip = Join-Path $env:TEMP ("autoclip-src-" + [guid]::NewGuid().ToString("N") + ".zip")
-        $TmpExtract = Join-Path $env:TEMP ("autoclip-ext-" + [guid]::NewGuid().ToString("N"))
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri $ArchiveUrl -OutFile $TmpZip
-            Expand-Archive -Path $TmpZip -DestinationPath $TmpExtract -Force
-            $Inner = Get-ChildItem -Directory $TmpExtract | Select-Object -First 1
-            if (-not $Inner) { throw "Giai nen ma nguon that bai." }
-            Move-Item -Path $Inner.FullName -Destination $Dir
-        } finally {
-            Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpExtract
+        if (Get-Command git -ErrorAction SilentlyContinue) {
+            Invoke-Checked { & git clone --depth 1 $RepoUrl $Dir }
+        } else {
+            Write-Host "Khong co git - tu tai file ZIP ma nguon tu GitHub..." -ForegroundColor Cyan
+            $TmpZip = Join-Path $env:TEMP ("autoclip-src-" + [guid]::NewGuid().ToString("N") + ".zip")
+            $TmpExtract = Join-Path $env:TEMP ("autoclip-ext-" + [guid]::NewGuid().ToString("N"))
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri $ArchiveUrl -OutFile $TmpZip
+                Expand-Archive -Path $TmpZip -DestinationPath $TmpExtract -Force
+                $Inner = Get-ChildItem -Directory $TmpExtract | Select-Object -First 1
+                if (-not $Inner) { throw "Giai nen ma nguon that bai." }
+                New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+                Copy-Item -Path (Join-Path $Inner.FullName "*") -Destination $Dir -Recurse -Force
+            } finally {
+                Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpExtract
+            }
         }
     }
     Set-Location $Dir
@@ -117,9 +130,9 @@ $Recommended = if ($HasGpu) { 'onnx-gpu' } else { 'onnx-cpu' }
 if (-not $Mode) {
     Write-Host ""
     Write-Host "Chon cau hinh cai dat (khuyen nghi: $Recommended):"
-    Write-Host "  1) ONNX CPU      (~850 MB, khong can PyTorch - gon nhe cho may khong GPU roi)"
-    Write-Host "  2) ONNX GPU      (~2.5 GB, NVIDIA CUDA - tach giong & do not nhanh, khong can PyTorch)"
-    Write-Host "  3) PyTorch GPU   (~7.7 GB, danh cho dev - day du Demucs, torchfcpe & export ONNX)"
+    Write-Host "  1) ONNX CPU      (~700-850 MB, khong can PyTorch - gon nhe cho may khong GPU roi)"
+    Write-Host "  2) ONNX GPU      (~1.5-2.5 GB, NVIDIA CUDA - tach giong & do not nhanh, khong can PyTorch)"
+    Write-Host "  3) PyTorch GPU   (~7.5 GB, danh cho dev - day du Demucs, torchfcpe & export ONNX)"
     $DefaultNum = if ($Recommended -eq 'onnx-gpu') { '2' } else { '1' }
     $Choice = Read-Host "Nhap lua chon [1/2/3] (mac dinh $DefaultNum)"
     if (-not $Choice) { $Choice = $DefaultNum }
@@ -152,43 +165,54 @@ if (-not $UseUv) {
 
 if ($UseUv) {
     if ($Mode -eq 'pytorch-gpu') {
-        & uv sync --group gpu
+        Invoke-Checked { & uv sync --group gpu }
     } else {
-        if (-not (Test-Path ".venv")) {
-            & uv venv --python 3.12 .venv
+        if (-not (Test-Path ".venv\Scripts\python.exe")) {
+            Invoke-Checked { & uv venv --python 3.12 .venv }
         }
-        & uv pip install --python .\.venv\Scripts\python.exe -e ".[$Mode]"
+        Invoke-Checked { & uv pip install --python .\.venv\Scripts\python.exe -e ".[$Mode]" }
         if ($Mode -eq 'onnx-gpu') {
-            try { & uv pip uninstall --python .\.venv\Scripts\python.exe onnxruntime } catch {}
-            & uv pip install --python .\.venv\Scripts\python.exe --reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
+            try { & uv pip uninstall --python .\.venv\Scripts\python.exe onnxruntime | Out-Null } catch {}
+            Invoke-Checked { & uv pip install --python .\.venv\Scripts\python.exe --reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24" }
         }
     }
 } else {
-    Write-Host "Khong dung duoc uv, kiem tra Python 3.11/3.12..."
-    if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+    Write-Host "Khong dung duoc uv, kiem tra Python 3.11 / 3.12..."
+    $PyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $PyCmd) {
         throw "Khong cai duoc uv va may cung chua co Python 3.11/3.12. Vui long tai ban Portable (.zip) hoac cai Python 3.12."
     }
-    if (-not (Test-Path ".venv")) {
-        & python -m venv .venv
+    $PyVerOk = $false
+    try {
+        $verOut = & python -c "import sys; print(int((3,11) <= sys.version_info[:2] < (3,13)))" 2>$null
+        if ($LASTEXITCODE -eq 0 -and ($verOut -join "").Trim() -eq "1") {
+            $PyVerOk = $true
+        }
+    } catch {}
+    if (-not $PyVerOk) {
+        throw "Can Python 3.11 hoac 3.12 (khong dung Windows Store stub hay 3.10/3.13+)."
     }
-    & .\.venv\Scripts\python.exe -m pip install --upgrade pip
+    if (-not (Test-Path ".venv\Scripts\python.exe")) {
+        Invoke-Checked { & python -m venv .venv }
+    }
+    Invoke-Checked { & .\.venv\Scripts\python.exe -m pip install --upgrade pip }
     if ($Mode -eq 'pytorch-gpu') {
-        & .\.venv\Scripts\pip.exe install -e .
-        & .\.venv\Scripts\pip.exe install --index-url https://download.pytorch.org/whl/cu128 torch==2.8.0 torchaudio==2.8.0
-        & .\.venv\Scripts\pip.exe install demucs==4.0.1 --no-deps
-        & .\.venv\Scripts\pip.exe install torchcrepe torchfcpe onnx dora-search einops julius lameenc openunmix pyyaml tqdm nvidia-ml-py
+        Invoke-Checked { & .\.venv\Scripts\pip.exe install -e . }
+        Invoke-Checked { & .\.venv\Scripts\pip.exe install --index-url https://download.pytorch.org/whl/cu128 torch==2.8.0 torchaudio==2.8.0 }
+        Invoke-Checked { & .\.venv\Scripts\pip.exe install demucs==4.0.1 --no-deps }
+        Invoke-Checked { & .\.venv\Scripts\pip.exe install torchcrepe torchfcpe onnx dora-search einops julius lameenc openunmix pyyaml tqdm nvidia-ml-py }
     } else {
-        & .\.venv\Scripts\pip.exe install -e ".[$Mode]"
+        Invoke-Checked { & .\.venv\Scripts\pip.exe install -e ".[$Mode]" }
         if ($Mode -eq 'onnx-gpu') {
-            try { & .\.venv\Scripts\pip.exe uninstall -y onnxruntime } catch {}
-            & .\.venv\Scripts\pip.exe install --force-reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
+            try { & .\.venv\Scripts\pip.exe uninstall -y onnxruntime | Out-Null } catch {}
+            Invoke-Checked { & .\.venv\Scripts\pip.exe install --force-reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24" }
         }
     }
 }
 
 Write-Host ""
 Write-Host "Dang kiem tra / tai model ONNX (UVR-MDX-NET-Voc_FT.onnx & YuNet)..."
-& .\.venv\Scripts\python.exe -m autoclip_vn.cli models download
+Invoke-Checked { & .\.venv\Scripts\python.exe -m autoclip_vn.cli models download }
 
 if ($Mode -eq 'pytorch-gpu' -and -not (Test-Path "assets\models\fcpe.onnx") -and (Test-Path "scripts\export_onnx.py")) {
     Write-Host "Dang export assets\models\fcpe.onnx..."
@@ -210,7 +234,6 @@ Write-Host "==================================================" -ForegroundColor
 
 if (-not $NoStart) {
     $HealthUrl = "$Url/api/health"
-    $WaitPy = "import sys,time,urllib.request,webbrowser;h,u=sys.argv[1],sys.argv[2];d=time.monotonic()+60.0`nwhile time.monotonic()<d:`n try:`n  urllib.request.urlopen(h,timeout=1.5);webbrowser.open(u);break`n except Exception:`n  time.sleep(0.5)"
-    Start-Process -WindowStyle Hidden -FilePath ".\.venv\Scripts\python.exe" -ArgumentList @("-c", $WaitPy, $HealthUrl, $Url)
-    & .\.venv\Scripts\python.exe -m autoclip_vn.cli serve --host 127.0.0.1 --port $Port
+    Start-Process -WindowStyle Hidden -FilePath ".\.venv\Scripts\python.exe" -ArgumentList @("-m", "autoclip_vn.platform_compat", "--wait-open", $HealthUrl, $Url)
+    Invoke-Checked { & .\.venv\Scripts\python.exe -m autoclip_vn.cli serve --host 127.0.0.1 --port $Port }
 }

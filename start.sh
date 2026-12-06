@@ -11,6 +11,7 @@ export AUTOCLIP_DATA="${AUTOCLIP_DATA:-$SCRIPT_DIR/data}"
 export AUTOCLIP_OUT="${AUTOCLIP_OUT:-$SCRIPT_DIR/out}"
 export AUTOCLIP_WORK="${AUTOCLIP_WORK:-$SCRIPT_DIR/work}"
 export PYTHONUTF8=1
+export PYTHONNOUSERSITE=1
 if [ -d "$SCRIPT_DIR/bin" ]; then
   export PATH="$SCRIPT_DIR/bin:$PATH"
 fi
@@ -45,29 +46,24 @@ fi
 URL="http://127.0.0.1:${PORT}"
 HEALTH_URL="${URL}/api/health"
 
-if "$PY_BIN" -c "import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1.5)" "$HEALTH_URL" >/dev/null 2>&1; then
+SHOULD_OPEN="0"
+if [ "${OPEN_BROWSER:-0}" = "1" ] || { [ "$(uname -s)" = "Darwin" ] && [ -t 1 ]; }; then
+  SHOULD_OPEN="1"
+fi
+
+NO_OPEN_FLAG=""
+[ "$SHOULD_OPEN" = "1" ] || NO_OPEN_FLAG="--no-open"
+
+if "$PY_BIN" -m autoclip_vn.platform_compat --open-if-running "$HEALTH_URL" "$URL" $NO_OPEN_FLAG >/dev/null 2>&1; then
   echo "Autoclip Studio đang chạy sẵn tại: $URL"
-  if [ "${OPEN_BROWSER:-0}" = "1" ]; then
-    "$PY_BIN" -c "import sys, webbrowser; webbrowser.open(sys.argv[1])" "$URL" >/dev/null 2>&1 || true
-  fi
   exit 0
 fi
 
 echo "Autoclip Studio đang khởi động..."
 echo "Truy cập giao diện tại: $URL"
 
-if [ "${OPEN_BROWSER:-0}" = "1" ] || { [ "$(uname -s)" = "Darwin" ] && [ -t 1 ]; }; then
-  "$PY_BIN" -c "import sys, time, urllib.request, webbrowser
-h, u = sys.argv[1], sys.argv[2]
-d = time.monotonic() + 60.0
-while time.monotonic() < d:
-    try:
-        urllib.request.urlopen(h, timeout=1.5)
-        webbrowser.open(u)
-        break
-    except Exception:
-        time.sleep(0.5)
-" "$HEALTH_URL" "$URL" >/dev/null 2>&1 &
+if [ "$SHOULD_OPEN" = "1" ]; then
+  "$PY_BIN" -m autoclip_vn.platform_compat --wait-open "$HEALTH_URL" "$URL" </dev/null >/dev/null 2>&1 &
 fi
 
 exec "$PY_BIN" -m autoclip_vn.cli serve --host 127.0.0.1 --port "$PORT"

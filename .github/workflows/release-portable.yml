@@ -49,8 +49,12 @@ jobs:
         shell: pwsh
         run: |
           $absDir = (Resolve-Path "dist/portable/AutoClip-VN-win-x64").Path
+          if (-not (Test-Path "$absDir/bin/ffmpeg.exe") -or -not (Test-Path "$absDir/bin/ffprobe.exe")) {
+            throw "Missing bundled ffmpeg.exe or ffprobe.exe in $absDir/bin"
+          }
           $env:AUTOCLIP_HOME = $absDir
           $env:AUTOCLIP_DATA = Join-Path $absDir "data"
+          $env:PATH = (Join-Path $absDir "bin") + ";" + $env:PATH
           $p = Start-Process -FilePath "$absDir/runtime/python.exe" -ArgumentList "-m", "autoclip_vn.cli", "serve", "--host", "127.0.0.1", "--port", "18765" -PassThru -NoNewWindow
           try {
             $ok = $false
@@ -73,7 +77,8 @@ jobs:
         shell: bash
         run: |
           ABS_DIR="$(cd "dist/portable/AutoClip-VN-${{ matrix.target }}" && pwd)"
-          AUTOCLIP_HOME="$ABS_DIR" AUTOCLIP_DATA="$ABS_DIR/data" \
+          [ -x "$ABS_DIR/bin/ffmpeg" ] && [ -x "$ABS_DIR/bin/ffprobe" ]
+          AUTOCLIP_HOME="$ABS_DIR" AUTOCLIP_DATA="$ABS_DIR/data" PATH="$ABS_DIR/bin:$PATH" \
             "$ABS_DIR/runtime/bin/python3" -m autoclip_vn.cli serve --host 127.0.0.1 --port 18765 &
           PID=$!
           trap "kill $PID 2>/dev/null || true" EXIT

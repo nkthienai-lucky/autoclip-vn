@@ -25,15 +25,7 @@ def locked(target: Path) -> Iterator[None]:
     d = target.parent / ".locks"
     d.mkdir(parents=True, exist_ok=True)
     with open(d / (target.name + ".lock"), "a+") as lf:
-        if platform_compat.fcntl is not None:
-            _acquire_fd(lf, nonblocking=False, shared=False)
-        else:
-            while True:
-                try:
-                    _acquire_fd(lf, nonblocking=True, shared=False)
-                    break
-                except OSError:
-                    time.sleep(0.02)
+        _acquire_fd(lf, nonblocking=False, shared=False)
         try:
             yield
         finally:
@@ -56,7 +48,9 @@ def dir_lock(directory: Path, name: str, *, wait: float, busy: str, shared: bool
             try:
                 _acquire_fd(lf, nonblocking=True, shared=shared)
                 break
-            except (BlockingIOError, OSError):
+            except (BlockingIOError, OSError) as exc:
+                if not platform_compat.is_lock_contention(exc):
+                    raise
                 if time.monotonic() >= deadline:
                     raise LockBusy(busy) from None
                 time.sleep(0.05)

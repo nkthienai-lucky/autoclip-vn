@@ -12,18 +12,26 @@ from .platform_compat import ensure_bundled_bin_on_path
 
 _env_home = os.environ.get("AUTOCLIP_HOME", "").strip()
 ROOT = Path(_env_home).resolve() if _env_home else Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
 BIN_DIR = ROOT / "bin"
 ensure_bundled_bin_on_path(BIN_DIR)
 
-OUT_DIR = Path(os.environ["AUTOCLIP_OUT"]).resolve() if os.environ.get("AUTOCLIP_OUT", "").strip() else (ROOT / "out")
-WORK_DIR = Path(os.environ["AUTOCLIP_WORK"]).resolve() if os.environ.get("AUTOCLIP_WORK", "").strip() else (ROOT / "work")
+OUT_DIR = Path(os.environ["AUTOCLIP_OUT"].strip()).resolve() if os.environ.get("AUTOCLIP_OUT", "").strip() else (ROOT / "out")
+WORK_DIR = Path(os.environ["AUTOCLIP_WORK"].strip()).resolve() if os.environ.get("AUTOCLIP_WORK", "").strip() else (ROOT / "work")
 ASSETS = ROOT / "assets"
 FONTS_DIR = ASSETS / "fonts"
-MODELS_DIR = Path(os.environ.get("AUTOCLIP_MODELS_DIR") or (ASSETS / "models"))
+_env_models = os.environ.get("AUTOCLIP_MODELS_DIR", "").strip()
+MODELS_DIR = Path(_env_models) if _env_models else (ASSETS / "models")
 
 OUT_W, OUT_H, OUT_FPS = 1080, 1920, 30
 
-load_dotenv(ROOT / ".env")
+
+def default_dir(env_key: str, rel_name: str) -> Path:
+    """Trả về thư mục WORK/OUT theo AUTOCLIP_WORK/AUTOCLIP_OUT/AUTOCLIP_HOME nếu đã cấu hình, ngược lại dùng rel_name."""
+    if os.environ.get(env_key, "").strip() or os.environ.get("AUTOCLIP_HOME", "").strip():
+        return OUT_DIR if env_key == "AUTOCLIP_OUT" else WORK_DIR
+    return Path(rel_name)
 
 
 @dataclass(frozen=True)

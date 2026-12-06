@@ -110,7 +110,7 @@ class Store:
                 m = {"stage": stage, "version": version, "inputs": _norm(inputs),
                      "filename": filename, "built_at": time.time()}
                 mt = d / f".manifest.{os.getpid()}.part"
-                mt.write_text(json.dumps(m, ensure_ascii=False, indent=1))
+                mt.write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
                 os.replace(mt, manifest)  # commit
             except BaseException:
                 out.unlink(missing_ok=True)

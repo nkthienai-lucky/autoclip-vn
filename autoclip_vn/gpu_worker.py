@@ -64,34 +64,16 @@ def register_runtime(*, server: Any = None, tunnel_proc: Any = None) -> None:
 def _stop_tunnel_proc(proc: Any) -> None:
     if proc is None:
         return
-    pid = getattr(proc, "pid", None)
-    if os.name == "posix" and isinstance(pid, int) and pid > 0:
-        try:
-            pgid = os.getpgid(pid)
-            if pgid != os.getpgrp():
-                os.killpg(pgid, signal.SIGTERM)
-        except Exception:
-            pass
-    try:
-        if proc.poll() is None:
-            proc.terminate()
-    except Exception:
-        pass
+    from . import platform_compat
+
+    platform_compat.terminate_process_tree(proc, force=False)
     try:
         proc.wait(timeout=2.0)
         return
     except Exception:
         pass
-    if os.name == "posix" and isinstance(pid, int) and pid > 0:
-        try:
-            pgid = os.getpgid(pid)
-            if pgid != os.getpgrp():
-                os.killpg(pgid, signal.SIGKILL)
-        except Exception:
-            pass
+    platform_compat.terminate_process_tree(proc, force=True)
     try:
-        if proc.poll() is None:
-            proc.kill()
         proc.wait(timeout=1.0)
     except Exception:
         pass
@@ -163,6 +145,8 @@ def _nvidia_smi_name() -> str:
         out = subprocess.check_output(
             [smi, "--query-gpu=name", "--format=csv,noheader"],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
         ).strip()
         names = [ln.strip() for ln in out.splitlines() if ln.strip()]
@@ -442,6 +426,8 @@ def start_cloudflared_tunnel(port: int, timeout: float = 15.0) -> tuple[subproce
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         start_new_session=(os.name == "posix"),
     )
@@ -510,6 +496,8 @@ def start_localhost_run_tunnel(port: int, timeout: float = 20.0) -> tuple[subpro
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         start_new_session=(os.name == "posix"),
     )

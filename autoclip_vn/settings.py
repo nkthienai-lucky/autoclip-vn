@@ -13,7 +13,8 @@ from typing import Any
 
 from .config import ROOT
 
-DATA = Path(os.getenv("AUTOCLIP_DATA", ROOT / "data"))
+_env_data = os.getenv("AUTOCLIP_DATA", "").strip()
+DATA = Path(_env_data) if _env_data else (ROOT / "data")
 SETTINGS_FILE = DATA / "settings.json"
 _lock = threading.RLock()
 _corrupt = False

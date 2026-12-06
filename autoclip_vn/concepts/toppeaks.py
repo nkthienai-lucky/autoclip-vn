@@ -9,7 +9,7 @@ và ghi cảnh báo trong result["warnings"]; không có nốt nào thì báo l�
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pysubs2
@@ -18,7 +18,7 @@ from rich.console import Console
 from .. import audiomix, countdown, engine, qa, trace, tts
 from ..analysis.lyrics import nfc, words_from_json3
 from ..analysis.notes import NoteEvent, sustained_notes, vocal_register
-from ..config import FONTS_DIR
+from ..config import FONTS_DIR, default_dir
 from ..graph import Ctx, Graph, Stage
 from ..models import Window
 from ..pipeline import slug
@@ -42,8 +42,8 @@ class Opts(_audio_opts.AudioFields):
     count: int = 3
     clip_seconds: float = 8.0
     min_gap: float = 12.0
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_OUT", "out"))
 
     def __post_init__(self) -> None:
         for name, rng, integer in (("count", COUNT_RANGE, True), ("clip_seconds", CLIP_RANGE, False),

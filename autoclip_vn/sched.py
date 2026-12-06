@@ -62,9 +62,15 @@ class CancelledError(Exception):
 
 
 def _start_time(pid: int) -> int:
-    """Thời điểm tiến trình khởi động (jiffies từ boot, /proc/<pid>/stat trường 22); 0 nếu không đọc được."""
+    """Thời điểm tiến trình khởi động (jiffies từ boot trên Linux hoặc epoch*100 qua psutil); 0 nếu không đọc được."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        import psutil  # type: ignore
+
+        return max(1, int(psutil.Process(int(pid)).create_time() * 100))
+    except Exception:
+        pass
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
         return int(stat.rsplit(")", 1)[1].split()[19])
     except (OSError, IndexError, ValueError):
         return 0
@@ -73,12 +79,25 @@ def _start_time(pid: int) -> int:
 def _with_descendants(pids: set[int]) -> set[int]:
     if not pids:
         return set()
+    try:
+        import psutil  # type: ignore
+
+        out = set(pids)
+        for pid in pids:
+            try:
+                for ch in psutil.Process(int(pid)).children(recursive=True):
+                    out.add(int(ch.pid))
+            except Exception:
+                pass
+        return out
+    except Exception:
+        pass
     kids: dict[int, list[int]] = {}
     try:
         for d in Path("/proc").iterdir():
             if d.name.isdigit():
                 try:
-                    ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+                    ppid = int((d / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[1])
                 except (OSError, IndexError, ValueError):
                     continue
                 kids.setdefault(ppid, []).append(int(d.name))

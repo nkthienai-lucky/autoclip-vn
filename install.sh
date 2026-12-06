@@ -30,15 +30,18 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode)
-      MODE="${2:-}"
+      [ -n "${2:-}" ] || { echo "Thiếu giá trị cho --mode" >&2; exit 2; }
+      MODE="$2"
       shift 2
       ;;
     --port)
-      PORT="${2:-8765}"
+      [ -n "${2:-}" ] || { echo "Thiếu giá trị cho --port" >&2; exit 2; }
+      PORT="$2"
       shift 2
       ;;
     --dir)
-      TARGET_DIR="${2:-autoclip-vn}"
+      [ -n "${2:-}" ] || { echo "Thiếu giá trị cho --dir" >&2; exit 2; }
+      TARGET_DIR="$2"
       shift 2
       ;;
     --no-start)
@@ -80,8 +83,20 @@ else
     git clone --depth 1 "$REPO_URL" "$TARGET_DIR"
   else
     echo "Không thấy git — tải tarball trực tiếp từ GitHub..."
+    TMP_EXT="$(mktemp -d)"
+    trap 'rm -rf "$TMP_EXT"' EXIT
+    if command -v curl >/dev/null 2>&1; then
+      curl -LsSf "$ARCHIVE_URL" | tar -xz --strip-components=1 -C "$TMP_EXT"
+    elif command -v wget >/dev/null 2>&1; then
+      wget -qO- "$ARCHIVE_URL" | tar -xz --strip-components=1 -C "$TMP_EXT"
+    else
+      echo "Lỗi: cần git, curl hoặc wget để tải mã nguồn." >&2
+      exit 1
+    fi
     mkdir -p "$TARGET_DIR"
-    curl -LsSf "$ARCHIVE_URL" | tar -xz --strip-components=1 -C "$TARGET_DIR"
+    cp -a "$TMP_EXT"/. "$TARGET_DIR"/
+    rm -rf "$TMP_EXT"
+    trap - EXIT
   fi
   cd "$TARGET_DIR"
   SCRIPT_DIR="$PWD"
@@ -142,9 +157,9 @@ if [ -z "$MODE" ]; then
   if [ -t 0 ]; then
     echo ""
     echo "Chọn cấu hình cài đặt (khuyến nghị: $RECOMMENDED):"
-    echo "  1) ONNX CPU      (~850 MB, không cần PyTorch — gọn nhẹ cho máy không GPU rời)"
-    echo "  2) ONNX GPU      (~2.5 GB, NVIDIA CUDA — tách giọng & đo nốt nhanh, không cần PyTorch)"
-    echo "  3) PyTorch GPU   (~7.7 GB, dành cho dev — đầy đủ Demucs, torchfcpe & export ONNX)"
+    echo "  1) ONNX CPU      (~700–850 MB, không cần PyTorch — gọn nhẹ cho máy không GPU rời)"
+    echo "  2) ONNX GPU      (~1.5–2.5 GB, NVIDIA CUDA — tách giọng & đo nốt nhanh, không cần PyTorch)"
+    echo "  3) PyTorch GPU   (~7.5 GB, dành cho dev — đầy đủ Demucs, torchfcpe & export ONNX)"
     DEFAULT_NUM="1"
     [ "$RECOMMENDED" = "onnx-gpu" ] && DEFAULT_NUM="2"
     printf "Nhập lựa chọn [1/2/3] (mặc định %s): " "$DEFAULT_NUM"
@@ -195,9 +210,9 @@ if [ "$USE_UV" -eq 1 ]; then
   fi
 else
   echo "Không dùng được uv, chuyển sang python3 -m venv + pip..."
-  PY_BIN="$(command -v python3.12 || command -v python3 || true)"
-  if [ -z "$PY_BIN" ]; then
-    echo "Lỗi: không cài được uv và máy chưa có Python 3.11/3.12." >&2
+  PY_BIN="$(command -v python3.12 || command -v python3.11 || command -v python3 || true)"
+  if [ -z "$PY_BIN" ] || ! "$PY_BIN" -c "import sys; raise SystemExit(0 if (3,11) <= sys.version_info[:2] < (3,13) else 1)" >/dev/null 2>&1; then
+    echo "Lỗi: không cài được uv và máy chưa có Python 3.11 hoặc 3.12." >&2
     exit 1
   fi
   [ -d .venv ] || "$PY_BIN" -m venv .venv

@@ -19,7 +19,7 @@ Dành cho người dùng cá nhân muốn tải về chạy ngay trên **Windows
    ./scripts/run-kiri.sh          # Linux / macOS (tự nhận kiri hoặc docker compose)
    # Windows: scripts\run-kiri.bat (hoặc: kiri compose -f docker-compose.kiri.yml up -d)
    ```
-   - ⚠️ Nếu chia sẻ công khai bằng `kiri share autoclip-vn`, hãy đặt **Mã truy cập (`access_token`)** trong *Tab Cài đặt* trước khi share.
+   - ⚠️ Nếu chia sẻ công khai bằng `kiri share autoclip-vn`, hãy đặt **Mã truy cập (`access_token`)** trong *Tab Cài đặt* và bổ sung domain công khai (ví dụ `AUTOCLIP_ALLOW_HOSTS=...`) trước khi share.
 
 ## Studio (giao diện web)
 
@@ -188,7 +188,7 @@ uv run autoclip-vn publish export-pack 1   # tạo publish_pack_1.zip (video, co
 | Tách giọng & đo cao độ | `analysis/vocals.py`, `analysis/onnx_ai.py` | UVR-MDX-NET ONNX, Swift-F0 / FCPE |
 | Remote GPU Worker (tuỳ chọn) | `analysis/remote_gpu.py`, `kaggle_api.py`, `modal_api.py`, `gpu_worker.py` | Kaggle API (T4×2/TPU), Modal Serverless, FLAC slice |
 | Chọn đoạn hay (điệp khúc/cao trào, khớp downbeat) | `select.py` | — |
-| Cắt cảnh | `analysis/shots.py` | PySceneDetect |
+| Cắt cảnh | `analysis/shots.py` | AdaptiveShotDetector (OpenCV) |
 | Crop 9:16 theo mặt / nền mờ | `analysis/faces.py` | OpenCV YuNet |
 | Lời theo từng từ | `analysis/lyrics.py` | phụ đề YouTube → faster-whisper |
 | Câu hook, caption, hashtag | `llm.py` | API OpenAI-compatible (có fallback) |

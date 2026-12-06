@@ -9,11 +9,15 @@ WORKDIR /app
 RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock README.md ./
-COPY autoclip_vn ./autoclip_vn
-COPY assets ./assets
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_COMPILE_BYTECODE=0
+
+RUN uv sync --frozen --no-dev --extra onnx-cpu --no-install-project \
+ && rm -rf /root/.cache
+
+COPY autoclip_vn ./autoclip_vn
+COPY assets ./assets
 
 RUN uv sync --frozen --no-dev --extra onnx-cpu --no-editable \
  && if [ "$PRELOAD_MODELS" = "1" ]; then AUTOCLIP_HOME=/app /opt/venv/bin/autoclip-vn models download; fi \
@@ -22,7 +26,7 @@ RUN uv sync --frozen --no-dev --extra onnx-cpu --no-editable \
 FROM python:3.12-slim AS runtime
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

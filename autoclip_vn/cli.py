@@ -11,6 +11,7 @@ import typer  # noqa: E402
 from rich.console import Console  # noqa: E402
 
 from . import trace  # noqa: E402
+from .config import default_dir as _default_dir  # noqa: E402
 
 app = typer.Typer(add_completion=False, help="Tự động dựng clip âm nhạc 9:16 theo phong cách kênh showbiz.")
 console = Console()
@@ -30,8 +31,8 @@ def make(
     collection: Optional[int] = typer.Option(None, help="Số thứ tự 'COLLECTION #n' ở góc phải"),
     card_dark: Optional[str] = typer.Option(None, help="Tự đặt vế đầu thẻ hook"),
     card_highlight: Optional[str] = typer.Option(None, help="Tự đặt vế sau thẻ hook"),
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
-    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out"), help="Thư mục kết quả"),
 ) -> None:
     """Tạo 1 video hoàn chỉnh: video.mp4, cover.jpg, caption.txt, plan.json, qa.json."""
     from . import engine
@@ -86,8 +87,8 @@ def run_cmd(
     source: str = typer.Argument(..., help="Link / 'ytsearch1:...' / file media"),
     opt: list[str] = typer.Option([], "--opt", "-o", help="Tuỳ chọn dạng khoá=giá_trị, lặp được (vd -o duration=30)"),
     source_b: Optional[str] = typer.Option(None, "--source-b", help="Nguồn thứ hai (concept cần hai nguồn)"),
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
-    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out"), help="Thư mục kết quả"),
 ) -> None:
     """Chạy một concept bất kỳ trong sổ đăng ký, tuỳ chọn kiểm tra theo đặc tả của nó."""
     from . import engine
@@ -115,8 +116,8 @@ def notcao(
     duration: float = typer.Option(32.0, "--duration", "-d", help="Độ dài tối thiểu (giây)"),
     pre_roll: float = typer.Option(22.0, help="Số giây dẫn trước nốt cao nhất"),
     brand: str = typer.Option("TÊN KÊNH", help="Tên kênh trên nhãn góc trên"),
-    work_dir: Path = typer.Option(Path("work")),
-    out_dir: Path = typer.Option(Path("out")),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work")),
+    out_dir: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out")),
 ) -> None:
     """Concept ĐO NỐT CAO: video nửa trên + đồ thị cao độ trực tiếp nửa dưới, khoe nốt cao nhất."""
     from . import engine
@@ -277,7 +278,7 @@ def serve(
 def analyze(
     source: str = typer.Argument(...),
     duration: float = typer.Option(30.0, "--duration", "-d"),
-    work_dir: Path = typer.Option(Path("work")),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work")),
 ) -> None:
     """Chỉ phân tích và in đoạn được chọn (không render)."""
     from . import engine
@@ -298,8 +299,8 @@ def gc_cmd(
     max_gb: Optional[float] = typer.Option(None, "--max-gb", help="Dung lượng tối đa (GB); mặc định theo Cài đặt retention_gb (0 = không giới hạn)"),
     max_days: Optional[int] = typer.Option(None, "--max-days", help="Tuổi tối đa (ngày); mặc định theo Cài đặt retention_days"),
     apply: bool = typer.Option(False, "--apply", help="Thực sự xoá (mặc định chỉ in kế hoạch)"),
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache (kho artifact ở <work>/.store)"),
-    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work"), help="Thư mục cache (kho artifact ở <work>/.store)"),
+    out_dir: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out"), help="Thư mục kết quả"),
     include_outputs: bool = typer.Option(False, "--include-outputs", help="Cả thư mục kết quả đã xong (mặc định giữ); job tương ứng bị bỏ out_dir"),
     no_db: bool = typer.Option(False, "--no-db", help="Không đọc DB job/lease: chỉ dọn file tạm và artifact cũ hơn max(max-days, 1 ngày)"),
 ) -> None:
@@ -352,7 +353,7 @@ def gc_cmd(
 
 @app.command()
 def migrate(
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache cũ"),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work"), help="Thư mục cache cũ"),
 ) -> None:
     """Nhập cache cũ work/<id>/ vào kho artifact và gắn bảng runs cho job cũ (chạy lại an toàn)."""
     from . import gc as gcmod
@@ -441,7 +442,7 @@ app.add_typer(tts_app, name="tts")
 def tts_say(
     text: str = typer.Argument(..., help="Văn bản cần đọc"),
     lang: str = typer.Option("vi", "--lang", help="Mã ngôn ngữ (vi, en, …)"),
-    out: Path = typer.Option(Path("out/tts_say.wav"), "--out", help="Đường dẫn file WAV đầu ra"),
+    out: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out") / "tts_say.wav", "--out", help="Đường dẫn file WAV đầu ra"),
 ) -> None:
     """Tạo file WAV lồng tiếng theo cài đặt TTS hiện tại và in ghi chú giọng AI."""
     import shutil
@@ -519,8 +520,8 @@ def bench_d3(
     out: Optional[Path] = typer.Option(None, "--out", help="File JSON kết quả (mặc định bench/d3-<tên nguồn>.json)"),
     kind: str = typer.Option("chorus", "--kind", help="chorus | single | notcao"),
     ratio: list[str] = typer.Option([], "--ratio", help="Tỉ lệ xuất thêm (mặc định 4:5, 1:1, 16:9)"),
-    work_dir: Path = typer.Option(Path("work"), help="Thư mục cache"),
-    out_dir: Path = typer.Option(Path("out"), help="Thư mục kết quả"),
+    work_dir: Path = typer.Option(_default_dir("AUTOCLIP_WORK", "work"), help="Thư mục cache"),
+    out_dir: Path = typer.Option(_default_dir("AUTOCLIP_OUT", "out"), help="Thư mục kết quả"),
 ) -> None:
     """Nghiệm thu D3: job gốc, chuỗi chỉnh + hoàn tác/làm lại, xuất lạnh/ấm, proxy, API nháp, gc (render thật)."""
     import json

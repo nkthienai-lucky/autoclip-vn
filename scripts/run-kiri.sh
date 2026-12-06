@@ -36,7 +36,8 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --port)
-      PORT="${2:-8765}"
+      [ -n "${2:-}" ] || { echo "Thiếu giá trị cho --port" >&2; exit 2; }
+      PORT="$2"
       shift 2
       ;;
     --no-browser)
@@ -120,4 +121,4 @@ else
   echo "Container da khoi dong nhung chua phan hoi sau 60s. Kiem tra log bang: ./scripts/run-kiri.sh --logs"
 fi
 
-echo "Luu y neu dung Kiri Share ra internet: hay dat ma truy cap (Tab Cai dat -> Access Token) truoc khi chay 'kiri share autoclip-vn'."
+echo "Lưu ý nếu dùng Kiri Share ra internet: hãy đặt mã truy cập (Tab Cài đặt -> Access Token) và thêm domain public vào AUTOCLIP_ALLOW_HOSTS trước khi chạy 'kiri share autoclip-vn'."

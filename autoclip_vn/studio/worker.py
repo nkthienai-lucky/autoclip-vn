@@ -212,7 +212,7 @@ class Worker:
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-m", "autoclip_vn.studio.runner", str(jid)],
-                cwd=ROOT,
+                cwd=ROOT if ROOT.is_dir() else None,
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

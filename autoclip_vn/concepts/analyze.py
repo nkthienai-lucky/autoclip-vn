@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import config
 from ..engine import index_graph
 from ..graph import Graph
 
 
 @dataclass
 class Opts:
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: config.default_dir("AUTOCLIP_OUT", "out"))
 
 
 def make_opts(raw: dict) -> Opts:

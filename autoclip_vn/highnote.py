@@ -5,7 +5,7 @@ Các hàm thuần (chọn đoạn, hook, lớp phủ, phụ đề) nằm ở đ�
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -17,7 +17,7 @@ from . import aspects
 from .concepts._audio_opts import AudioFields, TransFields
 from .analysis.lyrics import nfc
 from .analysis.notes import NoteEvent
-from .config import FONTS_DIR, llm_config
+from .config import FONTS_DIR, default_dir, llm_config
 from .llm import _extract_json, parse_title
 from .models import Window
 from .pitch_panel import PH, PINK, PW
@@ -36,8 +36,8 @@ class HNOptions(TransFields, AudioFields):
     duration: float = 32.0
     pre_roll: float = 22.0
     brand: str = "TÊN KÊNH"
-    work_dir: Path = Path("work")
-    out_dir: Path = Path("out")
+    work_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_WORK", "work"))
+    out_dir: Path = field(default_factory=lambda: default_dir("AUTOCLIP_OUT", "out"))
 
 
 def _input_args(clips, video, panel, ov, win_start: float, D: float) -> list[str]:

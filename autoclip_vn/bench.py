@@ -38,7 +38,8 @@ def _free_vram_mb() -> int | None:
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                                 capture_output=True, text=True, timeout=10).stdout.split()
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=10).stdout.split()
             return int(out[0])
         except Exception:  # noqa: BLE001
             return None
@@ -100,12 +101,13 @@ def run_concurrency_bench(kind: str, sources: list[str], max_jobs: int,
     code = ("import sys,json;from autoclip_vn.studio import db;"
             "print(db.create(sys.argv[1], sys.argv[2], {}))")
     ids = [int(subprocess.run([sys.executable, "-c", code, kind, s], env=env, cwd=ROOT, capture_output=True,
-                              text=True, check=True).stdout.strip().splitlines()[-1]) for s in sources]
+                              text=True, encoding="utf-8", errors="replace", check=True).stdout.strip().splitlines()[-1])
+           for s in sources]
 
     def one(jid: int) -> tuple[float, bool]:
         t = time.perf_counter()
         p = subprocess.run([*runner_cmd, str(jid)], env=env, cwd=ROOT, capture_output=True, text=True,
-                           errors="replace")
+                           encoding="utf-8", errors="replace")
         return time.perf_counter() - t, bool(OOM_RE.search((p.stdout or "") + (p.stderr or "")))
 
     t0 = time.perf_counter()
@@ -270,6 +272,7 @@ def _api_bench(plan_json: bytes, n: int = 100) -> dict:
 
     tmp = Path(tempfile.mkdtemp(prefix="autoclip-d3api-"))
     saved = (settings.DATA, settings.SETTINGS_FILE, db._conn, appmod.ROOT)
+    saved_env_out = os.environ.pop("AUTOCLIP_OUT", None)
     settings.DATA, settings.SETTINGS_FILE, db._conn, appmod.ROOT = tmp / "data", tmp / "data" / "settings.json", None, tmp
     try:
         d = (tmp / "out" / "p").resolve()
@@ -308,6 +311,8 @@ def _api_bench(plan_json: bytes, n: int = 100) -> dict:
     finally:
         if db._conn is not None:
             db._conn.close()
+        if saved_env_out is not None:
+            os.environ["AUTOCLIP_OUT"] = saved_env_out
         settings.DATA, settings.SETTINGS_FILE, db._conn, appmod.ROOT = saved
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -322,8 +327,11 @@ def _orphans(*roots: Path) -> list[str]:
 
 
 def _ffmpeg_running() -> int:
+    if shutil.which("pgrep") is None:
+        return -1
     try:
-        out = subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True, text=True).stdout.split()
+        out = subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace").stdout.split()
     except OSError:
         return -1
     return len(out)
@@ -333,7 +341,10 @@ def run_d3_bench(source: str, work_dir: Path, out_dir: Path, *, ratios: tuple[st
                  kind: str = "chorus", log: Callable[[str], None] = print) -> dict:
     """Nghiệm thu D3 trên một nguồn thật: job gốc, chuỗi chỉnh (mỗi bước là TOÀN BỘ tài liệu như Studio gửi),
     hoàn tác/làm lại, xuất lạnh/ấm, proxy, API nháp, gc. Đo thời gian thật; không hạ ngưỡng."""
-    import resource
+    try:
+        import resource
+    except ImportError:
+        resource = None  # type: ignore[assignment]
 
     from . import engine, gc as gcmod, pipeline, proxy, render_chunks
     from .editing import plan_to_doc
