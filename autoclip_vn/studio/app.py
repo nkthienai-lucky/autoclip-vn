@@ -92,7 +92,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="autoclip-vn studio", lifespan=lifespan)
 
 
-OPEN_PATHS = ("/", "/api/login", "/api/auth", "/api/integrations/google/callback", "/favicon.ico")
+OPEN_PATHS = ("/", "/api/login", "/api/auth", "/api/health", "/api/integrations/google/callback", "/favicon.ico")
 _fails: dict[str, list[float]] = {}
 _fails_lock = threading.Lock()
 
@@ -233,6 +233,11 @@ def login(body: Login, request: Request):
 def auth_state(request: Request):
     token = settings.load()["access_token"]
     return {"required": bool(token), "settings_corrupt": settings.corrupt()}
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
 
 
 # ---------- Cài đặt / hệ thống ----------
@@ -385,6 +390,8 @@ def system():
                 out = subprocess.check_output(
                     ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=2,
                 ).strip()
                 if out:
@@ -766,7 +773,7 @@ def delete_job(job_id: int, files: bool = False):
         raise HTTPException(409, "Đang có job khác chạy trên dự án này")
     if files and j["out_dir"] and j["kind"] in LIBRARY_KINDS:
         d = Path(j["out_dir"]).resolve()
-        if (ROOT / "out").resolve() in d.parents:
+        if _out_root() in d.parents:
             shutil.rmtree(d, ignore_errors=True)
             drafts.purge(str(d))
     db.log_path(job_id).unlink(missing_ok=True)
@@ -775,8 +782,13 @@ def delete_job(job_id: int, files: bool = False):
 
 
 # ---------- Thư viện / chỉnh sửa ----------
+def _out_root() -> Path:
+    env_out = os.getenv("AUTOCLIP_OUT", "").strip()
+    return Path(env_out).resolve() if env_out else (ROOT / "out").resolve()
+
+
 def _in_out(d: Path) -> bool:
-    return (ROOT / "out").resolve() in d.resolve().parents
+    return _out_root() in d.resolve().parents
 
 
 @app.get("/api/library")
@@ -862,7 +874,7 @@ def _project_dir(job_id: int) -> Path:
     if not j or not j["out_dir"]:
         raise HTTPException(404, "Không có dự án")
     d = Path(j["out_dir"]).resolve()
-    if (ROOT / "out").resolve() not in d.parents:
+    if _out_root() not in d.parents:
         raise HTTPException(403)
     return d
 

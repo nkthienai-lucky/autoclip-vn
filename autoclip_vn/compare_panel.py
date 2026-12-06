@@ -649,8 +649,10 @@ def render_compare(a: PanelData, b: PanelData, out: Path, labels: tuple[str, str
                 for i in range(workers)]
         with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:
             segs = pool.map(_encode_segment, jobs, chunksize=1)
+        from .platform_compat import concat_file_line
+
         lst = Path(tmp) / "list.txt"
-        lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
+        lst.write_text("".join(concat_file_line(s) for s in segs), encoding="utf-8")
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
                             "-c", "copy", str(out)])
         if r.returncode != 0:
@@ -699,8 +701,10 @@ def render_battle_bar(a: PanelData, b: PanelData, out: Path, labels: tuple[str, 
                 for i in range(workers)]
         with mp.get_context("spawn").Pool(workers, initializer=_worker_init) as pool:
             segs = pool.map(_encode_bar_segment, jobs, chunksize=1)
+        from .platform_compat import concat_file_line
+
         lst = Path(tmp) / "list.txt"
-        lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
+        lst.write_text("".join(concat_file_line(s) for s in segs), encoding="utf-8")
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
                             "-c", "copy", str(out)])
         if r.returncode != 0:

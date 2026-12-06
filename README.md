@@ -5,6 +5,22 @@ khung thương hiệu viền vàng, thẻ hook giấy kem 5 giây (chữ IN HOA 
 đầu + cuối) căn theo câu hát, tiêu đề serif vàng/trắng cho từng phần, lời bài hát serif theo câu, bố cục
 `fill` (crop dọc theo mặt) hoặc `stack` (video trên, nền mờ dưới), âm thanh -14 LUFS, ảnh bìa và caption.
 
+## Chạy nhanh nhất (Portable 1-click & Container Kiri — không cần cài môi trường)
+
+Dành cho người dùng cá nhân muốn tải về chạy ngay trên **Windows / macOS** (không cần tự cài Python, Git, ffmpeg hay cấu hình `.env`):
+
+1. **Bản Portable 1-click (nhẹ nhất, không cần Docker / WSL 2):**
+   - Tải gói `AutoClip-VN-win-x64.zip` hoặc `AutoClip-VN-macos-arm64.zip` từ **GitHub Releases** (hoặc tự đóng gói bằng `python scripts/build_portable.py --archive`), giải nén ra bất kỳ thư mục nào.
+   - Nhấp đúp **`AutoClip-VN.bat`** (Windows) hoặc **`AutoClip-VN.command`** (macOS) → Studio tự kiểm tra cổng sẵn sàng rồi mở trình duyệt tại `http://127.0.0.1:8765`.
+   - Mọi kết nối (Google / YouTube Shorts 1-chạm, Bot Telegram 2-chiều, lịch tự động, Remote GPU Kaggle / Modal) đều bấm cấu hình trực tiếp ngay trên giao diện Web.
+2. **1-Container gọn nhẹ cho Kiri / Docker ([`docker-compose.kiri.yml`](docker-compose.kiri.yml)):**
+   - Hỗ trợ đầy đủ [`kiri`](https://github.com/libracoder/kiri) (daemon ~15 MB, tự ngủ sau 60s rảnh) và Docker chuẩn, chỉ chạy **1 container duy nhất** (không bắt buộc `n8n` hay `.env`):
+   ```bash
+   ./scripts/run-kiri.sh          # Linux / macOS (tự nhận kiri hoặc docker compose)
+   # Windows: scripts\run-kiri.bat (hoặc: kiri compose -f docker-compose.kiri.yml up -d)
+   ```
+   - ⚠️ Nếu chia sẻ công khai bằng `kiri share autoclip-vn`, hãy đặt **Mã truy cập (`access_token`)** trong *Tab Cài đặt* trước khi share.
+
 ## Studio (giao diện web)
 
 ```bash

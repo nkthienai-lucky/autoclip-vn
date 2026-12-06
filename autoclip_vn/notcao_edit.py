@@ -283,7 +283,10 @@ def panel_inputs(p: PanelData) -> dict:
            "events": [note(e) for e in p.events], "peak": note(p.peak) if p.peak else None,
            "y": [round(float(p.y_lo), 3), round(float(p.y_hi), 3)], "song": p.song, "artist": p.artist,
            "duration": round(p.duration, 3)}
-    code = hashlib.sha1(Path(pitch_panel.__file__).read_bytes()).hexdigest()[:16]
+    try:
+        code = hashlib.sha1(Path(pitch_panel.__file__).read_bytes()).hexdigest()[:16]
+    except OSError:
+        code = "frozen"
     return {"data": hashlib.sha1(json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest(),
             "env": f"{code}:{_fonts_sig()}"}
 

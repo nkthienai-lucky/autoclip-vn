@@ -33,7 +33,7 @@ def check(video: Path, expected_duration: float, target_lufs: float = -14.0,
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(video),
          "-vf", "blackdetect=d=0.5:pix_th=0.10", "-af", "silencedetect=n=-45dB:d=1.5,ebur128=peak=true",
          "-f", "null", "-"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     res = parse_qa_log(proc.stderr)
     res.update({"width": info["width"], "height": info["height"], "duration": round(info["duration"], 3),

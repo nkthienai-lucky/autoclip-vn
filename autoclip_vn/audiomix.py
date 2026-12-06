@@ -45,7 +45,7 @@ class FinalReport:
 
 
 def _run_ffmpeg(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise media.FFmpegError(f"ffmpeg thất bại ({proc.returncode}): {(proc.stderr or '')[-2000:]}")
     return proc

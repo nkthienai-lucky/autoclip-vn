@@ -1,0 +1,24 @@
+# AutoClip-VN All-in-One (1 container gon nhe cho Kiri / Docker — khong can n8n hay file .env)
+# Kiri:   kiri compose -f docker-compose.kiri.yml up -d   (hoac ./scripts/run-kiri.sh)
+# Docker: docker compose -f docker-compose.kiri.yml up -d
+
+services:
+  autoclip:
+    container_name: autoclip-vn
+    build:
+      context: .
+      args:
+        PRELOAD_MODELS: ${PRELOAD_MODELS:-1}
+    image: autoclip-vn:slim
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${AUTOCLIP_PORT:-8765}:8765"
+    environment:
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+      - AUTOCLIP_TOKEN=${AUTOCLIP_TOKEN:-}
+      - AUTOCLIP_ALLOW_HOSTS=${AUTOCLIP_ALLOW_HOSTS:-localhost,127.0.0.1,autoclip,autoclip-vn,autoclip.kiri.local}
+    command: ["autoclip-vn", "serve", "--host", "0.0.0.0", "--port", "8765", "--allow-no-token"]
+    volumes:
+      - ./data:/app/data
+      - ./out:/app/out
+      - ./work:/app/work

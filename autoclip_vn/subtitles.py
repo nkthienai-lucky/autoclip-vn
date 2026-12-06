@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import math
 import re
+import shutil
 import subprocess
 import unicodedata
 from dataclasses import dataclass
@@ -53,8 +54,13 @@ class FontChoice:
 
 @functools.lru_cache(maxsize=1)
 def _fc_families() -> frozenset[str]:
+    if not shutil.which("fc-list"):
+        return frozenset()
     try:
-        proc = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run(
+            ["fc-list", ":", "family"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+        )
         if proc.returncode != 0:
             return frozenset()
         fams: set[str] = set()

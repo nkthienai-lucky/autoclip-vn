@@ -924,4 +924,7 @@ def gpu_worker_cmd(
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     app()

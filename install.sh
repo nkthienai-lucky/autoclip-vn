@@ -6,6 +6,7 @@ PORT="${AUTOCLIP_PORT:-8765}"
 NO_START=0
 TARGET_DIR="${AUTOCLIP_DIR:-autoclip-vn}"
 REPO_URL="${AUTOCLIP_REPO_URL:-https://github.com/nkthienai-lucky/autoclip-vn.git}"
+ARCHIVE_URL="${AUTOCLIP_ARCHIVE_URL:-https://github.com/nkthienai-lucky/autoclip-vn/archive/refs/heads/main.tar.gz}"
 
 usage() {
   cat <<'EOF'
@@ -14,15 +15,15 @@ Autoclip VN — Trình cài đặt tự động (Linux / macOS)
 Cách dùng:
   ./install.sh [--mode onnx-cpu|onnx-gpu|pytorch-gpu] [--port 8765] [--dir autoclip-vn] [--no-start]
 
-Cài 1 dòng (tự git clone + cài đặt):
+Cài 1 dòng (tự tải + cài đặt, không bắt buộc git):
   curl -LsSf https://raw.githubusercontent.com/nkthienai-lucky/autoclip-vn/main/install.sh | bash
 
 Tuỳ chọn:
-  --mode <tên>   onnx-cpu | onnx-gpu | pytorch-gpu (mặc định: hỏi tương tác hoặc tự chọn theo GPU)
-  --port <số>    Cổng chạy web Studio (mặc định: 8765)
-  --dir <thư_mục> Thư mục clone nếu chạy độc lập ngoài repo (mặc định: autoclip-vn)
-  --no-start     Chỉ cài đặt & tải model, không tự khởi động Studio
-  -h, --help     Hiện hướng dẫn này
+  --mode <tên>    onnx-cpu | onnx-gpu | pytorch-gpu (mặc định: hỏi tương tác hoặc tự chọn theo GPU)
+  --port <số>     Cổng chạy web Studio (mặc định: 8765)
+  --dir <thư_mục> Thư mục lưu nếu chạy độc lập ngoài repo (mặc định: autoclip-vn)
+  --no-start      Chỉ cài đặt & tải model, không tự khởi động Studio
+  -h, --help      Hiện hướng dẫn này
 EOF
 }
 
@@ -69,18 +70,18 @@ elif [ -f "$PWD/pyproject.toml" ]; then
   cd "$PWD"
   SCRIPT_DIR="$PWD"
 else
-  echo "Chưa thấy mã nguồn Autoclip VN ở đây — chuẩn bị git clone từ $REPO_URL ..."
-  if ! command -v git >/dev/null 2>&1; then
-    echo "Lỗi: cần cài git để tự clone mã nguồn." >&2
-    exit 1
-  fi
+  echo "Chưa thấy mã nguồn Autoclip VN ở đây — chuẩn bị tải mã nguồn..."
   if [ -d "$TARGET_DIR" ] && [ -f "$TARGET_DIR/pyproject.toml" ]; then
     echo "-> Đã có sẵn thư mục $TARGET_DIR, dùng luôn."
   elif [ -e "$TARGET_DIR" ] && [ -n "$(ls -A "$TARGET_DIR" 2>/dev/null || true)" ]; then
     echo "Lỗi: thư mục $TARGET_DIR đã tồn tại và không rỗng (và không phải autoclip-vn)." >&2
     exit 1
-  else
+  elif command -v git >/dev/null 2>&1; then
     git clone --depth 1 "$REPO_URL" "$TARGET_DIR"
+  else
+    echo "Không thấy git — tải tarball trực tiếp từ GitHub..."
+    mkdir -p "$TARGET_DIR"
+    curl -LsSf "$ARCHIVE_URL" | tar -xz --strip-components=1 -C "$TARGET_DIR"
   fi
   cd "$TARGET_DIR"
   SCRIPT_DIR="$PWD"
@@ -120,14 +121,17 @@ else
   echo "GPU NVIDIA   : Không phát hiện (chạy chế độ CPU)"
 fi
 
-if command -v ffmpeg >/dev/null 2>&1; then
+if [ -x "$SCRIPT_DIR/bin/ffmpeg" ]; then
+  export PATH="$SCRIPT_DIR/bin:$PATH"
+  echo "ffmpeg       : Đã có trong $SCRIPT_DIR/bin/ffmpeg"
+elif command -v ffmpeg >/dev/null 2>&1; then
   echo "ffmpeg       : Đã cài ($(command -v ffmpeg))"
 else
   echo "CẢNH BÁO     : Chưa có ffmpeg!"
   if [ "$OS_NAME" = "Darwin" ]; then
-    echo "  -> Cài bằng: brew install ffmpeg"
+    echo "  -> Cài nhanh bằng: brew install ffmpeg (hoặc dùng bản Portable từ Releases)"
   else
-    echo "  -> Cài bằng: sudo apt update && sudo apt install -y ffmpeg"
+    echo "  -> Cài nhanh bằng: sudo apt update && sudo apt install -y ffmpeg"
   fi
 fi
 
@@ -170,7 +174,7 @@ USE_UV=0
 if command -v uv >/dev/null 2>&1; then
   USE_UV=1
 else
-  echo "Đang cài trình quản lý gói uv..."
+  echo "Đang cài trình quản lý gói uv (tự quản lý Python 3.12)..."
   if curl -LsSf https://astral.sh/uv/install.sh | sh; then
     export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
     command -v uv >/dev/null 2>&1 && USE_UV=1
@@ -185,14 +189,17 @@ if [ "$USE_UV" -eq 1 ]; then
     [ -d .venv ] || uv venv --python 3.12 .venv
     uv pip install --python .venv/bin/python -e ".[$MODE]"
     if [ "$MODE" = "onnx-gpu" ]; then
-      # swift-f0 / faster-whisper kéo wheel onnxruntime CPU cùng cài đè lên onnxruntime-gpu -> gỡ CPU wheel & cài lại onnxruntime-gpu sạch
       uv pip uninstall --python .venv/bin/python onnxruntime || true
       uv pip install --python .venv/bin/python --reinstall --no-deps "onnxruntime-gpu>=1.19,<1.24"
     fi
   fi
 else
   echo "Không dùng được uv, chuyển sang python3 -m venv + pip..."
-  PY_BIN="$(command -v python3.12 || command -v python3)"
+  PY_BIN="$(command -v python3.12 || command -v python3 || true)"
+  if [ -z "$PY_BIN" ]; then
+    echo "Lỗi: không cài được uv và máy chưa có Python 3.11/3.12." >&2
+    exit 1
+  fi
   [ -d .venv ] || "$PY_BIN" -m venv .venv
   .venv/bin/python -m pip install --upgrade pip
   if [ "$MODE" = "pytorch-gpu" ]; then
@@ -211,7 +218,7 @@ fi
 
 echo ""
 echo "Đang kiểm tra / tải model ONNX (UVR-MDX-NET-Voc_FT.onnx & YuNet)..."
-.venv/bin/autoclip-vn models download
+.venv/bin/python -m autoclip_vn.cli models download
 
 if [ "$MODE" = "pytorch-gpu" ] && [ ! -f "assets/models/fcpe.onnx" ] && [ -f "scripts/export_onnx.py" ]; then
   echo "Đang export assets/models/fcpe.onnx..."

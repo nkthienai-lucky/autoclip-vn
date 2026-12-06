@@ -447,7 +447,7 @@ def install_modal_sdk(timeout_s: float = 180.0) -> dict[str, Any]:
             else [sys.executable, "-m", "pip", "install", "modal>=1.0"]
         )
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Quá thời gian cài Modal SDK ({int(timeout_s)}s); thử chạy bằng CLI.") from exc
         if proc.returncode != 0:
@@ -495,6 +495,8 @@ def verify_modal_token(
             env=_modal_env(clean_tid, clean_tsec),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:

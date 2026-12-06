@@ -1,5 +1,5 @@
-"""Quét cửa sổ 1 lượt giải mã: histogram HSV + AdaptiveDetector (PySceneDetect) + mặt YuNet
-trên cùng các khung đã giải mã (kết quả cắt cảnh khớp detect_shots cũ)."""
+"""Quét cửa sổ 1 lượt giải mã: histogram HSV + AdaptiveShotDetector (OpenCV) + mặt YuNet
+trên cùng các khung đã giải mã (kết quả cắt cảnh khớp detect_shots)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .faces import Face, faces_in_frame, make_detector
-from .shots import cuts_from_hists, frame_hist, shots_from_cuts
+from .shots import AdaptiveShotDetector, cuts_from_hists, frame_hist, shots_from_cuts
 
 
 def _warn(msg: str) -> None:
@@ -44,11 +44,9 @@ def scan_window(video: Path, start: float, end: float, box: tuple[int, int, int,
             targets = [start + 0.05]
         ti = 0
         times, hists = [], []
-        from scenedetect import AdaptiveDetector, FrameTimecode
-
-        sd = AdaptiveDetector()
+        sd = AdaptiveShotDetector()
         sd_cuts: list[float] = []
-        factor = max(1, int(w // 256))  # như SceneManager (downscale tự động)
+        factor = max(1, int(w // 256))
         sd_ok = True
         samples: list[tuple[float, list[Face]]] = []
         idx = 0
@@ -66,11 +64,10 @@ def scan_window(video: Path, start: float, end: float, box: tuple[int, int, int,
                     try:
                         small = cv2.resize(frame, (int(w) // factor, int(h) // factor), interpolation=cv2.INTER_LINEAR) \
                             if factor > 1 else frame
-                        tc = FrameTimecode(int(round(ft * src_fps)), src_fps)
-                        sd_cuts += [c.seconds for c in sd.process_frame(tc, small)]
+                        sd_cuts += sd.process_frame(ft, small)
                     except Exception as e:
                         sd_ok = False
-                        _warn(f"PySceneDetect trong lượt quét lỗi, bỏ nguồn cắt cảnh này: {e!r}")
+                        _warn(f"Dò chuyển cảnh trong lượt quét lỗi, bỏ nguồn cắt cảnh này: {e!r}")
                 if want_hist:
                     hists.append(frame_hist(frame))
                     times.append(ft)
@@ -84,10 +81,9 @@ def scan_window(video: Path, start: float, end: float, box: tuple[int, int, int,
         cap.release()
     if sd_ok:
         try:
-            sd_cuts += [c.seconds for c in sd.post_process(FrameTimecode(int(round(end * src_fps)), src_fps))]
+            sd_cuts += sd.finalize()
         except Exception as e:
-            _warn(f"PySceneDetect post_process lỗi: {e!r}")
+            _warn(f"Dò chuyển cảnh finalize lỗi: {e!r}")
     cuts = cuts_from_hists(times, hists, hist_fps)
     cuts = sorted(cuts + [c for c in sd_cuts if start < c < end])
     return ScanResult(shots=shots_from_cuts(cuts, start, end), samples=samples, size=(w, h))
-

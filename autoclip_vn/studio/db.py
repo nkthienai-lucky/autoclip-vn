@@ -216,20 +216,16 @@ def pending_job(kind: str, out_dir: str) -> int | None:
 
 def reset_orphans() -> None:
     """Job đang chạy khi server tắt đột ngột -> kill tiến trình con còn sống rồi đánh dấu lỗi."""
-    import signal
-
+    from .. import platform_compat
     from ..sched import LeaseClient
     from ..webhooks import dispatcher, store as wh_store
 
     with _lock:
         pids = conn().execute("SELECT id, pid FROM jobs WHERE status='running' AND pid>0").fetchall()
     for r in pids:
-        try:
-            cmd = Path(f"/proc/{r['pid']}/cmdline").read_bytes()
-            if b"autoclip_vn.studio.runner" in cmd:
-                os.killpg(r["pid"], signal.SIGTERM)
-        except (OSError, ProcessLookupError):
-            pass
+        cmd = platform_compat.process_cmdline(r["pid"])
+        if "autoclip_vn.studio.runner" in cmd:
+            platform_compat.terminate_process_tree(r["pid"], force=False)
 
     now = time.time()
     with transaction() as c:

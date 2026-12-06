@@ -88,7 +88,7 @@ class EspeakProvider:
         tmp = out_wav.with_name(f".{out_wav.stem}.part{out_wav.suffix}")
         try:
             proc = subprocess.run([exe, "-v", voice or lang or "vi", "-w", str(tmp), text],
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             if proc.returncode != 0 or not _valid_wav(tmp):
                 raise TTSError(f"espeak-ng lỗi ({proc.returncode}): {(proc.stderr or '').strip()[:200]}")
             os.replace(tmp, out_wav)
@@ -114,7 +114,7 @@ class PiperProvider:
         tmp = out_wav.with_name(f".{out_wav.stem}.part{out_wav.suffix}")
         try:
             proc = subprocess.run([exe, "--model", self.piper_model, "--output_file", str(tmp)],
-                                  input=text, capture_output=True, text=True, timeout=120)
+                                  input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             if proc.returncode != 0 or not _valid_wav(tmp):
                 raise TTSError(f"piper lỗi ({proc.returncode}): {(proc.stderr or '').strip()[:200]}")
             os.replace(tmp, out_wav)

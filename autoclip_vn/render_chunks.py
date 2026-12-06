@@ -192,7 +192,9 @@ def _fonts_sig() -> str:
 def _ffmpeg_version() -> str:
     """Dòng đầu `ffmpeg -version` (một lần mỗi tiến trình); lỗi -> chuỗi rỗng ổn định, không sập."""
     try:
-        out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(
+            ["ffmpeg", "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10
+        ).stdout
         return out.splitlines()[0].strip() if out else ""
     except Exception:  # noqa: BLE001
         return ""
@@ -323,8 +325,10 @@ def _packets(path: Path) -> int | None:
 
 def _concat(parts: list[Path], audio: Path, out: Path, frames: int, fps: int, work: Path) -> bool:
     """Ghép các khối + tiếng vào out (ghi tạm rồi đổi tên). Trả True nếu ghép -c copy."""
+    from .platform_compat import concat_file_line
+
     lst = work / "list.txt"
-    lst.write_text("".join("file '" + str(p).replace("'", r"'\''") + "'\n" for p in parts), encoding="utf-8")
+    lst.write_text("".join(concat_file_line(p) for p in parts), encoding="utf-8")
     sigs = [_codec_sig(p) for p in parts]
     copy = all(s is not None for s in sigs) and len(set(sigs)) == 1
     tmp = out.with_name(f".{out.stem}.part{out.suffix}")

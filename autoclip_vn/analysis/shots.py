@@ -1,8 +1,67 @@
-"""Cắt cảnh trong cửa sổ đã chọn bằng PySceneDetect."""
+"""Cắt cảnh trong cửa sổ đã chọn bằng OpenCV (AdaptiveShotDetector + histogram HSV)."""
 
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
+
+
+class AdaptiveShotDetector:
+    """Dò chuyển cảnh thích ứng theo trượt trung bình delta HSV (không phụ thuộc PySceneDetect)."""
+
+    def __init__(
+        self,
+        *,
+        adaptive_threshold: float = 3.0,
+        min_scene_len: int = 15,
+        window_width: int = 2,
+        min_content_val: float = 15.0,
+    ) -> None:
+        self.adaptive_threshold = float(adaptive_threshold)
+        self.min_scene_len = int(min_scene_len)
+        self.window_width = max(1, int(window_width))
+        self.min_content_val = float(min_content_val)
+        self._prev_hsv = None
+        self._buf: deque[tuple[int, float, float]] = deque()
+        self._frame_idx = 0
+        self._last_cut_idx = -self.min_scene_len
+
+    def process_frame(self, time_s: float, frame) -> list[float]:
+        import cv2
+        import numpy as np
+
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV).astype(np.int16)
+        if self._prev_hsv is not None and hsv.shape == self._prev_hsv.shape:
+            score = float(np.mean(np.abs(hsv - self._prev_hsv)))
+        else:
+            score = 0.0
+        self._prev_hsv = hsv
+
+        self._buf.append((self._frame_idx, float(time_s), score))
+        self._frame_idx += 1
+
+        need = 2 * self.window_width + 1
+        if len(self._buf) < need:
+            return []
+
+        w = self.window_width
+        center = self._buf[w]
+        neigh = [item[2] for idx, item in enumerate(self._buf) if idx != w]
+        avg = sum(neigh) / len(neigh) if neigh else 0.0
+        self._buf.popleft()
+
+        if (
+            center[2] >= self.min_content_val
+            and center[2] >= self.adaptive_threshold * max(avg, 1e-6)
+            and (center[0] - self._last_cut_idx) >= self.min_scene_len
+        ):
+            self._last_cut_idx = center[0]
+            return [center[1]]
+        return []
+
+    def finalize(self) -> list[float]:
+        """Hoàn tất luồng khung hình (không phát cắt thêm ngoài cửa sổ đối xứng)."""
+        return []
 
 
 def merge_short(bounds: list[tuple[float, float]], min_len: float = 0.6) -> list[tuple[float, float]]:
@@ -93,22 +152,47 @@ def merge_cuts(cuts: list[float], min_gap: float = 0.8) -> list[float]:
 
 
 def detect_shots(video: Path, start: float, end: float) -> list[tuple[float, float]]:
-    from scenedetect import AdaptiveDetector, detect
+    import cv2
 
-    cuts: list[float] = []
+    cap = cv2.VideoCapture(str(video))
+    sd = AdaptiveShotDetector()
+    sd_cuts: list[float] = []
+    times: list[float] = []
+    hists: list = []
+    hist_fps = 6.0
     try:
-        scenes = detect(str(video), AdaptiveDetector(), start_time=start, end_time=end,
-                        start_in_scene=True, show_progress=False)
-        cuts += [s.seconds for s, _ in scenes[1:]]
+        w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+        h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        factor = max(1, int(w // 256))
+        cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+        src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        step = max(1, int(round(src_fps / hist_fps)))
+        idx = 0
+        while True:
+            if not cap.grab():
+                break
+            t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if t > end:
+                break
+            ok, frame = cap.retrieve()
+            if ok:
+                small = (
+                    cv2.resize(frame, (int(w) // factor, int(h) // factor), interpolation=cv2.INTER_LINEAR)
+                    if factor > 1
+                    else frame
+                )
+                sd_cuts.extend(sd.process_frame(t, small))
+                if idx % step == 0:
+                    hists.append(frame_hist(frame))
+                    times.append(t)
+            idx += 1
     except Exception:
         pass
-    try:
-        cuts += _hist_cuts(video, start, end)
-    except Exception:
-        pass
-    cuts = [c for c in merge_cuts(cuts) if start + 0.3 < c < end - 0.3]
-    edges = [start] + cuts + [end]
-    return merge_short(list(zip(edges[:-1], edges[1:])))
+    finally:
+        cap.release()
+    sd_cuts.extend(sd.finalize())
+    cuts = sorted(cuts_from_hists(times, hists, hist_fps) + [c for c in sd_cuts if start < c < end])
+    return shots_from_cuts(cuts, start, end)
 
 
 def shots_from_cuts(cuts: list[float], start: float, end: float) -> list[tuple[float, float]]:

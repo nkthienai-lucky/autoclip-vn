@@ -596,8 +596,10 @@ def _render_parallel(d: PanelData, out: Path, n: int, fps: int, workers: int, nt
             segs = pool.map(_encode_segment, jobs, chunksize=1)
             pool.close()
             pool.join()
+        from .platform_compat import concat_file_line
+
         lst = Path(tmp) / "list.txt"
-        lst.write_text("".join("file '" + s.replace("'", "'\\''") + "'\n" for s in segs))
+        lst.write_text("".join(concat_file_line(s) for s in segs), encoding="utf-8")
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
                             "-c", "copy", str(out)])
         if r.returncode != 0:

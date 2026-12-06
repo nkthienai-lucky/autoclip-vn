@@ -8,7 +8,15 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT = Path(__file__).resolve().parent.parent
+from .platform_compat import ensure_bundled_bin_on_path
+
+_env_home = os.environ.get("AUTOCLIP_HOME", "").strip()
+ROOT = Path(_env_home).resolve() if _env_home else Path(__file__).resolve().parent.parent
+BIN_DIR = ROOT / "bin"
+ensure_bundled_bin_on_path(BIN_DIR)
+
+OUT_DIR = Path(os.environ["AUTOCLIP_OUT"]).resolve() if os.environ.get("AUTOCLIP_OUT", "").strip() else (ROOT / "out")
+WORK_DIR = Path(os.environ["AUTOCLIP_WORK"]).resolve() if os.environ.get("AUTOCLIP_WORK", "").strip() else (ROOT / "work")
 ASSETS = ROOT / "assets"
 FONTS_DIR = ASSETS / "fonts"
 MODELS_DIR = Path(os.environ.get("AUTOCLIP_MODELS_DIR") or (ASSETS / "models"))

@@ -151,17 +151,26 @@ def _install_term_handler(cancel) -> None:
         t.daemon = True
         t.start()
 
-    signal.signal(signal.SIGTERM, on_term)
+    for sig_name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, on_term)
+            except (ValueError, OSError):
+                pass
 
 
 def _run_engine(job: dict, kind: str, source: str, o: dict) -> tuple[dict, str]:
+    import os
     import threading
 
     from .. import engine
 
     cancel = threading.Event()
     _install_term_handler(cancel)
-    raw = {**o, "work_dir": o.get("work_dir", str(ROOT / "work")), "out_dir": o.get("out_dir", str(ROOT / "out"))}
+    default_work = os.getenv("AUTOCLIP_WORK", "").strip() or str(ROOT / "work")
+    default_out = os.getenv("AUTOCLIP_OUT", "").strip() or str(ROOT / "out")
+    raw = {**o, "work_dir": o.get("work_dir", default_work), "out_dir": o.get("out_dir", default_out)}
     res = engine.run_job(kind, source, raw, job_id=job["id"], cancel=cancel,
                          sink=lambda ev: _emit_stage(ev, trace.current()))
     mod = registry.module_of(kind)
@@ -214,4 +223,7 @@ def main(job_id: int) -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     sys.exit(main(int(sys.argv[1])))

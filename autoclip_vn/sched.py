@@ -194,42 +194,22 @@ def read_budget(held_gpu_mb: int = 0, held_ram_mb: int = 0, lease_pids: set[int]
 
 def _ram_mb() -> tuple[int, int]:
     """(tổng, khả dụng) MB; (0,0) nếu không rõ."""
-    try:
-        import psutil  # type: ignore
+    from . import platform_compat
 
-        vm = psutil.virtual_memory()
-        return int(vm.total) // 2**20, int(vm.available) // 2**20
-    except Exception:
-        pass
-    try:
-        vals = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            k, _, v = line.partition(":")
-            vals[k] = int(v.split()[0]) // 1024
-        return vals["MemTotal"], vals["MemAvailable"]
-    except Exception:
-        return 0, 0
+    return platform_compat.system_ram_mb()
 
 
 def _pid_alive(pid: int, start_time: int = 0) -> bool:
     """Còn sống thật sự? start_time != 0 và khác thời điểm khởi động hiện tại => pid đã bị dùng lại."""
+    from . import platform_compat
+
     if pid <= 0:
         return False
     if start_time:
         cur = _start_time(pid)
         if cur and cur != start_time:
             return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    try:  # zombie coi như đã chết
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return True
+    return platform_compat.is_pid_alive(pid)
 
 
 class Lease:

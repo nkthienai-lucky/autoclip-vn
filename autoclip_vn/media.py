@@ -13,7 +13,7 @@ class FFmpegError(RuntimeError):
 
 
 def run(cmd: list[str], *, capture: bool = True) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, capture_output=capture, text=True)
+    proc = subprocess.run(cmd, capture_output=capture, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         tail = (proc.stderr or "")[-3000:]
         raise FFmpegError(f"Lệnh thất bại ({proc.returncode}): {' '.join(cmd[:6])} ...\n{tail}")
@@ -66,7 +66,7 @@ def detect_content_box(path: Path, duration: float, width: int, height: int) -> 
         proc = subprocess.run(
             ["ffmpeg", "-hide_banner", "-ss", f"{duration * frac:.2f}", "-i", str(path), "-t", "2",
              "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         found = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", proc.stderr)
         if found:
@@ -82,14 +82,17 @@ def detect_content_box(path: Path, duration: float, width: int, height: int) -> 
 
 @functools.cache
 def has_encoder(name: str) -> bool:
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stdout
     if f" {name} " not in out:
         return False
     # Encoder có trong build chưa chắc chạy được (thiếu driver); thử encode 1 frame.
     test = subprocess.run(
         ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1",
          "-frames:v", "1", "-c:v", name, "-f", "null", "-"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return test.returncode == 0
 
@@ -97,5 +100,8 @@ def has_encoder(name: str) -> bool:
 @functools.cache
 def has_filter(name: str) -> bool:
     """Kiểm tra ffmpeg có filter `name` không (cache cả phiên chạy)."""
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-filters"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stdout
     return any(len(parts := line.split()) >= 2 and parts[1] == name for line in out.splitlines())

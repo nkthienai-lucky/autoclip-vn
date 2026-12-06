@@ -8,35 +8,15 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-    import msvcrt
+from . import platform_compat
 
 
 def _acquire_fd(lf, *, nonblocking: bool, shared: bool) -> None:
-    if fcntl is not None:
-        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (fcntl.LOCK_NB if nonblocking else 0)
-        fcntl.flock(lf, mode)
-    else:  # Windows fallback (byte-range exclusive lock)
-        lf.seek(0, os.SEEK_END)
-        if lf.tell() == 0:
-            lf.write(" ")
-            lf.flush()
-        lf.seek(0)
-        msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK, 1)
+    platform_compat.acquire_file_lock(lf, nonblocking=nonblocking, shared=shared)
 
 
 def _release_fd(lf) -> None:
-    if fcntl is not None:
-        fcntl.flock(lf, fcntl.LOCK_UN)
-    else:
-        try:
-            lf.seek(0)
-            msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
+    platform_compat.release_file_lock(lf)
 
 
 @contextmanager
@@ -44,8 +24,8 @@ def locked(target: Path) -> Iterator[None]:
     """Khoá độc quyền theo file đích (khoá nằm ở <thư mục>/.locks để không lẫn vào glob)."""
     d = target.parent / ".locks"
     d.mkdir(parents=True, exist_ok=True)
-    with open(d / (target.name + ".lock"), "w") as lf:
-        if fcntl is not None:
+    with open(d / (target.name + ".lock"), "a+") as lf:
+        if platform_compat.fcntl is not None:
             _acquire_fd(lf, nonblocking=False, shared=False)
         else:
             while True:

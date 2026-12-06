@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
-import fcntl
 import json
 import os
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +12,7 @@ import threading
 import time
 import traceback
 
-from .. import settings, webhooks
+from .. import platform_compat, settings, webhooks
 from ..config import ROOT
 from ..integrations import integration_manager
 from ..publish import store as pub_store
@@ -64,9 +62,9 @@ class Worker:
     def _acquire_instance_lock(self) -> None:
         """Chỉ một server dùng một thư mục dữ liệu (tránh reset_orphans giết job của server kia)."""
         settings.DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = open(settings.DATA / "server.lock", "w")
+        fd = open(settings.DATA / "server.lock", "a+")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            platform_compat.acquire_file_lock(fd, nonblocking=True, shared=False)
         except OSError as e:
             fd.close()
             raise RuntimeError(f"Đã có server khác đang dùng thư mục dữ liệu {settings.DATA}") from e
@@ -98,6 +96,7 @@ class Worker:
             integration_manager.stop()
             if self._lockfd:
                 try:
+                    platform_compat.release_file_lock(self._lockfd)
                     self._lockfd.close()
                 finally:
                     self._lockfd = None
@@ -117,6 +116,7 @@ class Worker:
         self._wh_inflight.clear()
         if self._lockfd:
             try:
+                platform_compat.release_file_lock(self._lockfd)
                 self._lockfd.close()
             finally:
                 self._lockfd = None
@@ -125,10 +125,7 @@ class Worker:
         p = self.procs.get(job_id)
         if p and p.poll() is None:
             self.canceled.add(job_id)
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            platform_compat.terminate_process_tree(p, force=False)
             return True
         job = db.get(job_id)
         if job and job["status"] == "queued":
@@ -213,9 +210,17 @@ class Worker:
         if cfg["device"] == "cpu":
             env["CUDA_VISIBLE_DEVICES"] = ""  # ép CPU toàn bộ (Whisper, Demucs, CREPE, NVENC)
         try:
-            proc = subprocess.Popen([sys.executable, "-m", "autoclip_vn.studio.runner", str(jid)], cwd=ROOT, env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                                    start_new_session=True)
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "autoclip_vn.studio.runner", str(jid)],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **platform_compat.subprocess_new_group_kwargs(),
+            )
         except OSError as e:
             now = time.time()
             err_msg = webhooks.redact_all(f"Không chạy được tiến trình: {e}")
@@ -267,19 +272,13 @@ class Worker:
                     log.flush()
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except (ProcessLookupError, OSError):
-                pass
+            platform_compat.terminate_process_tree(proc, force=False)
             error = error or "Lỗi nội bộ khi đọc tiến trình"
         finally:
             try:
                 code = proc.wait(timeout=30)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
+                platform_compat.terminate_process_tree(proc, force=True)
                 code = proc.wait()
             self.procs.pop(jid, None)
             try:
