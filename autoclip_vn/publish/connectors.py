@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Protocol
 
@@ -21,8 +22,13 @@ class PublishConnector(Protocol):
     def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult: ...
 
 
-def _http_err(prefix: str, resp: httpx.Response, creds: dict[str, str]) -> PublishError:
-    body = redact(resp.text, sensitive_values(creds))[:300]
+def _http_err(
+    prefix: str,
+    resp: httpx.Response,
+    creds: dict[str, str],
+    extra: Iterable[str] = (),
+) -> PublishError:
+    body = redact(resp.text, (*sensitive_values(creds), *extra))[:300]
     return PublishError(f"{prefix} (HTTP {resp.status_code}): {body or 'lỗi phản hồi API'}")
 
 
@@ -73,6 +79,7 @@ class YouTubeShortsConnector:
             },
             "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
         }
+        tok = ""
         try:
             with httpx.Client(transport=self.transport, timeout=self.timeout) as client:
                 tok = self._access_token(client, creds)
@@ -86,7 +93,7 @@ class YouTubeShortsConnector:
                     json=meta,
                 )
                 if init.status_code >= 400:
-                    raise _http_err("YouTube khởi tạo tải lên lỗi", init, creds)
+                    raise _http_err("YouTube khởi tạo tải lên lỗi", init, creds, extra=(tok,))
                 upload_url = init.headers.get("location") or init.headers.get("Location")
                 if not upload_url:
                     raise PublishError("YouTube không trả về Location upload URL")
@@ -96,14 +103,15 @@ class YouTubeShortsConnector:
                     content=raw_bytes,
                 )
                 if up.status_code >= 400:
-                    raise _http_err("YouTube tải video thất bại", up, creds)
+                    raise _http_err("YouTube tải video thất bại", up, creds, extra=(tok,))
                 data = up.json() if up.content else {}
                 vid = str(data.get("id") or "").strip()
                 if not vid:
                     raise PublishError("YouTube không trả về video id")
                 return PublishResult(remote_id=vid, remote_url=f"https://www.youtube.com/shorts/{vid}", raw=data)
         except httpx.HTTPError as e:
-            raise PublishError(redact(f"Lỗi mạng YouTube upload: {e}", sensitive_values(creds))) from e
+            extra = (*sensitive_values(creds), tok) if tok else sensitive_values(creds)
+            raise PublishError(redact(f"Lỗi mạng YouTube upload: {e}", extra)) from e
 
 
 class TikTokConnector:

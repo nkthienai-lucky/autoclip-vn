@@ -53,7 +53,7 @@ DEFAULTS: dict[str, Any] = {
 SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token", "webhook.inbound_secret")
 WHISPER = {"tiny", "base", "small", "medium", "large-v2", "large-v3"}
 _SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
-_SHEET_URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})")
+_SHEET_URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})(?=[/?#]|$)")
 _CHAT_ID_RE = re.compile(r"^-?\d{1,20}$")
 
 # (kiểu, ràng buộc) cho từng khoá
@@ -283,6 +283,13 @@ def save(patch: dict) -> dict:
                 except (KeyError, TypeError):
                     pass
         new = _normalize(new, SPEC, DEFAULTS, strict=True)
+        auto_patch = patch.get("automation") if isinstance(patch.get("automation"), dict) else {}
+        if (
+            new["automation"]["google_sheets_url"] != cur["automation"]["google_sheets_url"]
+            and "google_sheets_id" not in auto_patch
+        ):
+            m = _SHEET_URL_ID_RE.search(new["automation"]["google_sheets_url"])
+            new["automation"]["google_sheets_id"] = m.group(1) if m else ""
         for sect in ("llm", "stt", "tts"):
             if new[sect]["base_url"].rstrip("/") != cur[sect]["base_url"].rstrip("/"):
                 sent = (patch.get(sect) or {}).get("api_key") if isinstance(patch.get(sect), dict) else None

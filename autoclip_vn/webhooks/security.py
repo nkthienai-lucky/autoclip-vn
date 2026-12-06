@@ -19,7 +19,7 @@ _MAX_REPLAY_CACHE = 8192
 _TS_RE = re.compile(r"^\d{1,12}$")
 _SIG_RE = re.compile(r"^sha256=[0-9a-f]{64}$")
 _TOKEN_PAT = re.compile(
-    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
+    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|ya29\.[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
 )
 
 _replay_lock = threading.Lock()

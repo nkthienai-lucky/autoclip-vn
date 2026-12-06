@@ -175,14 +175,18 @@ def start_oauth(
     custom_client_secret: str | None = None,
 ) -> dict[str, str]:
     """Khởi tạo phiên Google Desktop OAuth + PKCE (S256) và trả về `{auth_url, state}`."""
-    eff_cid = custom_client_id
-    eff_csec = custom_client_secret
+    eff_cid = (custom_client_id or "").strip() or None
+    eff_csec = (custom_client_secret or "").strip() if custom_client_secret is not None else None
     if eff_cid is None:
         saved = get_integration_secret("youtube")
         if saved.get("use_custom_client") == "1" and saved.get("client_id"):
             eff_cid = saved["client_id"]
-            if eff_csec is None:
+            if not eff_csec:
                 eff_csec = saved.get("client_secret", "")
+    elif not eff_csec:
+        saved = get_integration_secret("youtube")
+        if saved.get("client_id") == eff_cid:
+            eff_csec = saved.get("client_secret", "")
 
     client_id, client_secret, use_custom = resolve_google_client(eff_cid, eff_csec)
     if not client_id:

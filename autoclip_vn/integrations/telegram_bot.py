@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -124,7 +125,7 @@ def _telegram_call(
             else str(resp.text or "")
         )
         safe_desc = truncate_redacted(raw_desc, extra=(tok,), limit=300)
-        permanent = err_code in (400, 401, 403, 404) or (400 <= err_code < 500 and err_code != 429)
+        permanent = 400 <= err_code < 500 and err_code not in (408, 429)
         raise TelegramApiError(
             f"Telegram API lỗi ({err_code}): {safe_desc or 'yêu cầu thất bại'}",
             permanent=permanent,
@@ -154,12 +155,22 @@ def delete_webhook(
 
 def connect_bot(bot_token: str, *, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """Xác minh Bot Token bằng getMe, lưu secret và bật automation.telegram_enabled."""
+    global _active_pairing
+
     tok = validate_bot_token(bot_token)
     me = _telegram_call(tok, "getMe", http_method="GET", transport=transport, timeout=15.0)
     if not isinstance(me, dict) or not me.get("id"):
         raise TelegramApiError("Telegram getMe không trả về thông tin bot hợp lệ", permanent=True, status_code=502)
 
+    bot_id = str(me["id"]).strip()
     bot_username = str(me.get("username") or "").strip()
+    if outbox.get_state("telegram_last_bot_id") != bot_id:
+        outbox.set_state("telegram_last_update_id", "")
+        outbox.set_state("telegram_last_bot_id", bot_id)
+
+    with _pair_lock:
+        _active_pairing = None
+
     save_integration_secret("telegram", {"bot_token": tok, "bot_username": bot_username})
     settings.save({"automation": {"telegram_enabled": True}})
     return {
@@ -325,9 +336,9 @@ def telegram_status() -> dict[str, Any]:
     auto = cfg.get("automation") if isinstance(cfg.get("automation"), dict) else {}
     try:
         raw_uid = outbox.get_state("telegram_last_update_id")
-    except Exception:
+    except sqlite3.Error:
         raw_uid = ""
-    last_uid = int(raw_uid) if raw_uid.isdigit() else 0
+    last_uid = int(raw_uid) if raw_uid.isascii() and raw_uid.isdigit() else 0
 
     return {
         "connected": bool(tg.get("bot_token")),
@@ -591,11 +602,12 @@ def poll_once(
     now: float | None = None,
 ) -> int:
     """Thực hiện 1 chu kỳ getUpdates, lưu telegram_last_update_id theo từng update và trả về offset mới."""
+    saved = outbox.get_state("telegram_last_update_id")
+    cur_saved = int(saved) if saved.isascii() and saved.isdigit() else 0
     if offset > 0:
         next_offset = int(offset)
     else:
-        saved = outbox.get_state("telegram_last_update_id")
-        next_offset = int(saved) + 1 if saved.isdigit() and int(saved) > 0 else 0
+        next_offset = cur_saved + 1 if cur_saved > 0 else 0
 
     updates = _telegram_call(
         bot_token,
@@ -617,7 +629,9 @@ def poll_once(
             continue
         uid = upd.get("update_id")
         if isinstance(uid, int) and not isinstance(uid, bool):
-            outbox.set_state("telegram_last_update_id", str(uid))
+            if uid > cur_saved:
+                outbox.set_state("telegram_last_update_id", str(uid))
+                cur_saved = uid
             next_offset = max(next_offset, uid + 1)
         try:
             handle_update(

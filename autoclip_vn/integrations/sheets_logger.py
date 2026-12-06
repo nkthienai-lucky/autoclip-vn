@@ -32,7 +32,7 @@ SHEETS_HEADERS: tuple[str, ...] = (
 )
 
 _SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
-_SHEET_URL_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})")
+_SHEET_URL_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})(?=[/?#]|$)")
 _GOOGLE_SHEETS_HOSTS = frozenset({"docs.google.com", "sheets.google.com"})
 
 
@@ -138,7 +138,7 @@ def _map_sheets_http_error(
             permanent=True,
             status_code=400,
         )
-    if status == 429 or status >= 500:
+    if status in (408, 429) or status >= 500:
         return SheetsError(
             f"Google Sheets tạm thời quá tải hoặc lỗi máy chủ (HTTP {status}): {detail or 'thử lại sau'}",
             permanent=False,
@@ -301,7 +301,14 @@ def create_events_spreadsheet(
             )
             if resp.status_code >= 400:
                 raise _map_sheets_http_error(resp, creds, extra_secrets=(token,))
-            data = resp.json() if resp.content else {}
+            try:
+                data = resp.json() if resp.content else {}
+            except ValueError as exc:
+                raise SheetsError(
+                    "Google Sheets trả về JSON không hợp lệ",
+                    permanent=False,
+                    status_code=502,
+                ) from exc
             if not isinstance(data, dict):
                 data = {}
             raw_sid = str(data.get("spreadsheetId") or "").strip()

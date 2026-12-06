@@ -2139,6 +2139,289 @@ def test_studio_html_integrations_card_invariants():
     assert m_640 is not None
     assert "#int_card" in m_640.group(1)
 
+    # 7. #int_ap_run không dùng inline align-self:flex-end; CSS desktop đặt ngoài @media(max-width:640px)
+    assert 'id="int_ap_run" style="align-self:flex-end"' not in html
+    assert "#int_ap_run{align-self:flex-end}" in html.split("@media(max-width:640px)")[0]
+    assert "#int_ap_run{align-self:stretch}" in m_640.group(1)
+
+    # 8. #int_tg_pair ẩn link khi deep_link rỗng (không gán href='#') và copy fallback sang #int_tg_pair_code
+    assert "r.deep_link||'#'" not in html
+    assert "link.classList.add('hide')" in html
+    assert "link.getAttribute('href')" in html
+
+
+def test_bare_ya29_token_and_live_token_redaction(int_db_env: Path):
+    import httpx
+    from autoclip_vn import webhooks as wh_mod
+    from autoclip_vn.integrations import outbox
+    from autoclip_vn.publish.connectors import PublishError, YouTubeShortsConnector
+    from autoclip_vn.publish.models import Post
+    from autoclip_vn.studio import db
+
+    bare_tok = "ya29.a0Mock.Secret.Token123"
+    # sensitive_values bỏ qua chuỗi toàn dấu '*'
+    assert pub_secrets.sensitive_values(
+        {"access_token": "***", "client_secret": "  ****  ", "refresh_token": "1//real-secret-token-99"}
+    ) == ("1//real-secret-token-99",)
+
+    # Bare ya29.a0... bị che bởi secrets.redact và webhooks.redact_all (nhưng không đụng chữ thường có dấu '.')
+    assert pub_secrets.redact(f"Error token={bare_tok} act.foo.bar sk.foo.bar") == "Error token=*** act.foo.bar sk.foo.bar"
+    assert wh_security.redact_all(f"Error token={bare_tok} act.foo.bar sk.foo.bar") == "Error token=*** act.foo.bar sk.foo.bar"
+
+    # YouTubeShortsConnector.publish: token vừa refresh (không nằm trong creds) phải bị che trong _http_err & HTTPError
+    vid = int_db_env.parent / "live_tok.mp4"
+    vid.write_bytes(b"mp4")
+    post_yt = Post(id=77, job_id=1, platform="youtube", title="LiveTok", description="Desc")
+    creds = {"client_id": "cid-live", "refresh_token": "1//refresh-live-123456"}
+
+    def http_err_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": bare_tok})
+        # Kể cả token ngắn không theo mẫu cũng phải bị che vì được truyền qua extra=(tok,)
+        return httpx.Response(400, text=f"{'x' * 285}{bare_tok} tail")
+
+    yt_http = YouTubeShortsConnector(transport=httpx.MockTransport(http_err_handler))
+    with pytest.raises(PublishError) as http_exc:
+        yt_http.publish(post_yt, vid, creds)
+    assert bare_tok not in str(http_exc.value)
+    assert "Secret.Token123" not in str(http_exc.value)
+    assert "***" in str(http_exc.value)
+
+    # Token không khớp _TOKEN_PAT nhưng là live tok vừa mint vẫn bị che trong _http_err và httpx.HTTPError
+    custom_live_tok = "opaque-live-tok-987654"
+
+    def custom_http_err_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": custom_live_tok})
+        return httpx.Response(500, text=f"upstream failed with {custom_live_tok}")
+
+    with pytest.raises(PublishError) as custom_exc:
+        YouTubeShortsConnector(transport=httpx.MockTransport(custom_http_err_handler)).publish(post_yt, vid, creds)
+    assert custom_live_tok not in str(custom_exc.value)
+
+    def net_err_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": custom_live_tok})
+        raise httpx.ReadTimeout(f"timeout bearing {custom_live_tok} and {bare_tok}", request=req)
+
+    with pytest.raises(PublishError) as net_exc:
+        YouTubeShortsConnector(transport=httpx.MockTransport(net_err_handler)).publish(post_yt, vid, creds)
+    assert custom_live_tok not in str(net_exc.value)
+    assert bare_tok not in str(net_exc.value)
+
+    # outbox last_error che bare ya29.a0... và bot_token
+    settings.save({"automation": {"telegram_enabled": True, "telegram_chat_ids": "5828613954"}})
+    pub_secrets.save_integration_secret("telegram", {"bot_token": "123456:ABCdefGHIjklMNOpqrsTUVwxyz1234"})
+    with db.transaction() as c:
+        wh_mod.enqueue_event("job.failed", {"job_id": 99, "status": "failed"}, conn=c, now=100.0)
+    claimed = outbox.claim_due_outbox(now=100.0)
+    assert len(claimed) == 1
+
+    def fail_sender(tok: str, cid: str, msg: str) -> None:
+        raise RuntimeError(f"leaked {bare_tok} and {tok}")
+
+    res_out = outbox.dispatch_outbox_item(claimed[0], now=100.0, tg_sender=fail_sender)
+    assert bare_tok not in res_out["last_error"]
+    assert "123456:ABCdef" not in res_out["last_error"]
+    summary = outbox.outbox_summary()
+    assert bare_tok not in summary["last_error"]
+    assert "123456:ABCdef" not in summary["last_error"]
+
+
+def test_google_oauth_reconnect_saved_custom_client_preserves_secret(
+    int_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from urllib.parse import parse_qs
+
+    import httpx
+    from autoclip_vn.integrations import google_oauth
+
+    monkeypatch.delenv("AUTOCLIP_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("AUTOCLIP_GOOGLE_CLIENT_SECRET", raising=False)
+
+    saved_cid = "saved-custom-cid-123"
+    saved_csec = "GOCSPX-saved-custom-secret-456"
+    pub_secrets.replace_secret(
+        "youtube",
+        {
+            "client_id": saved_cid,
+            "client_secret": saved_csec,
+            "refresh_token": "1//old-refresh-token-123456",
+            "use_custom_client": "1",
+        },
+    )
+
+    captured_forms: list[dict[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com" and req.url.path == "/token":
+            captured_forms.append({k: v[0] for k, v in parse_qs(req.content.decode("utf-8")).items()})
+            return httpx.Response(200, json={"access_token": "ya29.a0FreshToken123456"})
+        if req.url.host == "www.googleapis.com" and req.url.path == "/oauth2/v2/userinfo":
+            return httpx.Response(200, json={"email": "custom@example.com"})
+        return httpx.Response(404)
+
+    tr = httpx.MockTransport(handler)
+    started = google_oauth.start_oauth(
+        "http://127.0.0.1:8765/api/integrations/google/callback",
+        custom_client_id=saved_cid,
+        custom_client_secret=None,
+    )
+    code, _, _ = google_oauth.handle_callback("auth-code-custom", started["state"], None, transport=tr)
+    assert code == 200
+    assert captured_forms[0]["client_id"] == saved_cid
+    assert captured_forms[0]["client_secret"] == saved_csec
+    assert pub_secrets.get_integration_secret("youtube")["client_secret"] == saved_csec
+
+    # Cũng kiểm tra trường hợp caller truyền "" (như Studio API endpoint khi ô secret để trống)
+    started_empty = google_oauth.start_oauth(
+        "http://127.0.0.1:8765/api/integrations/google/callback",
+        custom_client_id=saved_cid,
+        custom_client_secret="",
+    )
+    code2, _, _ = google_oauth.handle_callback("auth-code-custom-2", started_empty["state"], None, transport=tr)
+    assert code2 == 200
+    assert captured_forms[1]["client_secret"] == saved_csec
+
+    # Đổi sang client_id khác không được lộ client_secret của client cũ
+    started_other = google_oauth.start_oauth(
+        "http://127.0.0.1:8765/api/integrations/google/callback",
+        custom_client_id="other-custom-cid-999",
+        custom_client_secret=None,
+    )
+    code3, _, _ = google_oauth.handle_callback("auth-code-other", started_other["state"], None, transport=tr)
+    assert code3 == 400  # refresh_token không khớp client mới & không có secret cũ gửi đi
+    assert "client_secret" not in captured_forms[2]
+
+
+def test_telegram_switch_bot_resets_update_id_clears_pairing_and_skips_stale_uid(
+    int_db_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import sqlite3
+    import httpx
+    from autoclip_vn.integrations import outbox, telegram_bot
+
+    tok_a = "111111111:ABCdefGHIjklMNOpqrsTUVwxyz12345"
+    tok_b = "222222222:ZYXwvuTSRqpONMlkjIHGfedCBA54321"
+
+    def bot_a_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": 1001, "username": "BotA"}})
+        return httpx.Response(404)
+
+    def bot_b_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": 2002, "username": "BotB"}})
+        return httpx.Response(404)
+
+    telegram_bot.connect_bot(tok_a, transport=httpx.MockTransport(bot_a_handler))
+    assert outbox.get_state("telegram_last_bot_id") == "1001"
+
+    outbox.set_state("telegram_last_update_id", "500")
+    pair = telegram_bot.create_pairing_code(now=1000.0)
+
+    # Kết nối lại cùng bot_id=1001 -> giữ nguyên telegram_last_update_id, nhưng xóa pairing code cũ
+    telegram_bot.connect_bot(tok_a, transport=httpx.MockTransport(bot_a_handler))
+    assert outbox.get_state("telegram_last_update_id") == "500"
+    assert outbox.get_state("telegram_last_bot_id") == "1001"
+    rej = telegram_bot.handle_update(
+        {"update_id": 1, "message": {"message_id": 1, "date": 1001, "chat": {"id": 5828613954, "type": "private"}, "text": f"/start {pair['code']}"}},
+        tok_a,
+        bot_username="BotA",
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})),
+        now=1001.0,
+    )
+    assert rej["action"] == "pair_rejected"
+
+    # Chuyển sang bot_id=2002 -> reset telegram_last_update_id về "" và cập nhật telegram_last_bot_id
+    telegram_bot.connect_bot(tok_b, transport=httpx.MockTransport(bot_b_handler))
+    assert outbox.get_state("telegram_last_bot_id") == "2002"
+    assert outbox.get_state("telegram_last_update_id") == ""
+
+    # poll_once bỏ qua cập nhật telegram_last_update_id nếu uid <= cur_saved
+    outbox.set_state("telegram_last_update_id", "200")
+
+    def stale_poll_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/getUpdates"):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": [
+                        {"update_id": 150, "message": {"message_id": 1, "date": 10, "chat": {"id": 999, "type": "private"}, "text": "hi"}},
+                        {"update_id": 200, "message": {"message_id": 2, "date": 10, "chat": {"id": 999, "type": "private"}, "text": "hi"}},
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    telegram_bot.poll_once(tok_b, offset=150, transport=httpx.MockTransport(stale_poll_handler))
+    assert outbox.get_state("telegram_last_update_id") == "200"
+
+    # telegram_status(): chỉ nhận ASCII digits, bắt sqlite3.Error
+    outbox.set_state("telegram_last_update_id", "²³")
+    assert telegram_bot.telegram_status()["last_update_id"] == 0
+
+    monkeypatch.setattr(outbox, "get_state", lambda k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    assert telegram_bot.telegram_status()["last_update_id"] == 0
+
+
+def test_sheets_and_settings_edge_cases_and_408(int_env: Path):
+    import httpx
+    from autoclip_vn.integrations import sheets_logger, telegram_bot
+
+    # create_events_spreadsheet() nhận JSON lỗi -> SheetsError(permanent=False, status_code=502)
+    pub_secrets.replace_secret(
+        "youtube",
+        {"client_id": "cid-sh", "refresh_token": "1//sh-rtok-1234567890", "access_token": "ya29.a0SheetsTok123"},
+    )
+
+    def bad_json_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>not json</html>")
+
+    with pytest.raises(sheets_logger.SheetsError) as bad_json_exc:
+        sheets_logger.create_events_spreadsheet(transport=httpx.MockTransport(bad_json_handler))
+    assert bad_json_exc.value.permanent is False
+    assert bad_json_exc.value.status_code == 502
+
+    # HTTP 408 là lỗi tạm thời (transient) ở cả sheets_logger và telegram_bot
+    sid = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    with pytest.raises(sheets_logger.SheetsError) as sh_408_exc:
+        sheets_logger.append_event_row(
+            sid,
+            {"id": "d408", "event": "webhook.test", "timestamp": 1, "data": {}},
+            transport=httpx.MockTransport(lambda req: httpx.Response(408, text="Request Timeout")),
+        )
+    assert sh_408_exc.value.permanent is False
+    assert sh_408_exc.value.status_code == 408
+
+    with pytest.raises(telegram_bot.TelegramApiError) as tg_408_exc:
+        telegram_bot.connect_bot(
+            "987654321:ABCdefGHIjklMNOpqrsTUVwxyz12345",
+            transport=httpx.MockTransport(lambda req: httpx.Response(408, json={"ok": False, "error_code": 408, "description": "Timeout"})),
+        )
+    assert tg_408_exc.value.permanent is False
+    assert tg_408_exc.value.status_code == 408
+
+    # Trailing boundary (?=[/?#]|$) từ chối ID > 128 ký tự trong URL thay vì cắt xén 128 ký tự đầu
+    too_long_id = "A" * 130
+    with pytest.raises(ValueError):
+        sheets_logger.extract_sheet_id(f"https://docs.google.com/spreadsheets/d/{too_long_id}/edit")
+
+    # settings.save(): đổi google_sheets_url khi không gửi google_sheets_id phải cập nhật google_sheets_id mới
+    id_a = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    id_b = "2CyiNWt1YSB6oGNeLwCeCAkhnVVrqumct85PhwF3vqnt"
+    s1 = settings.save({"automation": {"google_sheets_url": f"https://docs.google.com/spreadsheets/d/{id_a}/edit"}})
+    assert s1["automation"]["google_sheets_id"] == id_a
+
+    s2 = settings.save({"automation": {"google_sheets_url": f"https://docs.google.com/spreadsheets/d/{id_b}/edit"}})
+    assert s2["automation"]["google_sheets_id"] == id_b
+
+    # Nếu google_sheets_url xóa rỗng mà không gửi google_sheets_id -> xóa cả google_sheets_id
+    s3 = settings.save({"automation": {"google_sheets_url": ""}})
+    assert s3["automation"]["google_sheets_id"] == ""
+
+
 
 
 

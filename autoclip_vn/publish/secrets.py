@@ -40,18 +40,19 @@ NAMESPACE_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "telegram": _TELEGRAM_SECRET_KEYS,
 }
 _TOKEN_PAT = re.compile(
-    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
+    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|ya29\.[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
 )
 
 
 def sensitive_values(creds: dict[str, str]) -> tuple[str, ...]:
-    """Trả về các giá trị bí mật (bỏ qua NON_SENSITIVE_KEYS và chuỗi ngắn < 4), dài nhất trước."""
+    """Trả về các giá trị bí mật (bỏ qua NON_SENSITIVE_KEYS, chuỗi ngắn < 4 và toàn dấu '*'), dài nhất trước."""
     vals: set[str] = set()
     for k, v in (creds or {}).items():
         if k in NON_SENSITIVE_KEYS or v is None:
             continue
         s = str(v)
-        if len(s.strip()) >= 4:
+        stripped = s.strip()
+        if len(stripped) >= 4 and not all(ch == "*" for ch in stripped):
             vals.add(s)
     return tuple(sorted(vals, key=len, reverse=True))
 

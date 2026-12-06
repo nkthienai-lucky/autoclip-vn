@@ -252,6 +252,7 @@ pre{background:#07080d;border:1px solid var(--border);border-radius:var(--r-sm);
 .int-row input,.int-row select{min-width:0}
 .int-cmd-table{width:100%;border-collapse:collapse;font-size:12.5px}
 .int-cmd-table td,.int-cmd-table th{padding:6px 8px;border-bottom:1px solid var(--border)}
+#int_ap_run{align-self:flex-end}
 .edit{display:grid;grid-template-columns:340px 1fr;gap:22px}@media(max-width:820px){.edit{grid-template-columns:1fr}}
 video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 
@@ -346,6 +347,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   #wh_card .wh-inbound-row{flex-direction:column;align-items:stretch}
   #int_card .int-block-head{flex-direction:column;align-items:flex-start}
   #int_card .int-row{flex-direction:column;align-items:stretch}
+  #int_ap_run{align-self:stretch}
   .wh-ev-grid{grid-template-columns:1fr}
 }
 @media(max-width:480px){
@@ -890,7 +892,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
           <label class="switch-row" for="int_ap_enabled"><span>Tự động đăng bài đã hẹn giờ</span><input id="int_ap_enabled" type="checkbox" class="switch"></label>
           <div class="int-row">
             <div class="field" style="flex:1 1 140px"><label for="int_ap_min">Chu kỳ kiểm tra (1–60 phút)</label><input id="int_ap_min" type="number" min="1" max="60" value="5"></div>
-            <button type="button" class="btn sec sm" id="int_ap_run" style="align-self:flex-end"><svg class="ico"><use href="#i-play"/></svg>Chạy ngay</button>
+            <button type="button" class="btn sec sm" id="int_ap_run"><svg class="ico"><use href="#i-play"/></svg>Chạy ngay</button>
           </div>
           <div class="hint" id="int_ap_status" style="margin:0"></div>
         </div>
@@ -3737,13 +3739,22 @@ $('#int_tg_pair').onclick=()=>withBusy($('#int_tg_pair'),async()=>{
   try{
     const r=await api('/api/integrations/telegram/pair',{method:'POST'});
     const box=$('#int_tg_pair_box'), link=$('#int_tg_pair_link'), code=$('#int_tg_pair_code');
-    if(link)link.href=r.deep_link||'#';
+    const dl=(r.deep_link||'').trim();
+    if(link){
+      if(dl){link.href=dl;link.classList.remove('hide')}
+      else{link.removeAttribute('href');link.classList.add('hide')}
+    }
     if(code)code.textContent=`/start ${r.code}`;
     if(box)box.classList.remove('hide');
     toast('Đã tạo link ghép đôi (hiệu lực 5 phút)','ok');
   }catch(e){toast(e.message,'err')}
 });
-$('#int_tg_pair_copy').onclick=()=>copyText($('#int_tg_pair_link')?.href||$('#int_tg_pair_code')?.textContent||'','Đã sao chép link ghép đôi Telegram');
+$('#int_tg_pair_copy').onclick=()=>{
+  const link=$('#int_tg_pair_link');
+  const dl=(link&&!link.classList.contains('hide')?link.getAttribute('href'):'')||'';
+  const val=dl||$('#int_tg_pair_code')?.textContent||'';
+  copyText(val,dl?'Đã sao chép link ghép đôi Telegram':'Đã sao chép lệnh ghép đôi Telegram');
+};
 
 $('#int_tg_test').onclick=()=>withBusy($('#int_tg_test'),async()=>{
   try{
