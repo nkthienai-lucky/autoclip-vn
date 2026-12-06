@@ -246,6 +246,12 @@ pre{background:#07080d;border:1px solid var(--border);border-radius:var(--r-sm);
 .wh-ev-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin-top:6px}
 .wh-code-box{margin-top:10px;min-width:0}
 .wh-code-box pre{margin:4px 0 0;max-height:180px;overflow-wrap:anywhere}
+.int-block{margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.02);min-width:0}
+.int-block-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.int-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.int-row input,.int-row select{min-width:0}
+.int-cmd-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.int-cmd-table td,.int-cmd-table th{padding:6px 8px;border-bottom:1px solid var(--border)}
 .edit{display:grid;grid-template-columns:340px 1fr;gap:22px}@media(max-width:820px){.edit{grid-template-columns:1fr}}
 video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 
@@ -338,6 +344,8 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   #wh_card .wh-ep{flex-direction:column;align-items:stretch}
   #wh_card .wh-ep-main{flex:0 0 auto}
   #wh_card .wh-inbound-row{flex-direction:column;align-items:stretch}
+  #int_card .int-block-head{flex-direction:column;align-items:flex-start}
+  #int_card .int-row{flex-direction:column;align-items:stretch}
   .wh-ev-grid{grid-template-columns:1fr}
 }
 @media(max-width:480px){
@@ -775,10 +783,139 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       </div>
     </div>
   </div>
+  <div class="card" style="margin:14px 0 18px" id="int_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div>
+        <h3 class="card-title" style="margin:0">Kết nối nhanh &amp; Tự động hóa</h3>
+        <div class="hint" style="margin:4px 0 0">Kết nối Google (YouTube Shorts &amp; Google Sheets), Telegram Bot 2 chiều và lịch tự động chạy ngay trong Studio — không cần n8n.</div>
+      </div>
+      <span class="pill" id="int_badge">Chưa cấu hình</span>
+    </div>
+
+    <!-- 1. Google (YouTube Shorts & Google Sheets) -->
+    <div class="int-block" id="int_google_block">
+      <div class="int-block-head">
+        <b>1. Google (YouTube Shorts &amp; Google Sheets)</b>
+        <span class="pill" id="int_g_pill">Chưa kết nối</span>
+      </div>
+      <div class="int-row">
+        <button type="button" class="btn sm" id="int_g_connect">Kết nối Google (1-Click)</button>
+        <button type="button" class="btn danger sm hide" id="int_g_disconnect">Ngắt Google</button>
+        <span class="hint" id="int_g_info" style="margin:0"></span>
+      </div>
+      <details class="opt-group" id="int_g_adv" style="margin-top:10px">
+        <summary>Nâng cao: Client ID &amp; Client Secret tùy chỉnh</summary>
+        <div class="opt-body">
+          <div class="hint" style="margin:0 0 8px">Chỉ dùng khi bạn tạo Google Cloud Desktop App riêng. Redirect URI sẽ tự khớp <code>/api/integrations/google/callback</code>.</div>
+          <div class="g-2-tight">
+            <div class="field"><label for="int_g_cid">Google Client ID</label><input id="int_g_cid" placeholder="Để trống = dùng mặc định"></div>
+            <div class="field"><label for="int_g_csec">Google Client Secret (tùy chọn)</label><input id="int_g_csec" type="password" autocomplete="off" placeholder="Để trống = giữ cũ / PKCE công khai"></div>
+          </div>
+        </div>
+      </details>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px">
+        <label class="switch-row" for="int_sh_enabled"><span>Tự động ghi nhật ký sự kiện vào Google Sheets (tab AutoClipEvents)</span><input id="int_sh_enabled" type="checkbox" class="switch"></label>
+        <div class="wh-inbound-row">
+          <input id="int_sh_url" type="text" placeholder="Dán link Google Sheet hoặc Sheet ID...">
+          <button type="button" class="btn sec sm" id="int_sh_save">Lưu link</button>
+          <button type="button" class="btn sm" id="int_sh_create">Tạo Sheet tự động</button>
+          <button type="button" class="btn sec sm" id="int_sh_test">Gửi test</button>
+          <a class="pill hide" id="int_sh_open" target="_blank" rel="noopener">Mở Sheet ↗</a>
+        </div>
+        <div class="hint" id="int_sh_msg" style="margin:0"></div>
+      </div>
+    </div>
+
+    <!-- 2. Telegram Bot 2 chiều -->
+    <div class="int-block" id="int_tg_block">
+      <div class="int-block-head">
+        <b>2. Telegram Bot 2 chiều</b>
+        <span class="pill" id="int_tg_pill">Chưa kết nối</span>
+      </div>
+      <div class="wh-inbound-row">
+        <input id="int_tg_token" type="password" autocomplete="off" placeholder="Dán Bot Token từ @BotFather (vd: 123456:ABC...)">
+        <button type="button" class="btn sm" id="int_tg_connect">Kết nối Bot</button>
+        <button type="button" class="btn danger sm hide" id="int_tg_disconnect">Ngắt Bot</button>
+      </div>
+      <div class="int-row" style="margin-top:10px">
+        <label class="switch-row" for="int_tg_enabled" style="flex:1 1 240px"><span>Bật nhận lệnh &amp; gửi thông báo Telegram</span><input id="int_tg_enabled" type="checkbox" class="switch"></label>
+        <button type="button" class="btn sec sm" id="int_tg_pair">Tạo link ghép đôi 1-Click</button>
+        <button type="button" class="btn sec sm" id="int_tg_test">Gửi thử Telegram</button>
+      </div>
+      <div id="int_tg_pair_box" class="hide" style="margin-top:10px;padding:10px;border:1px solid var(--border-strong);border-radius:var(--r-sm);background:var(--bg-elevated)">
+        <div class="int-row">
+          <span style="font-size:12.5px">Mở link trong chat riêng với bot (hiệu lực 5 phút):</span>
+          <a id="int_tg_pair_link" class="pill ok" target="_blank" rel="noopener">Mở Telegram ↗</a>
+          <code id="int_tg_pair_code"></code>
+          <button type="button" class="btn sec sm" id="int_tg_pair_copy"><svg class="ico"><use href="#i-copy"/></svg>Copy link</button>
+        </div>
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label for="int_tg_chats">Chat ID được phép (cách nhau bởi dấu phẩy, tự thêm khi ghép đôi)</label>
+        <div class="wh-inbound-row">
+          <input id="int_tg_chats" type="text" placeholder="Ví dụ: 5828613954">
+          <button type="button" class="btn sec sm" id="int_tg_save"><svg class="ico"><use href="#i-save"/></svg>Lưu cấu hình Telegram</button>
+        </div>
+      </div>
+      <div style="margin-top:8px">
+        <div class="hint" style="margin:0 0 4px">Sự kiện báo tin qua Telegram:</div>
+        <div class="wh-ev-grid" id="int_tg_events"></div>
+      </div>
+      <div class="hint" id="int_tg_msg" style="margin:8px 0 0"></div>
+      <div class="hint" id="int_outbox_msg" style="margin:4px 0 0"></div>
+      <details class="opt-group" style="margin-top:10px">
+        <summary>Hướng dẫn nhanh lệnh Telegram (/clip, /notcao, /lyric, /status)</summary>
+        <div class="opt-body">
+          <table class="int-cmd-table">
+            <tbody>
+              <tr><td><code>/clip &lt;link hoặc ytsearch1:từ khoá&gt;</code></td><td>Tạo video chorus (cũng có thể dán link trực tiếp)</td></tr>
+              <tr><td><code>/notcao &lt;link hoặc ytsearch1:từ khoá&gt;</code></td><td>Tạo video Đo nốt cao</td></tr>
+              <tr><td><code>/lyric &lt;link hoặc ytsearch1:từ khoá&gt;</code></td><td>Tạo Lyric video</td></tr>
+              <tr><td><code>/status</code></td><td>Xem số job đang chạy và đang chờ</td></tr>
+              <tr><td><code>/help</code></td><td>Xem danh sách lệnh hỗ trợ</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
+    <!-- 3. Lịch tự động (Scheduler) -->
+    <div class="int-block" id="int_sched_block">
+      <div class="int-block-head">
+        <b>3. Lịch tự động (Scheduler)</b>
+        <span class="pill" id="int_sc_pill">Đang tắt</span>
+      </div>
+      <div class="g-2">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <label class="switch-row" for="int_ap_enabled"><span>Tự động đăng bài đã hẹn giờ</span><input id="int_ap_enabled" type="checkbox" class="switch"></label>
+          <div class="int-row">
+            <div class="field" style="flex:1 1 140px"><label for="int_ap_min">Chu kỳ kiểm tra (1–60 phút)</label><input id="int_ap_min" type="number" min="1" max="60" value="5"></div>
+            <button type="button" class="btn sec sm" id="int_ap_run" style="align-self:flex-end"><svg class="ico"><use href="#i-play"/></svg>Chạy ngay</button>
+          </div>
+          <div class="hint" id="int_ap_status" style="margin:0"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <label class="switch-row" for="int_dd_enabled"><span>Daily Discover (tìm video 1 lần/ngày)</span><input id="int_dd_enabled" type="checkbox" class="switch"></label>
+          <div class="g-2-tight">
+            <div class="field"><label for="int_dd_hour">Giờ (0–23)</label><input id="int_dd_hour" type="number" min="0" max="23" value="8"></div>
+            <div class="field"><label for="int_dd_min">Phút (0–59)</label><input id="int_dd_min" type="number" min="0" max="59" value="0"></div>
+          </div>
+          <div class="int-row">
+            <input id="int_dd_topic" type="text" placeholder="Chủ đề tìm kiếm hằng ngày (vd: nhạc acoustic việt)" style="flex:1 1 180px">
+            <button type="button" class="btn sec sm" id="int_dd_run"><svg class="ico"><use href="#i-play"/></svg>Chạy thử</button>
+          </div>
+          <div class="hint" id="int_dd_status" style="margin:0"></div>
+        </div>
+      </div>
+      <div class="int-row" style="justify-content:flex-end;margin-top:10px">
+        <button type="button" class="btn sm" id="int_sc_save"><svg class="ico"><use href="#i-save"/></svg>Lưu lịch tự động</button>
+      </div>
+    </div>
+  </div>
   <div class="card" style="margin:14px 0 18px" id="wh_card">
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div>
-        <h3 class="card-title" style="margin:0">Webhooks &amp; Tự động hoá (n8n / Make.com)</h3>
+        <h3 class="card-title" style="margin:0">Webhooks nâng cao (n8n / Make)</h3>
         <div class="hint" style="margin:4px 0 0">Đẩy sự kiện tự động tới n8n, Make.com hoặc dịch vụ ngoài; nhận lệnh kích hoạt từ bên ngoài qua HTTP HMAC-SHA256.</div>
       </div>
       <span class="pill" id="wh_badge">0 webhook đang bật</span>
@@ -2327,6 +2464,7 @@ async function loadSettings(){
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncSettingsVisibility();
     loadRemoteGpu();
+    loadIntegrations();
     loadWebhooks();
     sysInfo=await api('/api/system');
     renderSysOverview();
@@ -3355,6 +3493,316 @@ $('#wh_deliv_body').onclick=async e=>{
     }catch(err){toast(err.message,'err');await loadWebhookDeliveries();}
   });
 };
+
+// ----- Kết nối nhanh & Tự động hóa -----
+const INT_TG_EVENTS=['job.done','job.failed','job.canceled','discover.approved','post.approved','post.published','post.failed'];
+let intState=null;
+
+function renderIntTgEvents(selectedCsv){
+  const box=$('#int_tg_events');if(!box)return;
+  const raw=String(selectedCsv||'').trim();
+  const isAll=raw==='*';
+  const sel=new Set(raw.split(',').map(s=>s.trim()).filter(Boolean));
+  box.innerHTML=INT_TG_EVENTS.map(ev=>{
+    const checked=isAll||sel.has(ev);
+    return `<label class="chk" style="font-size:12.5px"><input type="checkbox" class="_int_tg_ev" value="${esc(ev)}" ${checked?'checked':''}><span>${esc(WH_EVENT_VI[ev]||ev)}</span></label>`;
+  }).join('');
+}
+
+function renderIntegrations(st){
+  if(!st)return;
+  intState=st;
+  const g=st.google||{};
+  const tg=st.telegram||{};
+  const sc=st.scheduler||{};
+  const ob=st.outbox||{};
+
+  const activeParts=[];
+  if(g.connected)activeParts.push('Google');
+  if(g.sheets_enabled&&g.sheets_id)activeParts.push('Sheets');
+  if(tg.connected&&tg.enabled)activeParts.push('Telegram');
+  if(sc.auto_publish_enabled||sc.daily_discover_enabled)activeParts.push('Scheduler');
+  const badge=$('#int_badge');
+  if(badge){
+    badge.className='pill'+(activeParts.length?' ok':'');
+    badge.textContent=activeParts.length?('Đang bật: '+activeParts.join(' · ')):'Chưa cấu hình';
+  }
+
+  // Google block
+  const gPill=$('#int_g_pill'), gInfo=$('#int_g_info');
+  const gConn=$('#int_g_connect'), gDisc=$('#int_g_disconnect');
+  if(gPill){
+    gPill.className='pill'+(g.connected?' ok':'');
+    gPill.textContent=g.connected?(g.email||'Đã kết nối'):'Chưa kết nối';
+  }
+  if(gConn)gConn.textContent=g.connected?'Kết nối lại Google':'Kết nối Google (1-Click)';
+  if(gDisc)gDisc.classList.toggle('hide',!g.connected);
+  if(gInfo){
+    if(g.connected){
+      const caps=[];
+      if(g.has_youtube)caps.push('YouTube Shorts');
+      if(g.has_sheets)caps.push('Google Sheets');
+      gInfo.textContent=`Tài khoản: ${g.email||g.account_name||'Google'} · Quyền: ${caps.join(', ')||'cơ bản'}${g.using_custom_client?' (Client riêng)':''}`;
+    }else{
+      gInfo.textContent=g.has_default_client?'Sẵn sàng kết nối 1-Click không cần cấu hình JSON.':'Chưa có Client mặc định — mở mục Nâng cao để nhập Client ID của bạn.';
+    }
+  }
+  const shEn=$('#int_sh_enabled'), shUrl=$('#int_sh_url'), shOpen=$('#int_sh_open');
+  if(shEn)shEn.checked=!!g.sheets_enabled;
+  if(shUrl)shUrl.value=g.sheets_url||g.sheets_id||'';
+  if(shOpen){
+    if(g.sheets_url){shOpen.href=g.sheets_url;shOpen.classList.remove('hide')}
+    else shOpen.classList.add('hide');
+  }
+
+  // Telegram block
+  const tgPill=$('#int_tg_pill'), tgTok=$('#int_tg_token'), tgDisc=$('#int_tg_disconnect');
+  const tgEn=$('#int_tg_enabled'), tgChats=$('#int_tg_chats'), tgMsg=$('#int_tg_msg'), obMsg=$('#int_outbox_msg');
+  if(tgPill){
+    tgPill.className='pill'+(tg.connected?(tg.last_error?' warn':(tg.enabled?' ok':'')):'');
+    const uname=tg.bot_username?('@'+tg.bot_username):'Đã nối';
+    tgPill.textContent=tg.connected?(tg.poller_running?`${uname} · Đang lắng nghe`:uname):'Chưa kết nối';
+  }
+  if(tgTok)tgTok.placeholder=tg.connected?'Đã lưu Bot Token (dán mới nếu muốn đổi)':'Dán Bot Token từ @BotFather (vd: 123456:ABC...)';
+  if(tgDisc)tgDisc.classList.toggle('hide',!tg.connected);
+  if(tgEn)tgEn.checked=!!tg.enabled;
+  if(tgChats)tgChats.value=(tg.chat_ids||[]).join(',');
+  renderIntTgEvents(tg.notify_events||'');
+  if(tgMsg){
+    if(tg.last_error){tgMsg.textContent='Lỗi Telegram: '+tg.last_error;tgMsg.style.color='var(--err)'}
+    else if(tg.last_poll_at){tgMsg.textContent='Lần kiểm tra lệnh gần nhất: '+fmtWhTime(tg.last_poll_at);tgMsg.style.color='var(--mute)'}
+    else{tgMsg.textContent='';tgMsg.style.color='var(--mute)'}
+  }
+  if(obMsg){
+    const parts=[];
+    if(ob.pending)parts.push(`${ob.pending} chờ gửi`);
+    if(ob.dead)parts.push(`${ob.dead} thất bại`);
+    if(ob.last_error)parts.push(`Lỗi gần nhất (${ob.last_error_event||'outbox'}): ${ob.last_error}`);
+    obMsg.textContent=parts.length?('Hàng đợi tự động: '+parts.join(' · ')):'';
+    obMsg.style.color=ob.last_error?'var(--warn)':'var(--mute)';
+  }
+
+  // Scheduler block
+  const scPill=$('#int_sc_pill');
+  const apEn=$('#int_ap_enabled'), apMin=$('#int_ap_min'), apSt=$('#int_ap_status');
+  const ddEn=$('#int_dd_enabled'), ddH=$('#int_dd_hour'), ddM=$('#int_dd_min'), ddT=$('#int_dd_topic'), ddSt=$('#int_dd_status');
+  const anySched=!!(sc.auto_publish_enabled||sc.daily_discover_enabled);
+  if(scPill){
+    scPill.className='pill'+(anySched?' ok':'');
+    scPill.textContent=anySched?(sc.worker_running?'Đang chạy':'Đã bật'):'Đang tắt';
+  }
+  if(apEn)apEn.checked=!!sc.auto_publish_enabled;
+  if(apMin)apMin.value=sc.auto_publish_interval_min??5;
+  if(apSt){
+    const bits=[];
+    if(sc.last_publish_check)bits.push('Kiểm tra gần nhất: '+fmtWhTime(sc.last_publish_check));
+    if(sc.last_publish_error)bits.push('Lỗi: '+sc.last_publish_error);
+    apSt.textContent=bits.join(' · ');
+    apSt.style.color=sc.last_publish_error?'var(--err)':'var(--mute)';
+  }
+  if(ddEn)ddEn.checked=!!sc.daily_discover_enabled;
+  if(ddH)ddH.value=sc.daily_discover_hour??8;
+  if(ddM)ddM.value=sc.daily_discover_minute??0;
+  if(ddT)ddT.value=sc.daily_discover_topic||'';
+  if(ddSt){
+    const bits=[];
+    if(sc.last_discover_at)bits.push(`Lần gần nhất (${sc.last_discover_status||'done'}): ${fmtWhTime(sc.last_discover_at)}`);
+    if(sc.last_discover_error)bits.push('Lỗi: '+sc.last_discover_error);
+    ddSt.textContent=bits.join(' · ');
+    ddSt.style.color=sc.last_discover_error?'var(--err)':'var(--mute)';
+  }
+}
+
+async function loadIntegrations(){
+  try{
+    const st=await api('/api/integrations/status');
+    renderIntegrations(st);
+  }catch(e){
+    const b=$('#int_badge');if(b){b.className='pill err';b.textContent='Lỗi tải trạng thái'}
+  }
+}
+
+window.addEventListener('message',async e=>{
+  if(e.origin!==window.location.origin)return;
+  const d=e.data;
+  if(!d||d.type!=='autoclip-oauth-done')return;
+  if(d.ok){
+    toast(`Đã kết nối Google${d.email?': '+d.email:''}`,'ok');
+  }else{
+    toast(d.error||'Ủy quyền Google thất bại','err');
+  }
+  await loadSettings();
+  if(typeof loadPublish==='function')loadPublish();
+});
+
+$('#int_g_connect').onclick=()=>withBusy($('#int_g_connect'),async()=>{
+  try{
+    const cid=($('#int_g_cid')?.value||'').trim()||null;
+    const csec=($('#int_g_csec')?.value||'').trim()||null;
+    const r=await api('/api/integrations/google/start',{method:'POST',body:{include_sheets:true,client_id:cid,client_secret:csec}});
+    if($('#int_g_csec'))$('#int_g_csec').value='';
+    const popup=window.open(r.auth_url,'autoclip_google_oauth','width=540,height=680,menubar=no,toolbar=no');
+    if(!popup){
+      const info=$('#int_g_info');
+      if(info)info.innerHTML=`Trình duyệt chặn popup. <a href="${esc(r.auth_url)}" target="_blank" rel="noopener" style="color:var(--acc2)">Bấm vào đây để mở trang đăng nhập Google ↗</a>`;
+      toast('Trình duyệt đã chặn cửa sổ popup — bấm vào link hiển thị để đăng nhập','warn');
+    }else{
+      toast('Đã mở cửa sổ đăng nhập Google…','ok');
+    }
+  }catch(e){toast(e.message,'err')}
+});
+
+$('#int_g_disconnect').onclick=async()=>{
+  if(!await uiConfirm('Ngắt kết nối Google','Thu hồi phiên Google hiện tại và tắt tự động ghi Google Sheets?',true))return;
+  await withBusy($('#int_g_disconnect'),async()=>{
+    try{
+      await api('/api/integrations/google/disconnect',{method:'POST'});
+      toast('Đã ngắt kết nối Google','ok');
+      await loadSettings();
+      if(typeof loadPublish==='function')loadPublish();
+    }catch(e){toast(e.message,'err')}
+  });
+};
+
+function parseSheetPatch(raw){
+  const v=String(raw||'').trim();
+  if(!v)return {google_sheets_id:'',google_sheets_url:''};
+  const m=v.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{10,128})/);
+  if(m)return {google_sheets_url:v,google_sheets_id:m[1]};
+  return {google_sheets_id:v,google_sheets_url:`https://docs.google.com/spreadsheets/d/${v}/edit`};
+}
+
+$('#int_sh_enabled').onchange=async()=>{
+  try{
+    await api('/api/settings',{method:'PUT',body:{automation:{google_sheets_enabled:$('#int_sh_enabled').checked}}});
+    toast($('#int_sh_enabled').checked?'Đã bật ghi nhật ký Google Sheets':'Đã tắt ghi nhật ký Google Sheets','ok');
+    await loadIntegrations();
+  }catch(e){toast(e.message,'err');await loadIntegrations()}
+};
+
+$('#int_sh_save').onclick=()=>withBusy($('#int_sh_save'),async()=>{
+  try{
+    const patch=parseSheetPatch($('#int_sh_url')?.value||'');
+    await api('/api/settings',{method:'PUT',body:{automation:patch}});
+    setStatusHint($('#int_sh_msg'),'Đã lưu liên kết Google Sheet','ok');
+    toast('Đã lưu Google Sheet','ok');
+    await loadIntegrations();
+  }catch(e){setStatusHint($('#int_sh_msg'),e.message,'err');toast(e.message,'err')}
+});
+
+$('#int_sh_create').onclick=()=>withBusy($('#int_sh_create'),async()=>{
+  setStatusHint($('#int_sh_msg'),'Đang tạo Google Sheet mới…');
+  try{
+    const r=await api('/api/integrations/google/sheets/create',{method:'POST'});
+    setStatusHint($('#int_sh_msg'),`Đã tạo "${r.title||'AutoClipEvents'}" (${r.sheet_id})`,'ok');
+    toast('Đã tạo Google Sheet & bật tự động ghi','ok');
+    await loadIntegrations();
+  }catch(e){setStatusHint($('#int_sh_msg'),e.message,'err');toast(e.message,'err')}
+});
+
+$('#int_sh_test').onclick=()=>withBusy($('#int_sh_test'),async()=>{
+  setStatusHint($('#int_sh_msg'),'Đang gửi dòng thử nghiệm lên Google Sheets…');
+  try{
+    const raw=($('#int_sh_url')?.value||'').trim()||null;
+    const r=await api('/api/integrations/google/sheets/test',{method:'POST',body:{sheet_url_or_id:raw}});
+    setStatusHint($('#int_sh_msg'),`Ghi thử thành công (${r.updated_range||r.sheet_id})`,'ok');
+    toast('Đã ghi dòng thử lên Google Sheets','ok');
+  }catch(e){setStatusHint($('#int_sh_msg'),e.message,'err');toast(e.message,'err')}
+});
+
+$('#int_tg_connect').onclick=()=>withBusy($('#int_tg_connect'),async()=>{
+  const tok=($('#int_tg_token')?.value||'').trim();
+  if(!tok)return toast('Vui lòng dán Bot Token từ @BotFather','warn');
+  try{
+    const r=await api('/api/integrations/telegram/connect',{method:'POST',body:{bot_token:tok}});
+    if($('#int_tg_token'))$('#int_tg_token').value='';
+    toast(`Đã kết nối bot ${r.bot_username?('@'+r.bot_username):''}`,'ok');
+    await loadIntegrations();
+  }catch(e){toast(e.message,'err')}
+});
+
+$('#int_tg_disconnect').onclick=async()=>{
+  if(!await uiConfirm('Ngắt Telegram Bot','Dừng lắng nghe lệnh Telegram và xóa Bot Token khỏi máy chủ?',true))return;
+  await withBusy($('#int_tg_disconnect'),async()=>{
+    try{
+      await api('/api/integrations/telegram/disconnect',{method:'POST'});
+      $('#int_tg_pair_box')?.classList.add('hide');
+      toast('Đã ngắt Telegram Bot','ok');
+      await loadIntegrations();
+    }catch(e){toast(e.message,'err')}
+  });
+};
+
+$('#int_tg_pair').onclick=()=>withBusy($('#int_tg_pair'),async()=>{
+  try{
+    const r=await api('/api/integrations/telegram/pair',{method:'POST'});
+    const box=$('#int_tg_pair_box'), link=$('#int_tg_pair_link'), code=$('#int_tg_pair_code');
+    if(link)link.href=r.deep_link||'#';
+    if(code)code.textContent=`/start ${r.code}`;
+    if(box)box.classList.remove('hide');
+    toast('Đã tạo link ghép đôi (hiệu lực 5 phút)','ok');
+  }catch(e){toast(e.message,'err')}
+});
+$('#int_tg_pair_copy').onclick=()=>copyText($('#int_tg_pair_link')?.href||$('#int_tg_pair_code')?.textContent||'','Đã sao chép link ghép đôi Telegram');
+
+$('#int_tg_test').onclick=()=>withBusy($('#int_tg_test'),async()=>{
+  try{
+    const r=await api('/api/integrations/telegram/test',{method:'POST'});
+    toast(`Đã gửi tin thử tới ${r.count||1} chat Telegram`,'ok');
+  }catch(e){toast(e.message,'err')}
+});
+
+async function saveTelegramSettings(silent=false){
+  const evs=[...document.querySelectorAll('#int_tg_events ._int_tg_ev:checked')].map(cb=>cb.value);
+  await api('/api/settings',{method:'PUT',body:{automation:{
+    telegram_enabled:!!$('#int_tg_enabled')?.checked,
+    telegram_chat_ids:($('#int_tg_chats')?.value||'').trim(),
+    telegram_notify_events:evs.join(',')
+  }}});
+  if(!silent)toast('Đã lưu cấu hình Telegram','ok');
+  await loadIntegrations();
+}
+$('#int_tg_enabled').onchange=async()=>{try{await saveTelegramSettings(false)}catch(e){toast(e.message,'err');await loadIntegrations()}};
+$('#int_tg_save').onclick=()=>withBusy($('#int_tg_save'),async()=>{try{await saveTelegramSettings(false)}catch(e){toast(e.message,'err')}});
+
+async function saveSchedulerSettings(silent=false){
+  const apMin=Math.max(1,Math.min(60,parseInt($('#int_ap_min')?.value||'5',10)||5));
+  const ddH=Math.max(0,Math.min(23,parseInt($('#int_dd_hour')?.value||'8',10)||0));
+  const ddM=Math.max(0,Math.min(59,parseInt($('#int_dd_min')?.value||'0',10)||0));
+  await api('/api/settings',{method:'PUT',body:{automation:{
+    auto_publish_enabled:!!$('#int_ap_enabled')?.checked,
+    auto_publish_interval_min:apMin,
+    daily_discover_enabled:!!$('#int_dd_enabled')?.checked,
+    daily_discover_hour:ddH,
+    daily_discover_minute:ddM,
+    daily_discover_topic:($('#int_dd_topic')?.value||'').trim()
+  }}});
+  if(!silent)toast('Đã lưu lịch tự động','ok');
+  await loadIntegrations();
+}
+$('#int_ap_enabled').onchange=async()=>{try{await saveSchedulerSettings(false)}catch(e){toast(e.message,'err');await loadIntegrations()}};
+$('#int_dd_enabled').onchange=async()=>{try{await saveSchedulerSettings(false)}catch(e){toast(e.message,'err');await loadIntegrations()}};
+$('#int_sc_save').onclick=()=>withBusy($('#int_sc_save'),async()=>{try{await saveSchedulerSettings(false)}catch(e){toast(e.message,'err')}});
+
+$('#int_ap_run').onclick=()=>withBusy($('#int_ap_run'),async()=>{
+  try{
+    const r=await api('/api/integrations/scheduler/run-now',{method:'POST',body:{task:'publish_due'}});
+    toast(`Đã kiểm tra ${r.checked??0} bài đến hạn · Đăng thành công: ${r.published??0}`,'ok');
+    await loadIntegrations();
+    if(typeof loadPublish==='function')loadPublish();
+  }catch(e){toast(e.message,'err')}
+});
+
+$('#int_dd_run').onclick=()=>withBusy($('#int_dd_run'),async()=>{
+  try{
+    await saveSchedulerSettings(true);
+    const r=await api('/api/integrations/scheduler/run-now',{method:'POST',body:{task:'daily_discover'}});
+    if(r.reason==='missing_topic')toast('Vui lòng nhập chủ đề Daily Discover trước khi chạy thử','warn');
+    else if(r.ok)toast(`Daily Discover hoàn tất: ${r.pending_count??0} video chờ duyệt`,'ok');
+    else toast(r.error||'Daily Discover không hoàn tất','err');
+    await loadIntegrations();
+  }catch(e){toast(e.message,'err')}
+});
 
 // ----- Boot + Tài nguyên + SSE -----
 function setSseState(cls,label){const s=$('#sse_st');if(!s)return;s.className='sse-pill '+cls;s.querySelector('span:last-child').textContent=label}

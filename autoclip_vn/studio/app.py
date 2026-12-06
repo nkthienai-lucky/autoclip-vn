@@ -20,10 +20,11 @@ from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from .. import settings, webhooks
@@ -60,6 +61,16 @@ from ..publish import (
     stats_summary,
 )
 from ..publish.service import PublishConflictError, update_post_fields
+from ..integrations import (
+    GoogleAuthError,
+    SheetsError,
+    TelegramApiError,
+    google_oauth,
+    integration_manager,
+    scheduler,
+    sheets_logger,
+    telegram_bot,
+)
 
 STATIC = Path(__file__).parent / "static"
 worker = Worker()
@@ -81,7 +92,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="autoclip-vn studio", lifespan=lifespan)
 
 
-OPEN_PATHS = ("/", "/api/login", "/api/auth", "/favicon.ico")
+OPEN_PATHS = ("/", "/api/login", "/api/auth", "/api/integrations/google/callback", "/favicon.ico")
 _fails: dict[str, list[float]] = {}
 _fails_lock = threading.Lock()
 
@@ -233,9 +244,11 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(patch: dict):
     try:
-        return settings.public(settings.save(patch))
+        saved = settings.public(settings.save(patch))
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    integration_manager.sync_with_settings()
+    return saved
 
 
 @app.post("/api/settings/test-llm")
@@ -1557,6 +1570,173 @@ def api_publish_connector_delete(platform: str):
 @app.get("/api/stats/summary")
 def api_stats_summary():
     return stats_summary()
+
+
+# ---------- Integrations (1-Click Google OAuth, Sheets, Telegram Bot, Scheduler) ----------
+class GoogleStartIn(BaseModel):
+    include_sheets: bool = True
+    client_id: str | None = None
+    client_secret: str | None = None
+
+
+class SheetsTestIn(BaseModel):
+    sheet_url_or_id: str | None = None
+    sheet_id: str | None = None
+    sheet_url: str | None = None
+
+
+class TelegramConnectIn(BaseModel):
+    bot_token: str
+
+
+class SchedulerRunIn(BaseModel):
+    task: Literal["publish_due", "daily_discover"]
+
+
+def _integration_http_error(exc: Exception, *, default_status: int = 502, extra: tuple[str, ...] = ()) -> HTTPException:
+    """Ánh xạ lỗi tích hợp sang HTTPException an toàn (che toàn bộ bí mật)."""
+    raw_code = getattr(exc, "status_code", 0)
+    if isinstance(exc, ValueError):
+        status = 422
+    elif isinstance(raw_code, int) and raw_code in (400, 401, 403, 404, 409, 422, 429):
+        status = raw_code
+    else:
+        status = default_status
+    return HTTPException(status, webhooks.redact_all(str(exc), extra=extra))
+
+
+@app.get("/api/integrations/status")
+def api_integrations_status():
+    return {"google": google_oauth.google_status(), **integration_manager.status()}
+
+
+@app.get("/api/integrations/google/status")
+def api_integrations_google_status():
+    return google_oauth.google_status()
+
+
+@app.post("/api/integrations/google/start")
+def api_integrations_google_start(request: Request, body: GoogleStartIn = Body(default_factory=GoogleStartIn)):
+    try:
+        redirect_uri = google_oauth.build_redirect_uri(request)
+    except ValueError as e:
+        raise HTTPException(400, webhooks.redact_all(str(e))) from e
+
+    cid = (body.client_id or "").strip() or None
+    csec = (body.client_secret or "").strip() if cid else None
+    extra = tuple(x for x in (csec or "",) if x)
+    try:
+        res = google_oauth.start_oauth(
+            redirect_uri,
+            include_sheets=body.include_sheets,
+            custom_client_id=cid,
+            custom_client_secret=csec,
+        )
+    except (ValueError, GoogleAuthError) as e:
+        raise _integration_http_error(e, default_status=422, extra=extra) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500, extra=extra) from e
+    return {**res, "redirect_uri": redirect_uri}
+
+
+@app.get("/api/integrations/google/callback")
+def api_integrations_google_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    status_code, html_body, headers = google_oauth.handle_callback(code=code, state=state, error=error)
+    if status_code == 200:
+        integration_manager.sync_with_settings()
+    return HTMLResponse(content=html_body, status_code=status_code, headers=headers)
+
+
+@app.post("/api/integrations/google/disconnect")
+def api_integrations_google_disconnect():
+    try:
+        existed = google_oauth.disconnect_google()
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+    integration_manager.sync_with_settings()
+    return {"ok": True, "cleared": bool(existed), "google": google_oauth.google_status()}
+
+
+@app.post("/api/integrations/google/sheets/create")
+def api_integrations_google_sheets_create():
+    try:
+        res = sheets_logger.create_events_spreadsheet()
+    except (SheetsError, ValueError) as e:
+        raise _integration_http_error(e, default_status=502) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+    integration_manager.sync_with_settings()
+    return {**res, "ok": True}
+
+
+@app.post("/api/integrations/google/sheets/test")
+def api_integrations_google_sheets_test(body: SheetsTestIn = Body(default_factory=SheetsTestIn)):
+    target = body.sheet_url_or_id or body.sheet_id or body.sheet_url
+    try:
+        return sheets_logger.test_sheets_connection(sheet_url_or_id=target)
+    except (SheetsError, ValueError) as e:
+        raise _integration_http_error(e, default_status=502) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+
+
+@app.post("/api/integrations/telegram/connect")
+def api_integrations_telegram_connect(body: TelegramConnectIn):
+    extra = (body.bot_token,) if body.bot_token else ()
+    try:
+        res = telegram_bot.connect_bot(body.bot_token)
+    except (ValueError, TelegramApiError) as e:
+        raise _integration_http_error(e, default_status=502, extra=extra) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500, extra=extra) from e
+    integration_manager.sync_with_settings()
+    return res
+
+
+@app.post("/api/integrations/telegram/pair")
+def api_integrations_telegram_pair():
+    try:
+        return telegram_bot.create_pairing_code()
+    except TelegramApiError as e:
+        raise _integration_http_error(e, default_status=400) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+
+
+@app.post("/api/integrations/telegram/test")
+def api_integrations_telegram_test():
+    try:
+        return telegram_bot.send_test_message()
+    except TelegramApiError as e:
+        raise _integration_http_error(e, default_status=502) from e
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+
+
+@app.post("/api/integrations/telegram/disconnect")
+def api_integrations_telegram_disconnect():
+    try:
+        existed = telegram_bot.disconnect_bot()
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+    integration_manager.sync_with_settings()
+    return {"ok": True, "cleared": bool(existed), "telegram": integration_manager.status()["telegram"]}
+
+
+@app.post("/api/integrations/scheduler/run-now")
+def api_integrations_scheduler_run_now(body: SchedulerRunIn):
+    try:
+        if body.task == "publish_due":
+            res = scheduler.run_publish_due()
+        else:
+            res = scheduler.run_daily_discover(force=True, stop_event=_shutting_down)
+    except Exception as e:  # noqa: BLE001
+        raise _integration_http_error(e, default_status=500) from e
+    return {"task": body.task, **res}
 
 
 # ---------- Webhooks & Inbound Automation ----------

@@ -1878,4 +1878,267 @@ def test_integrations_package_all_exports_resolve_cleanly():
         assert name in ns
 
 
+def test_integrations_api_auth_and_flows(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from fastapi.testclient import TestClient
+    from autoclip_vn.integrations import google_defaults, google_oauth, scheduler
+    from autoclip_vn.studio import app as appmod, db as studio_db
+
+    monkeypatch.setattr(studio_db, "_conn", None)
+    monkeypatch.setattr(google_defaults, "DEFAULT_GOOGLE_CLIENT_ID", "test-default-cid")
+    monkeypatch.setattr(google_defaults, "DEFAULT_GOOGLE_CLIENT_SECRET", "")
+    monkeypatch.delenv("AUTOCLIP_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("AUTOCLIP_GOOGLE_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(appmod.worker, "start", lambda: None)
+    monkeypatch.setattr(appmod.worker, "stop", lambda: None)
+    appmod._fails.clear()
+
+    with google_oauth._pkce_lock:
+        google_oauth._pkce_states.clear()
+
+    tok = "secret-studio-tok-123"
+    settings.save({"access_token": tok})
+    auth_hdr = {"Authorization": f"Bearer {tok}"}
+
+    # Mock toàn bộ httpx.Client trong google_oauth, sheets_logger, telegram_bot
+    bot_tok = "987654321:ABCdefGHIjklMNOpqrsTUVwxyz123456"
+    refresh_tok = "1//oauth-refresh-secret-999888777"
+    access_tok = "ya29.mock-access-token-secret-111"
+
+    def _mock_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url == google_oauth.GOOGLE_TOKEN_URL:
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": access_tok,
+                    "refresh_token": refresh_tok,
+                    "scope": f"{google_oauth.SCOPE_YOUTUBE_UPLOAD} {google_oauth.SCOPE_USERINFO_EMAIL} {google_oauth.SCOPE_SHEETS}",
+                    "token_type": "Bearer",
+                },
+            )
+        if url == google_oauth.GOOGLE_USERINFO_URL:
+            return httpx.Response(200, json={"email": "creator@example.com"})
+        if url == google_oauth.GOOGLE_REVOKE_URL:
+            return httpx.Response(200, json={})
+        if url == "https://sheets.googleapis.com/v4/spreadsheets":
+            return httpx.Response(
+                200,
+                json={
+                    "spreadsheetId": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
+                    "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit",
+                    "sheets": [{"properties": {"sheetId": 0}}],
+                },
+            )
+        if url.startswith("https://sheets.googleapis.com/v4/spreadsheets/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"):
+            if ":append" in url:
+                return httpx.Response(200, json={"updates": {"updatedRange": "AutoClipEvents!A2:J2"}})
+            return httpx.Response(200, json={})
+        if f"/bot{bot_tok}/getMe" in url:
+            return httpx.Response(200, json={"ok": True, "result": {"id": 111222, "username": "AutoClipTestBot", "first_name": "AutoClip"}})
+        if f"/bot{bot_tok}/sendMessage" in url:
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+        return httpx.Response(404, json={"error": f"unexpected url: {url}"})
+
+    mock_transport = httpx.MockTransport(_mock_handler)
+    orig_client = httpx.Client
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = mock_transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", _patched_client)
+
+    sync_calls: list[int] = []
+    orig_sync = appmod.integration_manager.sync_with_settings
+
+    def _spy_sync():
+        sync_calls.append(1)
+        return orig_sync()
+
+    monkeypatch.setattr(appmod.integration_manager, "sync_with_settings", _spy_sync)
+
+    client = TestClient(appmod.app, base_url="http://127.0.0.1:8765")
+
+    # 1. Yêu cầu auth cho /api/integrations/status & /api/integrations/google/status
+    assert client.get("/api/integrations/status").status_code == 401
+    assert client.get("/api/integrations/google/status").status_code == 401
+
+    st_r = client.get("/api/integrations/status", headers=auth_hdr)
+    assert st_r.status_code == 200
+    g_r = client.get("/api/integrations/google/status", headers=auth_hdr)
+    assert g_r.status_code == 200
+    assert g_r.json()["connected"] is False
+
+    # Non-loopback host bị từ chối khi chưa đặt AUTOCLIP_PUBLIC_URL
+    bad_host_r = client.post(
+        "/api/integrations/google/start",
+        headers={**auth_hdr, "Host": "evil.example"},
+        json={"include_sheets": True},
+    )
+    assert bad_host_r.status_code == 400
+
+    # 2. /api/integrations/google/callback nằm trong OPEN_PATHS nhưng từ chối state giả + chống XSS + có security headers
+    bad_cb = client.get(
+        "/api/integrations/google/callback",
+        params={"state": "invalid", "error": "</script><img src=x onerror=alert(1)>"},
+    )
+    assert bad_cb.status_code == 400
+    assert "</script><img" not in bad_cb.text
+    assert bad_cb.headers.get("x-frame-options") == "DENY"
+    assert "no-store" in (bad_cb.headers.get("cache-control") or "")
+    assert "default-src 'none'" in (bad_cb.headers.get("content-security-policy") or "")
+
+    # 3. End-to-end Google OAuth start -> callback (không cần auth) -> status + /api/publish/connectors
+    start_r = client.post(
+        "/api/integrations/google/start",
+        headers=auth_hdr,
+        json={"include_sheets": True},
+    )
+    assert start_r.status_code == 200
+    start_data = start_r.json()
+    assert "accounts.google.com" in start_data["auth_url"]
+    state = start_data["state"]
+
+    cb_r = client.get(
+        "/api/integrations/google/callback",
+        params={"code": "authcode-demo", "state": state},
+    )
+    assert cb_r.status_code == 200
+    assert "autoclip-oauth-done" in cb_r.text
+    assert cb_r.headers.get("x-frame-options") == "DENY"
+    assert "no-store" in (cb_r.headers.get("cache-control") or "")
+
+    # State chỉ dùng 1 lần
+    reuse_r = client.get(
+        "/api/integrations/google/callback",
+        params={"code": "authcode-demo", "state": state},
+    )
+    assert reuse_r.status_code == 400
+
+    gs = client.get("/api/integrations/google/status", headers=auth_hdr).json()
+    assert gs["connected"] is True
+    assert gs["email"] == "creator@example.com"
+    assert gs["has_youtube"] is True
+    assert gs["has_sheets"] is True
+
+    conns = client.get("/api/publish/connectors", headers=auth_hdr).json()
+    assert conns["youtube"]["configured"] is True
+    assert conns["youtube"]["account_name"] == "creator@example.com"
+    assert refresh_tok not in json.dumps(conns)
+    assert access_tok not in json.dumps(conns)
+
+    # 4. Sheets create & test
+    sh_create = client.post("/api/integrations/google/sheets/create", headers=auth_hdr)
+    assert sh_create.status_code == 200
+    assert sh_create.json()["sheet_id"] == "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    assert settings.load()["automation"]["google_sheets_enabled"] is True
+
+    sh_test = client.post("/api/integrations/google/sheets/test", headers=auth_hdr, json={})
+    assert sh_test.status_code == 200
+    assert sh_test.json()["ok"] is True
+
+    # 5. Telegram connect -> pair -> test -> disconnect
+    tg_conn = client.post(
+        "/api/integrations/telegram/connect",
+        headers=auth_hdr,
+        json={"bot_token": bot_tok},
+    )
+    assert tg_conn.status_code == 200
+    assert tg_conn.json()["bot_username"] == "AutoClipTestBot"
+
+    tg_pair = client.post("/api/integrations/telegram/pair", headers=auth_hdr)
+    assert tg_pair.status_code == 200
+    pair_data = tg_pair.json()
+    assert pair_data["deep_link"] == f"https://t.me/AutoClipTestBot?start={pair_data['code']}"
+
+    # Test khi chưa có chat_id -> 422
+    tg_test_empty = client.post("/api/integrations/telegram/test", headers=auth_hdr)
+    assert tg_test_empty.status_code == 422
+
+    # Lưu chat_id rồi test -> 200
+    before_sync = len(sync_calls)
+    put_ok = client.put(
+        "/api/settings",
+        headers=auth_hdr,
+        json={"automation": {"telegram_chat_ids": "5828613954"}},
+    )
+    assert put_ok.status_code == 200
+    assert len(sync_calls) > before_sync
+
+    tg_test_ok = client.post("/api/integrations/telegram/test", headers=auth_hdr)
+    assert tg_test_ok.status_code == 200
+    assert tg_test_ok.json()["sent_to"] == ["5828613954"]
+
+    # Unified status không bao giờ lộ bot_token / refresh_token / access_token / client_secret
+    full_st = client.get("/api/integrations/status", headers=auth_hdr)
+    assert full_st.status_code == 200
+    dump = full_st.text
+    for secret_val in (bot_tok, refresh_tok, access_tok, tok):
+        assert secret_val not in dump
+
+    # 6. PUT /api/settings validation: 422 khi automation.telegram_enabled không phải bool
+    bad_put = client.put(
+        "/api/settings",
+        headers=auth_hdr,
+        json={"automation": {"telegram_enabled": "yes"}},
+    )
+    assert bad_put.status_code == 422
+
+    # 7. Scheduler run-now
+    monkeypatch.setattr(scheduler, "run_publish_due", lambda: {"ok": True, "checked": 0, "published": 0})
+    monkeypatch.setattr(
+        scheduler,
+        "run_daily_discover",
+        lambda **kw: {"ok": True, "skipped": False, "status": "done", "pending_count": 2},
+    )
+    r_pub = client.post("/api/integrations/scheduler/run-now", headers=auth_hdr, json={"task": "publish_due"})
+    assert r_pub.status_code == 200 and r_pub.json()["task"] == "publish_due"
+    r_disc = client.post("/api/integrations/scheduler/run-now", headers=auth_hdr, json={"task": "daily_discover"})
+    assert r_disc.status_code == 200 and r_disc.json()["pending_count"] == 2
+    r_bad_task = client.post("/api/integrations/scheduler/run-now", headers=auth_hdr, json={"task": "bad_task"})
+    assert r_bad_task.status_code == 422
+
+    # 8. Disconnect Telegram & Google
+    assert client.post("/api/integrations/telegram/disconnect", headers=auth_hdr).status_code == 200
+    assert client.post("/api/integrations/google/disconnect", headers=auth_hdr).status_code == 200
+    assert client.get("/api/integrations/google/status", headers=auth_hdr).json()["connected"] is False
+
+
+def test_studio_html_integrations_card_invariants():
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "autoclip_vn" / "studio" / "static" / "index.html").read_text(encoding="utf-8")
+
+    # 1. #int_card tồn tại ngoài #settings_core_wrap và đứng ngay phía trên #wh_card
+    pos_core = html.index('id="settings_core_wrap"')
+    pos_rg = html.index('id="rg_card"')
+    pos_int = html.index('id="int_card"')
+    pos_wh = html.index('id="wh_card"')
+    assert pos_core < pos_rg < pos_int < pos_wh
+
+    # 2. Không có script/link external http(s)://
+    assert not re.search(r"<(?:script|link)\b[^>]+(?:src|href)\s*=\s*['\"]https?://", html, re.I)
+
+    # 3. Giữ nguyên đúng 2 thẻ <script>
+    script_tags = re.findall(r"<script\b[^>]*>", html, re.I)
+    assert len(script_tags) == 2
+
+    # 4. postMessage kiểm tra origin khớp window.location.origin và xử lý autoclip-oauth-done
+    assert "autoclip-oauth-done" in html
+    assert "window.location.origin" in html
+
+    # 5. Mảng SF KHÔNG được chứa automation
+    m_sf = re.search(r"const SF\s*=\s*\[([^\n]+)\];", html)
+    assert m_sf is not None
+    assert "automation" not in m_sf.group(1)
+
+    # 6. Có responsive CSS cho #int_card trong @media(max-width:640px)
+    m_640 = re.search(r"@media\(max-width:640px\)\{(.*?)\n\}", html, re.S)
+    assert m_640 is not None
+    assert "#int_card" in m_640.group(1)
+
+
+
 
