@@ -687,3 +687,283 @@ def test_sheets_logger_raw_mapping_autocreate_and_errors(int_env: Path):
         )
     assert exc_429.value.permanent is False
     assert exc_429.value.status_code == 429
+
+
+@pytest.fixture()
+def int_db_env(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from autoclip_vn.studio import db
+
+    monkeypatch.setattr(db, "_conn", None)
+    yield int_env
+    if db._conn is not None:
+        try:
+            db._conn.close()
+        finally:
+            db._conn = None
+
+
+def test_jobs_service_validation_and_custom_validator(int_db_env: Path):
+    from autoclip_vn.studio import db, jobs_service
+
+    with pytest.raises(jobs_service.JobValidationError) as exc_empty:
+        jobs_service.create_jobs_payload("chorus", ["  "])
+    assert exc_empty.value.status_code == 400
+
+    with pytest.raises(jobs_service.JobValidationError) as exc_remote_empty:
+        jobs_service.create_jobs_payload("chorus", [], restrict_remote_sources=True)
+    assert exc_remote_empty.value.status_code == 422
+
+    # Custom source_validator (như validate_telegram_source) được áp dụng cho cả source lẫn source_b
+    seen: list[str] = []
+
+    def only_yt(src: str) -> str:
+        seen.append(src)
+        if not src.startswith("ytsearch1:"):
+            raise ValueError("chỉ cho phép ytsearch1")
+        return src
+
+    res = jobs_service.create_jobs_payload(
+        "chorus",
+        ["ytsearch1:son tung"],
+        {"brand": "Kênh Test"},
+        source_validator=only_yt,
+    )
+    assert len(res["ids"]) == 1
+    assert seen == ["ytsearch1:son tung"]
+    job = db.get(res["ids"][0])
+    assert job is not None
+    assert job["source"] == "ytsearch1:son tung"
+
+    with pytest.raises(jobs_service.JobValidationError) as exc_bad_src:
+        jobs_service.create_jobs_payload(
+            "chorus",
+            ["/etc/passwd"],
+            source_validator=only_yt,
+        )
+    assert exc_bad_src.value.status_code == 422
+
+
+def test_enqueue_event_hooks_outbox_inside_transaction_with_zero_webhooks(
+    int_db_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from autoclip_vn import webhooks
+    from autoclip_vn.integrations import outbox
+    from autoclip_vn.studio import db
+
+    sid = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+
+    # Mặc định cả Telegram và Sheets đều tắt -> không chèn automation_outbox
+    with db.transaction() as c:
+        ids_off = webhooks.enqueue_event("job.done", {"job_id": 1, "status": "done"}, conn=c, now=100.0)
+    assert ids_off == []
+    assert db.conn().execute("SELECT COUNT(*) FROM automation_outbox").fetchone()[0] == 0
+
+    # Bật Sheets (không có bất kỳ webhook nào trong bảng webhooks) -> chèn 1 dòng pending
+    settings.save(
+        {
+            "automation": {
+                "google_sheets_enabled": True,
+                "google_sheets_id": sid,
+                "telegram_enabled": True,
+                "telegram_chat_ids": "5828613954",
+                "telegram_notify_events": "job.done,post.published",
+            }
+        }
+    )
+    with db.transaction() as c:
+        ids_on = webhooks.enqueue_event("job.done", {"job_id": 1, "status": "done"}, conn=c, now=200.0)
+    assert ids_on == []
+    rows = db.conn().execute("SELECT * FROM automation_outbox ORDER BY id ASC").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "pending"
+    assert rows[0]["event"] == "job.done"
+    targets = json.loads(rows[0]["targets_json"])
+    assert targets == {"telegram_chats": {"5828613954": "pending"}, "sheets": "pending"}
+
+    # Sự kiện không nằm trong telegram_notify_events -> chỉ bật sheets, telegram_chats rỗng
+    with db.transaction() as c:
+        ids_filtered = webhooks.enqueue_event("job.failed", {"job_id": 2, "status": "failed"}, conn=c, now=210.0)
+    assert ids_filtered == []
+    rows2 = db.conn().execute("SELECT * FROM automation_outbox ORDER BY id ASC").fetchall()
+    assert len(rows2) == 2
+    targets2 = json.loads(rows2[1]["targets_json"])
+    assert targets2 == {"telegram_chats": {}, "sheets": "pending"}
+
+    # Khi settings.corrupt() là True -> bỏ qua an toàn, không chèn dòng và không rollback transaction gốc
+    monkeypatch.setattr(settings, "_corrupt", True)
+    with db.transaction() as c:
+        ids_corrupt = webhooks.enqueue_event("job.done", {"job_id": 3, "status": "done"}, conn=c, now=220.0)
+    assert ids_corrupt == []
+    assert db.conn().execute("SELECT COUNT(*) FROM automation_outbox").fetchone()[0] == 2
+    monkeypatch.setattr(settings, "_corrupt", False)
+
+    # Trực tiếp outbox.enqueue_from_tx với sự kiện ngoài WEBHOOK_EVENTS -> bỏ qua
+    with db.transaction() as c:
+        assert outbox.enqueue_from_tx(c, "invalid.event", {"x": 1}, 230.0) is None
+    assert db.conn().execute("SELECT COUNT(*) FROM automation_outbox").fetchone()[0] == 2
+
+
+def test_outbox_isolates_sheets_failure_and_per_chat_id(int_db_env: Path):
+    import httpx
+    from autoclip_vn import webhooks
+    from autoclip_vn.integrations import outbox
+    from autoclip_vn.studio import db
+
+    sid = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    pub_secrets.replace_secret(
+        "youtube",
+        {
+            "client_id": "cid-outbox",
+            "client_secret": "GOCSPX-outbox-sec-99",
+            "refresh_token": "1//outbox-rtok-0123456789",
+            "scopes": "https://www.googleapis.com/auth/spreadsheets",
+        },
+    )
+    pub_secrets.save_integration_secret(
+        "telegram",
+        {"bot_token": "123456:ABCdefGHIjklMNOpqrsTUVwxyz1234", "bot_username": "AutoClipVNBot"},
+    )
+    settings.save(
+        {
+            "automation": {
+                "google_sheets_enabled": True,
+                "google_sheets_id": sid,
+                "telegram_enabled": True,
+                "telegram_chat_ids": "1001,1002",
+                "telegram_notify_events": "*",
+            }
+        }
+    )
+
+    with db.transaction() as c:
+        webhooks.enqueue_event(
+            "job.done",
+            {"job_id": 42, "kind": "chorus", "title": "Bài hát Test", "status": "done"},
+            conn=c,
+            now=1000.0,
+        )
+
+    tg_calls: list[tuple[str, str]] = []
+    chat2_fail = True
+
+    class TransientTelegramError(RuntimeError):
+        permanent = False
+
+    def fake_tg_sender(token: str, chat_id: str, text: str) -> None:
+        assert token == "123456:ABCdefGHIjklMNOpqrsTUVwxyz1234"
+        assert "Bài hát Test" in text
+        tg_calls.append((chat_id, text))
+        if chat_id == "1002" and chat2_fail:
+            raise TransientTelegramError("HTTP 503 Service Unavailable")
+
+    sheets_calls = 0
+
+    def sheets_403_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal sheets_calls
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "ya29-outbox-tok"})
+        sheets_calls += 1
+        return httpx.Response(403, json={"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "Forbidden"}})
+
+    sheets_tr = httpx.MockTransport(sheets_403_handler)
+
+    # Lần 1 (t=1000.0): chat 1001 done, chat 1002 transient (pending), Sheets 403 permanent (failed)
+    claimed_1 = outbox.claim_due_outbox(now=1000.0)
+    assert len(claimed_1) == 1
+    res_1 = outbox.dispatch_outbox_item(
+        claimed_1[0],
+        now=1000.0,
+        tg_sender=fake_tg_sender,
+        sheets_transport=sheets_tr,
+    )
+    assert res_1["status"] == "pending"
+    assert res_1["attempts"] == 1
+    assert res_1["next_attempt_at"] == pytest.approx(1005.0)
+    assert res_1["targets"] == {
+        "telegram_chats": {"1001": "done", "1002": "pending"},
+        "sheets": "failed",
+    }
+    assert sheets_calls == 1
+    assert [c[0] for c in tg_calls] == ["1001", "1002"]
+
+    # Chưa tới backoff 5s -> không claim được
+    assert outbox.claim_due_outbox(now=1004.9) == []
+
+    # Lần 2 (t=1005.0): chat 1002 vẫn 503 -> backoff bước 2 là 30s (1035.0), không gọi lại 1001 hay Sheets
+    claimed_2 = outbox.claim_due_outbox(now=1005.0)
+    assert len(claimed_2) == 1
+    res_2 = outbox.dispatch_outbox_item(
+        claimed_2[0],
+        now=1005.0,
+        tg_sender=fake_tg_sender,
+        sheets_transport=sheets_tr,
+    )
+    assert res_2["status"] == "pending"
+    assert res_2["attempts"] == 2
+    assert res_2["next_attempt_at"] == pytest.approx(1035.0)
+    assert sheets_calls == 1
+    assert [c[0] for c in tg_calls] == ["1001", "1002", "1002"]
+
+    # Lần 3 (t=1035.0): chat 1002 thành công -> dòng hoàn tất "done", KHÔNG gửi trùng 1001 và KHÔNG retry Sheets
+    chat2_fail = False
+    assert outbox.claim_due_outbox(now=1034.0) == []
+    claimed_3 = outbox.claim_due_outbox(now=1035.0)
+    assert len(claimed_3) == 1
+    res_3 = outbox.dispatch_outbox_item(
+        claimed_3[0],
+        now=1035.0,
+        tg_sender=fake_tg_sender,
+        sheets_transport=sheets_tr,
+    )
+    assert res_3["status"] == "done"
+    assert res_3["attempts"] == 3
+    assert res_3["finished_at"] == pytest.approx(1035.0)
+    assert res_3["targets"] == {
+        "telegram_chats": {"1001": "done", "1002": "done"},
+        "sheets": "failed",
+    }
+    assert sheets_calls == 1
+    assert [c[0] for c in tg_calls] == ["1001", "1002", "1002", "1002"]
+
+
+def test_outbox_reset_stale_processing_and_prune(int_db_env: Path):
+    from autoclip_vn.integrations import outbox
+    from autoclip_vn.studio import db
+
+    outbox.set_state("telegram_last_update_id", "999", now=100.0)
+    assert outbox.get_state("telegram_last_update_id") == "999"
+    assert outbox.get_state("missing_key") == ""
+
+    now = 1_000_000.0
+    old_ts = now - (8 * 86400.0)
+    with db.transaction() as c:
+        c.execute(
+            "INSERT INTO automation_outbox "
+            "(delivery_uuid, event, payload_json, targets_json, status, attempts, max_attempts, "
+            "next_attempt_at, last_error, created_at, finished_at) "
+            "VALUES "
+            "('u-proc', 'job.done', '{}', '{\"telegram_chats\":{},\"sheets\":\"pending\"}', 'processing', 0, 3, ?, '', ?, NULL),"
+            "('u-old-done', 'job.done', '{}', '{}', 'done', 1, 3, ?, '', ?, ?),"
+            "('u-old-dead', 'job.failed', '{}', '{}', 'dead', 3, 3, ?, 'err', ?, ?),"
+            "('u-fresh-done', 'job.done', '{}', '{}', 'done', 1, 3, ?, '', ?, ?)",
+            (now, now, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts, now, now, now),
+        )
+
+    reset_count = outbox.reset_stale_processing()
+    assert reset_count == 1
+    row_proc = db.conn().execute("SELECT status FROM automation_outbox WHERE delivery_uuid='u-proc'").fetchone()
+    assert row_proc is not None and row_proc["status"] == "pending"
+
+    pruned = outbox.prune_old_outbox(now=now)
+    assert pruned == 2
+    remaining = {
+        r["delivery_uuid"]
+        for r in db.conn().execute("SELECT delivery_uuid FROM automation_outbox").fetchall()
+    }
+    assert remaining == {"u-proc", "u-fresh-done"}
+
+    summary = outbox.outbox_summary()
+    assert summary["pending"] == 1
+    assert summary["done"] == 1
+    assert summary["dead"] == 0

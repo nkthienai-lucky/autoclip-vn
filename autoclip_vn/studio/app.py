@@ -33,9 +33,14 @@ from ..config import ROOT
 from ..editing import EditError, plan_to_doc
 from ..models import EditPlan
 from . import db, drafts
+from .jobs_service import (
+    JobValidationError,
+    check_remote_source as _check_remote_source,
+    create_jobs_payload as _service_create_jobs_payload,
+)
 from ..concepts import registry
-from .validate import (check_renderable, check_source, clean_edits, clean_export, clean_notcao_edits,
-                       clean_notcao_state, clean_options, clean_ratios, clean_state)
+from .validate import (check_renderable, clean_edits, clean_export, clean_notcao_edits,
+                       clean_notcao_state, clean_ratios, clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
 from ..discover import service as discover_service, store as discover_store
 from ..discover.rank import Filters, MAX_DUR, MIN_DUR, PER_QUERY
@@ -587,23 +592,6 @@ def concepts():
     return [registry.to_public(c) for c in registry.all_concepts()]
 
 
-_YTSEARCH_RE = re.compile(r"^ytsearch([1-5]):.{1,200}$", re.S)
-_HTTP_URL_RE = re.compile(r"^https?://\S{3,2000}$")
-
-
-def _check_remote_source(src: str) -> str:
-    """Chặn đường dẫn đĩa tuỳ ý khi tạo job qua webhook: chỉ nhận ytsearch1..5, URL hợp lệ (SSRF) hoặc tệp trong uploads."""
-    if _YTSEARCH_RE.match(src):
-        return src
-    if _HTTP_URL_RE.match(src):
-        return webhooks.validate_webhook_url(src, max_length=2000)
-    uploads_dir = (settings.DATA / "uploads").resolve()
-    resolved = Path(src).resolve()
-    if resolved == uploads_dir or not resolved.is_relative_to(uploads_dir) or not resolved.is_file():
-        raise ValueError(f"Nguồn từ webhook chỉ cho phép ytsearch1..5, URL http(s) hợp lệ hoặc tệp trong uploads: {src[:80]}")
-    return str(resolved)
-
-
 def _create_jobs_payload(
     kind: str,
     sources_raw: list[str],
@@ -612,26 +600,15 @@ def _create_jobs_payload(
     restrict_remote_sources: bool = False,
 ) -> dict:
     try:
-        sources = [check_source(x) for x in sources_raw if x.strip()]
-        if restrict_remote_sources:
-            sources = [_check_remote_source(s) for s in sources]
-        opts = clean_options(kind, options or {}, sources)
-        if restrict_remote_sources and "source_b" in opts:
-            opts["source_b"] = _check_remote_source(opts["source_b"])
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    if not sources:
-        raise HTTPException(422 if restrict_remote_sources else 400, "Chưa có nguồn")
-    if len(sources) > 50:
-        raise HTTPException(400, "Tối đa 50 nguồn mỗi lần")
-    b = settings.load()["brand"]
-    if kind != "analyze":
-        opts.setdefault("brand", b["name"])
-    if kind in ("chorus", "single"):
-        opts.setdefault("tagline", b["tagline"])
-    batch = uuid.uuid4().hex[:8] if len(sources) > 1 else ""
-    ids = [db.create(kind, s, opts, batch=batch) for s in sources]
-    return {"ids": ids, "batch": batch}
+        return _service_create_jobs_payload(
+            kind,
+            sources_raw,
+            options,
+            restrict_remote_sources=restrict_remote_sources,
+            source_validator=_check_remote_source if restrict_remote_sources else None,
+        )
+    except JobValidationError as e:
+        raise HTTPException(e.status_code, str(e)) from e
 
 
 @app.post("/api/jobs")

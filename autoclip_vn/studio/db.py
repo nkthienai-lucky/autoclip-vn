@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import settings
 from ..discover.store import ensure_schema as _ensure_discover_schema
+from ..integrations.outbox import ensure_schema as _ensure_outbox_schema
 from ..publish.store import ensure_schema as _ensure_publish_schema
 from ..sched import ensure_schema as _ensure_sched_schema
 from ..webhooks.store import ensure_schema as _ensure_webhooks_schema
@@ -83,6 +84,7 @@ def conn() -> sqlite3.Connection:
                 _ensure_discover_schema(c)
                 _ensure_publish_schema(c)
                 _ensure_webhooks_schema(c)
+                _ensure_outbox_schema(c)
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
                 for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
                                  ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng

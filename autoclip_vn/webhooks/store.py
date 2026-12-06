@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import sqlite3
 import time
@@ -12,6 +13,8 @@ from typing import Any
 
 from .security import redact_all, truncate_redacted
 from .ssrf import validate_webhook_url
+
+_LOG = logging.getLogger(__name__)
 
 WEBHOOK_EVENTS: tuple[str, ...] = (
     "job.done",
@@ -340,6 +343,12 @@ def enqueue_event(
                 ),
             )
             inserted_ids.append(int(cur.lastrowid))
+        try:
+            from ..integrations import outbox as _outbox
+
+            _outbox.enqueue_from_tx(c, event, clean_data, ts)
+        except Exception:  # noqa: BLE001
+            _LOG.warning("Không thể đưa sự kiện %s vào automation_outbox", event, exc_info=True)
         return inserted_ids
 
     if conn is not None:
