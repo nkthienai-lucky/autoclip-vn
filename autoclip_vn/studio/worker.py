@@ -16,6 +16,7 @@ import traceback
 
 from .. import settings, webhooks
 from ..config import ROOT
+from ..integrations import integration_manager
 from ..publish import store as pub_store
 from ..sched import LeaseClient
 from . import db
@@ -73,26 +74,33 @@ class Worker:
 
     def start(self) -> None:
         self._acquire_instance_lock()
-        self._stop.clear()
-        db.reset_orphans()
-        webhooks.reset_stale_delivering()
-        webhooks.clear_stale_in_progress()
-        now = time.time()
-        with db.transaction() as conn:
-            for post in pub_store.recover_stale_publishing(conn=conn):
-                webhooks.enqueue_event(
-                    "post.failed",
-                    webhooks.build_post_data(post),
-                    conn=conn,
-                    now=now,
-                )
-        self._wh_inflight = set()
-        self._wh_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wh-dispatch")
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="job-worker")
-        self._thread.start()
+        integration_manager.start()
+        try:
+            self._stop.clear()
+            db.reset_orphans()
+            webhooks.reset_stale_delivering()
+            webhooks.clear_stale_in_progress()
+            now = time.time()
+            with db.transaction() as conn:
+                for post in pub_store.recover_stale_publishing(conn=conn):
+                    webhooks.enqueue_event(
+                        "post.failed",
+                        webhooks.build_post_data(post),
+                        conn=conn,
+                        now=now,
+                    )
+            integration_manager.notify_outbox()
+            self._wh_inflight = set()
+            self._wh_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wh-dispatch")
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="job-worker")
+            self._thread.start()
+        except BaseException:
+            integration_manager.stop()
+            raise
 
     def stop(self) -> None:
         self._stop.set()
+        integration_manager.stop()
         for jid in list(self.procs):
             self.cancel(jid)
         if self._thread is not None and self._thread is not threading.current_thread():
@@ -131,6 +139,7 @@ class Worker:
                     canceled_ok = True
                     _enqueue_job_event(c, job_id, "job.canceled", now)
             if canceled_ok:
+                integration_manager.notify_outbox()
                 return True
             return self.cancel(job_id) if job_id in self.procs else False
         return False
@@ -211,6 +220,7 @@ class Worker:
                     (err_msg, now, jid),
                 )
                 _enqueue_job_event(c, jid, "job.failed", now)
+            integration_manager.notify_outbox()
             return False
         self.procs[jid] = proc
         db.update(jid, pid=proc.pid)
@@ -297,5 +307,6 @@ class Worker:
                     sets = ",".join(f"{k}=?" for k in fields)
                     c.execute(f"UPDATE jobs SET {sets} WHERE id=?", (*fields.values(), jid))
                     _enqueue_job_event(c, jid, event_name, now)
+                integration_manager.notify_outbox()
             except Exception:  # noqa: BLE001
                 traceback.print_exc()

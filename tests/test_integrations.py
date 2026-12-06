@@ -1432,3 +1432,437 @@ def test_telegram_commands_allowlist_and_ssrf_source_blocking(int_db_env: Path, 
     assert telegram_bot.disconnect_bot() is True
     assert pub_secrets.get_integration_secret("telegram") == {}
     assert settings.load()["automation"]["telegram_enabled"] is False
+
+
+def test_scheduler_auto_publish_respects_copyright_and_due_now(
+    int_db_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from autoclip_vn.integrations import outbox, scheduler
+    from autoclip_vn.publish import service as pub_service, store as pub_store
+    from autoclip_vn.studio import db
+
+    out_dir = int_db_env.parent / "sched_pub_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42SCHED")
+
+    jid = db.create("chorus", "https://youtube.com/watch?v=sched1", {}, out_dir=str(out_dir))
+    db.update(jid, status="done", title="Bài test scheduler", out_dir=str(out_dir))
+
+    now_ts = 1_750_000_000.0
+
+    # 1. Bài lỗi (ví dụ job bị xoá video) đến hạn + đã duyệt để kiểm tra cô lập lỗi không làm chết vòng lặp
+    bad_out = int_db_env.parent / "sched_bad_out"
+    bad_out.mkdir(parents=True, exist_ok=True)
+    (bad_out / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42BAD")
+    jid_bad = db.create("chorus", "https://youtube.com/watch?v=schedbad", {}, out_dir=str(bad_out))
+    db.update(jid_bad, status="done", title="Bài lỗi video", out_dir=str(bad_out))
+    p_err = pub_service.create_post(jid_bad, platform="export", title="Due Error", scheduled_at=now_ts - 120)
+    pub_service.approve_post(p_err["id"], copyright_ack=True)
+    # Xoá video.mp4 sau khi tạo post để gây lỗi ValueError/PublishError khi đăng
+    (bad_out / "video.mp4").unlink()
+
+    # 2. Bài hợp lệ đến hạn (đã duyệt + copyright_ack=True)
+    p_due_ok = pub_service.create_post(jid, platform="export", title="Due OK", scheduled_at=now_ts - 60)
+    pub_service.approve_post(p_due_ok["id"], copyright_ack=True)
+
+    # 3. Bài đến hạn nhưng THIẾU copyright_ack (ép status='scheduled' trực tiếp trong DB)
+    p_no_ack = pub_service.create_post(jid, platform="export", title="Due No Ack", scheduled_at=now_ts - 30)
+    with db.transaction() as c:
+        c.execute("UPDATE posts SET status='scheduled', copyright_ack=0, approved_at=NULL WHERE id=?", (p_no_ack["id"],))
+
+    # 4. Bài hẹn trong tương lai (đã duyệt)
+    p_future = pub_service.create_post(jid, platform="export", title="Future OK", scheduled_at=now_ts + 3600)
+    pub_service.approve_post(p_future["id"], copyright_ack=True)
+
+    seen_calls: list[tuple[int, float | None]] = []
+    orig_publish_post = pub_service.publish_post
+
+    def spy_publish_post(pid: int, **kw):
+        seen_calls.append((pid, kw.get("require_due_now")))
+        return orig_publish_post(pid, **kw)
+
+    monkeypatch.setattr(pub_service, "publish_post", spy_publish_post)
+
+    res = scheduler.run_publish_due(now=now_ts)
+    assert res["ok"] is True
+    assert res["published"] == 1
+    assert res["published_ids"] == [p_due_ok["id"]]
+    assert any(e["post_id"] == p_err["id"] for e in res["errors"])
+
+    # Bắt buộc truyền require_due_now=now_ts cho bài được thử đăng
+    assert (p_due_ok["id"], now_ts) in seen_calls
+    assert all(req_now == now_ts for _, req_now in seen_calls)
+    assert p_no_ack["id"] not in [pid for pid, _ in seen_calls]
+    assert p_future["id"] not in [pid for pid, _ in seen_calls]
+
+    assert pub_store.get_post(p_due_ok["id"])["status"] == "published"  # type: ignore[index]
+    assert pub_store.get_post(p_no_ack["id"])["status"] == "scheduled"  # type: ignore[index]
+    assert pub_store.get_post(p_future["id"])["status"] == "scheduled"  # type: ignore[index]
+    assert outbox.get_state("scheduler_last_publish_check") == str(now_ts)
+
+
+def test_scheduler_daily_discover_once_per_local_day_and_exact_signature(
+    int_db_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import datetime
+    import httpx
+    from autoclip_vn.discover import search as disc_search, service as disc_service
+    from autoclip_vn.integrations import outbox, scheduler
+
+    fake_token = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    pub_secrets.save_integration_secret("telegram", {"bot_token": fake_token, "bot_username": "AutoClipBot"})
+    settings.save(
+        {
+            "automation": {
+                "telegram_enabled": True,
+                "telegram_chat_ids": "5828613954",
+                "daily_discover_enabled": True,
+                "daily_discover_hour": 0,
+                "daily_discover_minute": 0,
+                "daily_discover_topic": "nhạc ballad",
+            }
+        }
+    )
+
+    sent_msgs: list[dict] = []
+
+    def tg_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/sendMessage"):
+            sent_msgs.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        return httpx.Response(404)
+
+    tg_tr = httpx.MockTransport(tg_handler)
+    stop_ev = threading.Event()
+    discover_calls: list[dict] = []
+    next_status = {"value": "failed"}
+
+    def fake_discover(**kwargs):
+        discover_calls.append(kwargs)
+        assert "limit" not in kwargs
+        assert set(kwargs.keys()) == {"topic", "searcher", "sleep"}
+        assert kwargs["topic"] == "nhạc ballad"
+        assert isinstance(kwargs["searcher"], disc_search.YtDlpSearcher)
+        assert kwargs["sleep"] == stop_ev.wait
+
+        if next_status["value"] != "done":
+            return {"id": 1, "status": "failed", "candidates": [], "warnings": [], "errors": []}
+
+        cands = [
+            {
+                "id": i,
+                "title": f"Pending Song {i}",
+                "url": f"https://youtube.com/watch?v=p{i}",
+                "score": 90 - i,
+                "status": "pending",
+            }
+            for i in range(1, 11)
+        ] + [
+            {
+                "id": 99,
+                "title": "Rejected Song Should Not Appear",
+                "url": "https://youtube.com/watch?v=rej99",
+                "score": 10,
+                "status": "rejected",
+            }
+        ]
+        return {"id": 2, "status": "done", "candidates": cands, "warnings": [], "errors": []}
+
+    monkeypatch.setattr(disc_service, "discover", fake_discover)
+
+    # 1. status != "done" KHÔNG được đánh dấu hoàn thành ngày hôm nay
+    res_fail = scheduler.run_daily_discover(stop_event=stop_ev, tg_transport=tg_tr)
+    assert res_fail["status"] == "failed"
+    assert outbox.get_state("daily_discover_last_date") == ""
+    assert len(discover_calls) == 1
+    assert len(sent_msgs) == 0
+
+    # 2. Lần chạy thành công -> lưu daily_discover_last_date = today và gửi tối đa 8 candidate pending qua Telegram
+    next_status["value"] = "done"
+    res_ok = scheduler.run_daily_discover(stop_event=stop_ev, tg_transport=tg_tr)
+    today_local = datetime.now().strftime("%Y-%m-%d")
+    assert res_ok["status"] == "done"
+    assert res_ok["pending_count"] == 10
+    assert res_ok["notified_count"] == 8
+    assert outbox.get_state("daily_discover_last_date") == today_local
+    assert len(discover_calls) == 2
+    assert len(sent_msgs) == 1
+    msg_text = sent_msgs[0]["text"]
+    assert "parse_mode" not in sent_msgs[0]
+    assert len(msg_text) <= 3900
+    assert "Pending Song 1" in msg_text
+    assert "Pending Song 8" in msg_text
+    assert "Pending Song 9" not in msg_text
+    assert "Rejected Song Should Not Appear" not in msg_text
+
+    # 3. Tick thứ 2 trong cùng ngày local -> bỏ qua discovery
+    res_skip = scheduler.run_daily_discover(stop_event=stop_ev, tg_transport=tg_tr)
+    assert res_skip["skipped"] is True
+    assert res_skip["reason"] == "already_ran_today"
+    assert len(discover_calls) == 2
+
+    # 4. force=True (cho /scheduler/run-now) chạy ngay dù đã chạy trong ngày
+    res_force = scheduler.run_daily_discover(force=True, stop_event=stop_ev, tg_transport=tg_tr)
+    assert res_force["status"] == "done"
+    assert len(discover_calls) == 3
+    assert len(sent_msgs) == 2
+
+
+def test_integration_manager_zero_idle_threads_and_clean_sync(
+    int_db_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import time
+    from autoclip_vn.integrations import outbox, scheduler, telegram_bot
+    from autoclip_vn.integrations.manager import IntegrationManager
+
+    managed_names = {"telegram-poller", "automation-outbox", "automation-scheduler"}
+
+    def active_managed_threads() -> set[str]:
+        return {t.name for t in threading.enumerate() if t.is_alive() and t.name in managed_names}
+
+    mgr = IntegrationManager()
+    mgr._outbox_interval = 5.0
+    mgr._scheduler_interval = 5.0
+
+    # 1. Trước khi start(): sync_with_settings() là hoàn toàn no-op kể cả khi mọi cờ đều True
+    fake_token = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    sid = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    pub_secrets.save_integration_secret("telegram", {"bot_token": fake_token, "bot_username": "AutoClipBot"})
+    settings.save(
+        {
+            "automation": {
+                "telegram_enabled": True,
+                "telegram_chat_ids": "5828613954",
+                "google_sheets_enabled": True,
+                "google_sheets_id": sid,
+                "auto_publish_enabled": True,
+                "daily_discover_enabled": True,
+            }
+        }
+    )
+    mgr.sync_with_settings()
+    assert active_managed_threads() == set()
+
+    # 2. Tắt tất cả cờ rồi start() -> 0 luồng nền được spawn, reset_stale_processing() được gọi
+    settings.save(
+        {
+            "automation": {
+                "telegram_enabled": False,
+                "google_sheets_enabled": False,
+                "auto_publish_enabled": False,
+                "daily_discover_enabled": False,
+            }
+        }
+    )
+    stale_calls: list[int] = []
+    orig_reset_stale = outbox.reset_stale_processing
+
+    def spy_reset_stale() -> int:
+        n = orig_reset_stale()
+        stale_calls.append(n)
+        return n
+
+    monkeypatch.setattr(outbox, "reset_stale_processing", spy_reset_stale)
+
+    mgr.start()
+    try:
+        assert len(stale_calls) == 1
+        assert active_managed_threads() == set()
+
+        # 3. Chỉ bật google_sheets_enabled -> chỉ chạy automation-outbox
+        outbox_ticks = threading.Event()
+        monkeypatch.setattr(outbox, "dispatch_due_outbox", lambda limit=5, **kw: (outbox_ticks.set(), 0)[1])
+        settings.save({"automation": {"google_sheets_enabled": True, "google_sheets_id": sid}})
+        mgr.sync_with_settings()
+        assert outbox_ticks.wait(timeout=2.0)
+        assert active_managed_threads() == {"automation-outbox"}
+
+        # notify_outbox() đánh thức luồng ngay
+        outbox_ticks.clear()
+        mgr.notify_outbox()
+        assert outbox_ticks.wait(timeout=1.0)
+
+        # 4. Bật thêm auto_publish_enabled -> chạy thêm automation-scheduler
+        sched_ticks = threading.Event()
+        monkeypatch.setattr(scheduler, "run_tick", lambda stop_event=None: (sched_ticks.set(), {"ok": True})[1])
+        settings.save({"automation": {"auto_publish_enabled": True}})
+        mgr.sync_with_settings()
+        assert sched_ticks.wait(timeout=2.0)
+        assert active_managed_threads() == {"automation-outbox", "automation-scheduler"}
+
+        # 5. Bật telegram_enabled -> chạy thêm telegram-poller (gọi deleteWebhook 1 lần, poll_once)
+        del_calls: list[bool] = []
+        poll_seen = threading.Event()
+
+        def fake_del_wh(tok: str, *, drop_pending_updates: bool = False, **kw) -> bool:
+            del_calls.append(drop_pending_updates)
+            return True
+
+        def fake_poll_once(tok: str, **kw) -> int:
+            poll_seen.set()
+            raise telegram_bot.TelegramApiError("Telegram API lỗi (409): Conflict: terminated by other getUpdates", permanent=False, status_code=409)
+
+        monkeypatch.setattr(telegram_bot, "delete_webhook", fake_del_wh)
+        monkeypatch.setattr(telegram_bot, "poll_once", fake_poll_once)
+
+        settings.save({"automation": {"telegram_enabled": True}})
+        mgr.sync_with_settings()
+        assert poll_seen.wait(timeout=2.0)
+        assert del_calls == [False]
+        assert active_managed_threads() == managed_names
+
+        # Đợi ngắn để last_error cập nhật 409 Conflict
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if "409" in mgr.status()["telegram"]["last_error"]:
+                break
+            time.sleep(0.02)
+        assert "409" in mgr.status()["telegram"]["last_error"]
+
+        # 6. Tắt telegram_enabled + auto_publish_enabled -> thu hồi đúng 2 luồng đó
+        settings.save({"automation": {"telegram_enabled": False, "auto_publish_enabled": False}})
+        mgr.sync_with_settings()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if active_managed_threads() == {"automation-outbox"}:
+                break
+            time.sleep(0.02)
+        assert active_managed_threads() == {"automation-outbox"}
+    finally:
+        mgr.stop()
+
+    assert active_managed_threads() == set()
+    # Sau stop(), sync_with_settings() lại là no-op
+    settings.save({"automation": {"auto_publish_enabled": True}})
+    mgr.sync_with_settings()
+    assert active_managed_threads() == set()
+
+
+def test_scheduler_tick_interval_and_worker_integration_lifecycle(
+    int_db_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import datetime
+    from autoclip_vn import integrations
+    from autoclip_vn.integrations import outbox, scheduler, telegram_bot
+    from autoclip_vn.integrations.manager import IntegrationManager
+    from autoclip_vn.studio import worker as worker_mod
+
+    # 1. Re-exports từ autoclip_vn.integrations hoạt động đầy đủ
+    assert integrations.integration_manager is not None
+    assert callable(integrations.run_tick)
+    assert callable(integrations.run_publish_due)
+    assert callable(integrations.run_daily_discover)
+    assert callable(integrations.scheduler_status)
+
+    # 2. run_tick() tôn trọng auto_publish_interval_min và daily_discover_hour/minute
+    settings.save(
+        {
+            "automation": {
+                "auto_publish_enabled": True,
+                "auto_publish_interval_min": 10,
+                "daily_discover_enabled": True,
+                "daily_discover_hour": 23,
+                "daily_discover_minute": 59,
+                "daily_discover_topic": "nhạc chill",
+            }
+        }
+    )
+
+    class _EarlyMorning:
+        @classmethod
+        def now(cls):
+            return datetime(2026, 12, 6, 6, 30, 0)
+
+    monkeypatch.setattr(scheduler, "datetime", _EarlyMorning)
+
+    pub_calls: list[float] = []
+    monkeypatch.setattr(
+        scheduler,
+        "_run_publish_due_impl",
+        lambda *, now=None, limit=20: (pub_calls.append(float(now or 0.0)), {"ok": True, "published": 0})[1],
+    )
+    monkeypatch.setattr(scheduler.time, "time", lambda: 1_800_000_000.0)
+    outbox.set_state("scheduler_last_publish_check", str(1_800_000_000.0 - 700.0))
+
+    tick1 = scheduler.run_tick()
+    assert len(pub_calls) == 1
+    assert tick1["daily_discover"]["skipped"] is True
+    assert tick1["daily_discover"]["reason"] == "before_schedule_time"
+
+    # Tick ngay sau đó (< 10 phút) phải bỏ qua publish_due
+    outbox.set_state("scheduler_last_publish_check", str(1_800_000_000.0))
+    monkeypatch.setattr(scheduler.time, "time", lambda: 1_800_000_120.0)
+    tick2 = scheduler.run_tick()
+    assert tick2["publish_due"] is None
+    assert len(pub_calls) == 1
+
+    # 3. Kiểm tra generation_id chống poller cũ ghi đè + backoff 2s..30s
+    mgr = IntegrationManager()
+    wait_calls: list[float] = []
+    orig_wait = threading.Event.wait
+
+    def record_wait(ev_self: threading.Event, timeout: float | None = None) -> bool:
+        if timeout is not None and timeout >= 2.0:
+            wait_calls.append(float(timeout))
+        return orig_wait(ev_self, 0.005 if (timeout is not None and timeout >= 2.0) else timeout)
+
+    # Trực tiếp test _telegram_loop với stop sau 6 lần lỗi để kiểm tra backoff 2 -> 4 -> 8 -> 16 -> 30 -> 30
+    tok1 = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    mgr._started = True
+    mgr._tg_gen = 1
+    ev_stop = threading.Event()
+    poll_count = {"n": 0}
+
+    def err_poll(tok: str, **kw) -> int:
+        poll_count["n"] += 1
+        if poll_count["n"] >= 7:
+            ev_stop.set()
+        raise telegram_bot.TelegramApiError("timeout", permanent=False, status_code=0)
+
+    monkeypatch.setattr(telegram_bot, "delete_webhook", lambda *a, **kw: True)
+    monkeypatch.setattr(telegram_bot, "poll_once", err_poll)
+    monkeypatch.setattr(threading.Event, "wait", record_wait)
+
+    mgr._telegram_loop(1, ev_stop, tok1, "TestBot")
+    assert wait_calls[:6] == [2.0, 4.0, 8.0, 16.0, 30.0, 30.0]
+
+    # Nếu generation bị nâng (superseded), poller cũ KHÔNG được ghi đè _tg_last_error
+    mgr._tg_gen = 2
+    ev_superseded = threading.Event()
+
+    def superseded_poll(tok: str, **kw) -> int:
+        mgr._tg_gen = 3
+        mgr._tg_last_error = "new_gen_clean"
+        raise telegram_bot.TelegramApiError("old_gen_error", permanent=False, status_code=500)
+
+    monkeypatch.setattr(telegram_bot, "poll_once", superseded_poll)
+    mgr._telegram_loop(2, ev_superseded, tok1, "TestBot")
+    assert mgr._tg_last_error == "new_gen_clean"
+    mgr._started = False
+
+    # 4. Worker.start() gọi integration_manager.start() ngay sau _acquire_instance_lock(), Worker.stop() gọi stop()
+    order: list[str] = []
+    w = worker_mod.Worker()
+    orig_lock = w._acquire_instance_lock
+
+    def spy_lock():
+        order.append("lock")
+        return orig_lock()
+
+    monkeypatch.setattr(w, "_acquire_instance_lock", spy_lock)
+    monkeypatch.setattr(worker_mod.integration_manager, "start", lambda: order.append("int_start"))
+    monkeypatch.setattr(worker_mod.integration_manager, "stop", lambda: order.append("int_stop"))
+    monkeypatch.setattr(worker_mod.integration_manager, "notify_outbox", lambda: order.append("int_notify"))
+
+    w.start()
+    try:
+        assert order[:2] == ["lock", "int_start"]
+    finally:
+        w.stop()
+    assert "int_stop" in order
+
+
