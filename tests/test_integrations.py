@@ -967,3 +967,468 @@ def test_outbox_reset_stale_processing_and_prune(int_db_env: Path):
     assert summary["pending"] == 1
     assert summary["done"] == 1
     assert summary["dead"] == 0
+
+
+def test_telegram_token_validation_and_error_redaction(int_db_env: Path):
+    import httpx
+    from autoclip_vn.integrations import telegram_bot
+
+    for bad_token in (
+        "",
+        "not-a-token",
+        "12345:abc/../getUpdates",
+        "1234:ABCDEFGHIJKLMNOPQRSTUVWXYZ1234",  # < 5 digits
+        "123456:short",
+        "123456:valid_part_with space_123456",
+    ):
+        with pytest.raises(ValueError):
+            telegram_bot.validate_bot_token(bad_token)
+
+    fake_token = "987654321:ABCdefGHIjklMNOpqrsTUVwxyz12345"
+
+    def net_err_handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            f"Cannot reach https://api.telegram.org/bot{fake_token}/getMe",
+            request=req,
+        )
+
+    with pytest.raises(telegram_bot.TelegramApiError) as net_exc:
+        telegram_bot.connect_bot(fake_token, transport=httpx.MockTransport(net_err_handler))
+    assert net_exc.value.permanent is False
+    assert fake_token not in str(net_exc.value)
+    assert "ABCdefGHIjklMNOpqrsTUVwxyz12345" not in str(net_exc.value)
+
+    def http_401_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={"ok": False, "error_code": 401, "description": f"Unauthorized for bot{fake_token}"},
+        )
+
+    with pytest.raises(telegram_bot.TelegramApiError) as auth_exc:
+        telegram_bot.connect_bot(fake_token, transport=httpx.MockTransport(http_401_handler))
+    assert auth_exc.value.permanent is True
+    assert auth_exc.value.status_code == 401
+    assert fake_token not in str(auth_exc.value)
+
+    # Thành công: lưu secret telegram (giữ nguyên youtube) và bật automation.telegram_enabled
+    pub_secrets.save_secret("youtube", {"client_id": "keep-yt-cid"})
+
+    def ok_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"id": 999, "username": "MyAutoClipBot", "first_name": "AutoClip"}})
+        return httpx.Response(404)
+
+    res = telegram_bot.connect_bot(fake_token, transport=httpx.MockTransport(ok_handler))
+    assert res["connected"] is True
+    assert res["bot_username"] == "MyAutoClipBot"
+    assert "bot_token" not in res
+    assert pub_secrets.get_integration_secret("telegram")["bot_token"] == fake_token
+    assert pub_secrets.get_secret("youtube")["client_id"] == "keep-yt-cid"
+    assert settings.load()["automation"]["telegram_enabled"] is True
+
+    st = telegram_bot.telegram_status()
+    assert st["connected"] is True
+    assert st["bot_username"] == "MyAutoClipBot"
+    assert "bot_token" not in st
+
+
+def test_telegram_private_chat_pairing_only(int_db_env: Path):
+    import httpx
+    from autoclip_vn.integrations import telegram_bot
+
+    fake_token = "987654321:ABCdefGHIjklMNOpqrsTUVwxyz12345"
+    pub_secrets.save_integration_secret(
+        "telegram",
+        {"bot_token": fake_token, "bot_username": "MyAutoClipBot"},
+    )
+    settings.save({"automation": {"telegram_enabled": True, "telegram_chat_ids": ""}})
+
+    # Chưa có chat_id -> send_test_message báo lỗi 422
+    with pytest.raises(telegram_bot.TelegramApiError) as no_chat_exc:
+        telegram_bot.send_test_message()
+    assert no_chat_exc.value.status_code == 422
+
+    pair = telegram_bot.create_pairing_code(now=1000.0)
+    code = pair["code"]
+    assert pair["bot_username"] == "MyAutoClipBot"
+    assert pair["deep_link"] == f"https://t.me/MyAutoClipBot?start={code}"
+    assert pair["expires_in"] == 300
+
+    sent_msgs: list[dict] = []
+
+    def tg_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/sendMessage"):
+            body = json.loads(req.content.decode("utf-8"))
+            sent_msgs.append(body)
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent_msgs)}})
+        return httpx.Response(404)
+
+    tr = httpx.MockTransport(tg_handler)
+
+    # /start <code> từ group chat bị từ chối, không thêm chat.id và KHÔNG tiêu hủy mã
+    grp_res = telegram_bot.handle_update(
+        {
+            "update_id": 10,
+            "message": {
+                "message_id": 1,
+                "date": 1010,
+                "chat": {"id": -100999888, "type": "group"},
+                "text": f"/start {code}",
+            },
+        },
+        fake_token,
+        bot_username="MyAutoClipBot",
+        transport=tr,
+        now=1010.0,
+    )
+    assert grp_res["action"] == "pair_rejected"
+    assert settings.load()["automation"]["telegram_chat_ids"] == ""
+
+    # Mã hết hạn sau 300s không dùng được (tạo lại mã mới để test private pairing & concurrent settings)
+    expired_res = telegram_bot.handle_update(
+        {
+            "update_id": 11,
+            "message": {
+                "message_id": 2,
+                "date": 1305,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": f"/start {code}",
+            },
+        },
+        fake_token,
+        bot_username="MyAutoClipBot",
+        transport=tr,
+        now=1305.0,
+    )
+    assert expired_res["action"] == "pair_rejected"
+    assert settings.load()["automation"]["telegram_chat_ids"] == ""
+
+    pair2 = telegram_bot.create_pairing_code(now=2000.0)
+    code2 = pair2["code"]
+    # Tạo mã mới thay thế mã cũ (tối đa 1 mã hoạt động)
+    pair3 = telegram_bot.create_pairing_code(now=2001.0)
+    code3 = pair3["code"]
+    assert code3 != code2
+    replaced_res = telegram_bot.handle_update(
+        {
+            "update_id": 110,
+            "message": {
+                "message_id": 20,
+                "date": 2002,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": f"/start {code2}",
+            },
+        },
+        fake_token,
+        bot_username="MyAutoClipBot",
+        transport=tr,
+        now=2002.0,
+    )
+    assert replaced_res["action"] == "pair_rejected"
+
+    # Cập nhật settings đồng thời khi /start <code> từ private chat chạy
+    concurrent_errors: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def _bg_settings_saver() -> None:
+        try:
+            barrier.wait()
+            for idx in range(10):
+                settings.save({"automation": {"daily_discover_minute": idx % 60}})
+        except BaseException as exc:  # noqa: BLE001
+            concurrent_errors.append(exc)
+
+    t = threading.Thread(target=_bg_settings_saver)
+    t.start()
+    barrier.wait()
+    priv_res = telegram_bot.handle_update(
+        {
+            "update_id": 12,
+            "message": {
+                "message_id": 3,
+                "date": 2005,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": f"/start {code3}",
+            },
+        },
+        fake_token,
+        bot_username="MyAutoClipBot",
+        transport=tr,
+        now=2005.0,
+    )
+    t.join()
+    assert not concurrent_errors
+    assert priv_res["action"] == "paired"
+    assert settings.load()["automation"]["telegram_chat_ids"] == "5828613954"
+
+    # Lần 2 dùng lại cùng code3 phải fail (single-use)
+    reuse_res = telegram_bot.handle_update(
+        {
+            "update_id": 13,
+            "message": {
+                "message_id": 4,
+                "date": 2010,
+                "chat": {"id": 111222333, "type": "private"},
+                "text": f"/start {code3}",
+            },
+        },
+        fake_token,
+        bot_username="MyAutoClipBot",
+        transport=tr,
+        now=2010.0,
+    )
+    assert reuse_res["action"] == "pair_rejected"
+    assert settings.load()["automation"]["telegram_chat_ids"] == "5828613954"
+
+    # Tin nhắn gửi đi luôn là plain text (không có parse_mode)
+    assert all("parse_mode" not in m for m in sent_msgs)
+
+    # send_test_message gửi thành công tới chat đã ghép đôi
+    test_res = telegram_bot.send_test_message(transport=tr)
+    assert test_res["ok"] is True
+    assert test_res["sent_to"] == ["5828613954"]
+
+
+def test_telegram_commands_allowlist_and_ssrf_source_blocking(int_db_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import httpx
+    from autoclip_vn.integrations import outbox, telegram_bot
+    from autoclip_vn.studio import db
+
+    monkeypatch.delenv("AUTOCLIP_WEBHOOK_BLOCK_PRIVATE", raising=False)
+    fake_token = "987654321:ABCdefGHIjklMNOpqrsTUVwxyz12345"
+    pub_secrets.save_integration_secret(
+        "telegram",
+        {"bot_token": fake_token, "bot_username": "MyBot"},
+    )
+    settings.save(
+        {
+            "automation": {
+                "telegram_enabled": True,
+                "telegram_chat_ids": "5828613954",
+            }
+        }
+    )
+
+    # Tạo tệp upload hợp lệ trên đĩa để chứng minh Telegram vẫn CHẶN cả file trong data/uploads
+    uploads_dir = int_db_env / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    local_upload = uploads_dir / "secret_clip.mp4"
+    local_upload.write_bytes(b"mp4")
+
+    sent_msgs: list[dict] = []
+
+    # 1. Chat chưa cấp phép gửi /clip -> bỏ qua im lặng (0 job, 0 reply)
+    def unauthorized_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/sendMessage"):
+            sent_msgs.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        return httpx.Response(404)
+
+    tr = httpx.MockTransport(unauthorized_handler)
+    unauth_res = telegram_bot.handle_update(
+        {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "date": 5000,
+                "chat": {"id": 999999, "type": "private"},
+                "text": "/clip https://youtube.com/watch?v=x",
+            },
+        },
+        fake_token,
+        bot_username="MyBot",
+        transport=tr,
+        now=5000.0,
+    )
+    assert unauth_res["action"] == "ignored"
+    assert db.list_jobs() == []
+    assert sent_msgs == []
+
+    # 2. Chat hợp lệ gửi nguồn nguy hiểm (/etc/passwd, localhost SSRF, data/uploads) -> bị chặn, 0 job
+    for bad_src in ("/etc/passwd", "http://127.0.0.1:8765/foo", str(local_upload)):
+        blocked_res = telegram_bot.handle_update(
+            {
+                "update_id": 2,
+                "message": {
+                    "message_id": 2,
+                    "date": 5000,
+                    "chat": {"id": 5828613954, "type": "private"},
+                    "text": f"/clip {bad_src}",
+                },
+            },
+            fake_token,
+            bot_username="MyBot",
+            transport=tr,
+            now=5000.0,
+        )
+        assert blocked_res["action"] == "job_rejected"
+    assert db.list_jobs() == []
+    assert len(sent_msgs) == 3
+    assert "AUTOCLIP_WEBHOOK_BLOCK_PRIVATE" not in os.environ
+
+    # 3. /notcao@MyBot tạo job notcao; /lyric ytsearch1:... tạo job lyricvideo
+    sent_msgs.clear()
+    ok_notcao = telegram_bot.handle_update(
+        {
+            "update_id": 3,
+            "message": {
+                "message_id": 3,
+                "date": 5000,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": "/notcao@MyBot https://youtube.com/watch?v=abc",
+            },
+        },
+        fake_token,
+        bot_username="MyBot",
+        transport=tr,
+        now=5000.0,
+    )
+    assert ok_notcao["action"] == "job_created"
+    assert ok_notcao["kind"] == "notcao"
+
+    ok_lyric = telegram_bot.handle_update(
+        {
+            "update_id": 4,
+            "message": {
+                "message_id": 4,
+                "date": 5000,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": "/lyric ytsearch1:son tung mtp",
+            },
+        },
+        fake_token,
+        bot_username="MyBot",
+        transport=tr,
+        now=5000.0,
+    )
+    assert ok_lyric["action"] == "job_created"
+    assert ok_lyric["kind"] == "lyricvideo"
+
+    jobs = db.list_jobs()
+    assert len(jobs) == 2
+    # Đánh dấu 1 job running để kiểm tra /status
+    db.update(jobs[0]["id"], status="running")
+
+    st_res = telegram_bot.handle_update(
+        {
+            "update_id": 5,
+            "message": {
+                "message_id": 5,
+                "date": 5000,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": "/status@MyBot",
+            },
+        },
+        fake_token,
+        bot_username="MyBot",
+        transport=tr,
+        now=5000.0,
+    )
+    assert st_res["action"] == "status"
+    assert st_res["running"] == 1
+    assert st_res["queued"] == 1
+    assert "1" in sent_msgs[-1]["text"]
+
+    # /help & dán link trực tiếp (không có lệnh)
+    help_res = telegram_bot.handle_update(
+        {
+            "update_id": 6,
+            "message": {
+                "message_id": 6,
+                "date": 5000,
+                "chat": {"id": 5828613954, "type": "private"},
+                "text": "/help@MyBot",
+            },
+        },
+        fake_token,
+        bot_username="MyBot",
+        transport=tr,
+        now=5000.0,
+    )
+    assert help_res["action"] == "help"
+    assert "/clip" in sent_msgs[-1]["text"]
+
+    # 4. poll_once() lưu telegram_last_update_id cho từng update và bỏ qua lệnh tạo job quá 300s
+    poll_requests: list[dict] = []
+    now_ts = 10_000.0
+
+    def poll_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/deleteWebhook"):
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if req.url.path.endswith("/getUpdates"):
+            poll_requests.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 101,
+                            "message": {
+                                "message_id": 10,
+                                "date": int(now_ts - 301),  # stale -> skip job creation
+                                "chat": {"id": 5828613954, "type": "private"},
+                                "text": "/clip https://youtube.com/watch?v=stale1",
+                            },
+                        },
+                        {
+                            "update_id": 102,
+                            "message": {
+                                "message_id": 11,
+                                "date": int(now_ts - 10),  # fresh -> create chorus job
+                                "chat": {"id": 5828613954, "type": "private"},
+                                "text": "https://youtube.com/watch?v=fresh1",
+                            },
+                        },
+                    ],
+                },
+            )
+        if req.url.path.endswith("/sendMessage"):
+            sent_msgs.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
+        return httpx.Response(404)
+
+    poll_tr = httpx.MockTransport(poll_handler)
+    assert telegram_bot.delete_webhook(fake_token, transport=poll_tr) is True
+    next_offset = telegram_bot.poll_once(
+        fake_token,
+        offset=100,
+        poll_timeout=1,
+        http_timeout=5.0,
+        bot_username="MyBot",
+        transport=poll_tr,
+        stale_after=300.0,
+        now=now_ts,
+    )
+    assert next_offset == 103
+    assert outbox.get_state("telegram_last_update_id") == "102"
+    all_jobs = db.list_jobs()
+    assert len(all_jobs) == 3  # chỉ thêm fresh1, không thêm stale1
+    assert all_jobs[0]["kind"] == "chorus"
+    assert all_jobs[0]["source"] == "https://youtube.com/watch?v=fresh1"
+
+    # Outbox tích hợp thực với telegram_bot.send_text + format_event_message
+    from autoclip_vn import webhooks as wh_mod
+
+    sent_msgs.clear()
+    with db.transaction() as c:
+        wh_mod.enqueue_event("job.done", {"job_id": all_jobs[0]["id"], "kind": "chorus", "status": "done"}, conn=c, now=now_ts)
+    assert outbox.dispatch_due_outbox(now=now_ts, tg_transport=poll_tr) == 1
+    assert len(sent_msgs) == 1
+    assert "parse_mode" not in sent_msgs[0]
+    assert f"Job #{all_jobs[0]['id']}" in sent_msgs[0]["text"]
+
+    # format_event_message plain text <= 3900 ký tự
+    long_msg = telegram_bot.format_event_message(
+        {
+            "event": "job.failed",
+            "data": {"job_id": 7, "kind": "chorus", "title": "T" * 5000, "error": f"bad {fake_token}"},
+        }
+    )
+    assert len(long_msg) <= 3900
+    assert fake_token not in long_msg
+
+    # disconnect_bot xóa secret telegram và tắt telegram_enabled
+    assert telegram_bot.disconnect_bot() is True
+    assert pub_secrets.get_integration_secret("telegram") == {}
+    assert settings.load()["automation"]["telegram_enabled"] is False

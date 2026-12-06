@@ -74,10 +74,15 @@ def _unwrap_ip(ip_obj: IPAddr) -> list[IPAddr]:
     return out
 
 
-def validate_resolved_ip(ip_str: str, hostname: str = "") -> None:
+def validate_resolved_ip(
+    ip_str: str,
+    hostname: str = "",
+    *,
+    block_private: bool | None = None,
+) -> None:
     """Kiểm tra một địa chỉ IP đã phân giải (kể cả bọc IPv6) theo quy tắc SSRF."""
-    block_private = _block_private_enabled()
-    _check_hostname(hostname, block_private)
+    bp = _block_private_enabled() if block_private is None else bool(block_private)
+    _check_hostname(hostname, bp)
 
     raw = (ip_str or "").strip().strip("[]").split("%", 1)[0]
     try:
@@ -96,11 +101,16 @@ def validate_resolved_ip(ip_str: str, hostname: str = "") -> None:
             raise SSRFError(f"Địa chỉ IP bị chặn bởi SSRF guard: {ip_str}")
         if any(cand in net for net in _ALWAYS_BLOCKED_NETS):
             raise SSRFError(f"Địa chỉ metadata/link-local bị chặn bởi SSRF guard: {ip_str}")
-        if block_private and not cand.is_global:
+        if bp and not cand.is_global:
             raise SSRFError(f"Địa chỉ nội bộ/riêng tư bị chặn (AUTOCLIP_WEBHOOK_BLOCK_PRIVATE=1): {ip_str}")
 
 
-def validate_webhook_url(url: str, *, max_length: int = MAX_URL_LENGTH) -> str:
+def validate_webhook_url(
+    url: str,
+    *,
+    max_length: int = MAX_URL_LENGTH,
+    block_private: bool | None = None,
+) -> str:
     """Kiểm tra cú pháp URL webhook và chặn metadata/IP nguy hiểm trước khi lưu."""
     if not isinstance(url, str) or not url:
         raise SSRFError("URL webhook không được để trống")
@@ -127,8 +137,9 @@ def validate_webhook_url(url: str, *, max_length: int = MAX_URL_LENGTH) -> str:
     if parsed.port is not None and not (1 <= parsed.port <= 65535):
         raise SSRFError(f"Cổng URL webhook không hợp lệ: {parsed.port}")
 
+    bp = _block_private_enabled() if block_private is None else bool(block_private)
     host = parsed.host
-    _check_hostname(host, _block_private_enabled())
+    _check_hostname(host, bp)
 
     host_ip_cand = host.split("%", 1)[0]
     try:
@@ -140,9 +151,9 @@ def validate_webhook_url(url: str, *, max_length: int = MAX_URL_LENGTH) -> str:
         except OSError:
             infos = []
         for _af, _st, _pr, _cn, sockaddr in infos:
-            validate_resolved_ip(str(sockaddr[0]), hostname=host)
+            validate_resolved_ip(str(sockaddr[0]), hostname=host, block_private=bp)
     else:
-        validate_resolved_ip(host, hostname=host)
+        validate_resolved_ip(host, hostname=host, block_private=bp)
 
     return url
 
