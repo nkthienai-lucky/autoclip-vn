@@ -597,9 +597,18 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
     </div>
     <div class="card"><h3 class="card-title">Trợ lý AI viết tiêu đề &amp; dịch (LLM)</h3>
       <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="field"><label for="s_llm_base_url">Địa chỉ API (chuẩn OpenAI)</label><input id="s_llm_base_url" placeholder="https://api.openai.com/v1"></div>
+        <div class="field"><label for="llm_preset">Nhà cung cấp AI chính hãng</label><select id="llm_preset">
+          <option value="">Chưa chọn / Tắt LLM</option>
+          <option value="google">Google Gemini (chính hãng — có gói miễn phí)</option>
+          <option value="groq">Groq (chính hãng — miễn phí siêu nhanh)</option>
+          <option value="openai">OpenAI (chính hãng)</option>
+          <option value="custom">Custom API (tự nhập URL &amp; tên model)</option>
+        </select></div>
+        <div id="llm_base_url_wrap" class="hide field"><label for="s_llm_base_url">Địa chỉ API (chuẩn OpenAI)</label><input id="s_llm_base_url" placeholder="https://api.openai.com/v1"></div>
+        <div id="llm_model_sel_wrap" class="hide field"><label for="llm_model_sel">Chọn model</label><select id="llm_model_sel"></select></div>
+        <div id="llm_model_custom_wrap" class="hide field"><label for="s_llm_model">Tên model tuỳ chỉnh</label><input id="s_llm_model" placeholder="vd: llama3.2 / deepseek-chat"></div>
         <div class="field"><label for="s_llm_api_key">API Key</label><input id="s_llm_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
-        <div class="field"><label for="s_llm_model">Tên model</label><input id="s_llm_model" placeholder="gpt-4o-mini / gemini-2.5-flash"></div>
+        <div class="hint" id="llm_key_hint" style="margin:0">Chọn Google Gemini hoặc Groq để nhận API Key miễn phí.</div>
         <div class="row-inline"><button class="btn sec sm" id="testllm"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="llmres" style="margin:0"></span></div>
       </div>
     </div>
@@ -613,11 +622,18 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div class="hint" id="stt_preset_hint" style="margin:0">Khuyên dùng cho bản gọn nhẹ: Groq Free (<code>whisper-large-v3-turbo</code>) miễn phí ~2 giờ audio/ngày, có timestamp từng từ tiếng Việt — không cần tải Whisper ~240 MB + model 1.5 GB.</div>
         <div id="stt_local_wrap" class="field"><label for="s_stt_local_model">Model chạy trên máy</label><select id="s_stt_local_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
         <div id="stt_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
-          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url" placeholder="https://api.groq.com/openai/v1"></div>
+          <div class="field"><label for="stt_api_vendor">Nhà cung cấp STT</label><select id="stt_api_vendor">
+            <option value="groq">⚡ Groq Free (chính hãng — miễn phí ~2h/ngày)</option>
+            <option value="openai">OpenAI Whisper (chính hãng)</option>
+            <option value="custom">Custom STT API (tự nhập URL &amp; tên model)</option>
+          </select></div>
+          <div id="stt_base_url_wrap" class="hide field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url" placeholder="https://api.groq.com/openai/v1"></div>
           <div class="g-2-tight">
             <div class="field"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
-            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model" placeholder="whisper-large-v3-turbo"></div>
+            <div id="stt_model_sel_wrap" class="field"><label for="stt_model_sel">Chọn model STT</label><select id="stt_model_sel"></select></div>
+            <div id="stt_model_custom_wrap" class="hide field"><label for="s_stt_model">Model API tuỳ chỉnh</label><input id="s_stt_model" placeholder="whisper-large-v3-turbo"></div>
           </div>
+          <div class="hint" id="stt_key_hint" style="margin:0"></div>
           <div class="row-inline"><button type="button" class="btn sec sm" id="teststt"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="sttres" style="margin:0"></span></div>
         </div>
       </div>
@@ -650,10 +666,16 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
             <div class="field"><label for="s_tts_fallback">Dự phòng nếu lỗi</label><select id="s_tts_fallback"><option value="espeak">espeak-ng</option><option value="none">Không dùng dự phòng</option></select></div>
           </div>
           <div id="tts_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
-            <div class="field"><label for="s_tts_base_url">Địa chỉ API</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1"></div>
+            <div class="field"><label for="tts_api_vendor">Nhà cung cấp TTS</label><select id="tts_api_vendor">
+              <option value="openai">OpenAI TTS (chính hãng)</option>
+              <option value="groq">Groq PlayAI TTS (chính hãng)</option>
+              <option value="custom">Custom TTS API (tự nhập URL &amp; tên model)</option>
+            </select></div>
+            <div id="tts_base_url_wrap" class="hide field"><label for="s_tts_base_url">Địa chỉ API</label><input id="s_tts_base_url" placeholder="https://api.openai.com/v1"></div>
             <div class="g-2-tight">
               <div class="field"><label for="s_tts_api_key">API Key</label><input id="s_tts_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
-              <div class="field"><label for="s_tts_model">Model API</label><input id="s_tts_model" placeholder="tts-1"></div>
+              <div id="tts_model_sel_wrap" class="field"><label for="tts_model_sel">Chọn model TTS</label><select id="tts_model_sel"></select></div>
+              <div id="tts_model_custom_wrap" class="hide field"><label for="s_tts_model">Model API tuỳ chỉnh</label><input id="s_tts_model" placeholder="tts-1"></div>
             </div>
           </div>
           <div id="tts_piper_wrap" class="hide field"><label for="s_tts_piper_model">File model Piper (.onnx)</label><input id="s_tts_piper_model"></div>
@@ -2421,6 +2443,94 @@ $('#modal').onclick=e=>{if(e.target.id==='modal'&&!ED){$('#modal').classList.rem
 // ----- Cài đặt -----
 const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token'],['webhook','inbound_secret']];
 const sid=p=>'#s_'+p.join('_');
+const API_VENDORS={
+  llm:{
+    '':{url:'',keyHint:'Chọn Google Gemini hoặc Groq để nhận API Key miễn phí.',models:[]},
+    google:{url:'https://generativelanguage.googleapis.com/v1beta/openai',keyHint:'Lấy API Key miễn phí tại aistudio.google.com/apikey',models:[['gemini-2.5-flash','gemini-2.5-flash (Khuyên dùng — nhanh, miễn phí)'],['gemini-2.5-pro','gemini-2.5-pro (Chất lượng cao)'],['gemini-2.5-flash-lite','gemini-2.5-flash-lite (Siêu nhanh, nhẹ)'],['gemini-2.0-flash','gemini-2.0-flash']]},
+    groq:{url:'https://api.groq.com/openai/v1',keyHint:'Lấy API Key miễn phí tại console.groq.com/keys',models:[['llama-3.3-70b-versatile','llama-3.3-70b-versatile (Khuyên dùng — tiếng Việt tốt)'],['openai/gpt-oss-120b','openai/gpt-oss-120b'],['openai/gpt-oss-20b','openai/gpt-oss-20b'],['llama-3.1-8b-instant','llama-3.1-8b-instant (Siêu nhanh)'],['qwen/qwen3-32b','qwen/qwen3-32b']]},
+    openai:{url:'https://api.openai.com/v1',keyHint:'Lấy API Key tại platform.openai.com/api-keys',models:[['gpt-4o-mini','gpt-4o-mini (Khuyên dùng — tiết kiệm)'],['gpt-4.1-mini','gpt-4.1-mini'],['gpt-4.1-nano','gpt-4.1-nano'],['gpt-4o','gpt-4o']]},
+    custom:{url:'',keyHint:'Dùng cho Ollama, LM Studio, OpenRouter, vLLM hoặc endpoint chuẩn OpenAI bất kỳ.',models:[]}
+  },
+  stt:{
+    groq:{url:'https://api.groq.com/openai/v1',keyHint:'Lấy API Key miễn phí tại console.groq.com/keys (~2 giờ audio/ngày).',models:[['whisper-large-v3-turbo','whisper-large-v3-turbo (Khuyên dùng — nhanh, tiếng Việt + từng từ)'],['whisper-large-v3','whisper-large-v3 (Độ chính xác cao nhất)']]},
+    openai:{url:'https://api.openai.com/v1',keyHint:'Lấy API Key tại platform.openai.com/api-keys',models:[['whisper-1','whisper-1 (Chuẩn OpenAI — hỗ trợ từng từ)'],['gpt-4o-mini-transcribe','gpt-4o-mini-transcribe'],['gpt-4o-transcribe','gpt-4o-transcribe']]},
+    custom:{url:'',keyHint:'Nhập URL tương thích OpenAI /audio/transcriptions và tên model.',models:[]}
+  },
+  tts:{
+    openai:{url:'https://api.openai.com/v1',models:[['tts-1','tts-1 (Nhanh)'],['tts-1-hd','tts-1-hd (Chất lượng cao)'],['gpt-4o-mini-tts','gpt-4o-mini-tts']]},
+    groq:{url:'https://api.groq.com/openai/v1',models:[['playai-tts','playai-tts'],['playai-tts-arabic','playai-tts-arabic']]},
+    custom:{url:'',models:[]}
+  }
+};
+const API_FIELD_CFG={
+  llm:{vendorSel:'#llm_preset',modelSel:'#llm_model_sel',urlWrap:'#llm_base_url_wrap',modelSelWrap:'#llm_model_sel_wrap',modelCustomWrap:'#llm_model_custom_wrap',keyHint:'#llm_key_hint',urlInp:'#s_llm_base_url',modelInp:'#s_llm_model',defaultVendor:''},
+  stt:{vendorSel:'#stt_api_vendor',modelSel:'#stt_model_sel',urlWrap:'#stt_base_url_wrap',modelSelWrap:'#stt_model_sel_wrap',modelCustomWrap:'#stt_model_custom_wrap',keyHint:'#stt_key_hint',urlInp:'#s_stt_base_url',modelInp:'#s_stt_model',defaultVendor:'groq'},
+  tts:{vendorSel:'#tts_api_vendor',modelSel:'#tts_model_sel',urlWrap:'#tts_base_url_wrap',modelSelWrap:'#tts_model_sel_wrap',modelCustomWrap:'#tts_model_custom_wrap',keyHint:'',urlInp:'#s_tts_base_url',modelInp:'#s_tts_model',defaultVendor:'openai'}
+};
+function detectApiVendor(kind,baseUrl){
+  const u=String(baseUrl||'').trim().toLowerCase(), cfg=API_FIELD_CFG[kind];
+  if(!u)return cfg.defaultVendor;
+  if(u.includes('generativelanguage.googleapis.com')&&API_VENDORS[kind].google)return 'google';
+  if(u.includes('api.groq.com')&&API_VENDORS[kind].groq)return 'groq';
+  if(u.includes('api.openai.com')&&API_VENDORS[kind].openai)return 'openai';
+  return 'custom';
+}
+function applyApiVendorSelection(kind,vendorKey,opts={}){
+  const cfg=API_FIELD_CFG[kind], spec=(API_VENDORS[kind]||{})[vendorKey]||(API_VENDORS[kind]||{})[cfg.defaultVendor];
+  if(!cfg||!spec)return;
+  const vSel=$(cfg.vendorSel), mSel=$(cfg.modelSel), urlInp=$(cfg.urlInp), mInp=$(cfg.modelInp);
+  if(vSel)vSel.value=vendorKey;
+  const isOff=(kind==='llm'&&vendorKey==='');
+  const isCustom=(vendorKey==='custom');
+  if(!opts.preserveUrl){
+    if(isOff)urlInp.value='';
+    else if(!isCustom&&spec.url)urlInp.value=spec.url;
+  }
+  $(cfg.urlWrap)?.classList.toggle('hide',!isCustom);
+  if(cfg.keyHint&&$(cfg.keyHint))$(cfg.keyHint).textContent=spec.keyHint||'';
+  if(isOff){
+    if(!opts.preserveModel)mInp.value='';
+    $(cfg.modelSelWrap)?.classList.add('hide');
+    $(cfg.modelCustomWrap)?.classList.add('hide');
+    return;
+  }
+  if(isCustom||!(spec.models&&spec.models.length)){
+    $(cfg.modelSelWrap)?.classList.add('hide');
+    $(cfg.modelCustomWrap)?.classList.remove('hide');
+    return;
+  }
+  const curModel=(mInp?.value||'').trim();
+  const modelIds=spec.models.map(x=>x[0]);
+  if(mSel){
+    mSel.innerHTML=spec.models.map(([id,lbl])=>`<option value="${esc(id)}">${esc(lbl)}</option>`).join('')+'<option value="__custom__">Khác (tự nhập model)…</option>';
+    let pick=modelIds.includes(curModel)?curModel:(!curModel||!opts.preserveModel?spec.models[0][0]:'__custom__');
+    mSel.value=pick;
+    if(pick!=='__custom__'&&(!opts.preserveModel||!curModel))mInp.value=pick;
+    $(cfg.modelSelWrap)?.classList.remove('hide');
+    $(cfg.modelCustomWrap)?.classList.toggle('hide',pick!=='__custom__');
+  }
+}
+function syncApiVendorFromValues(){
+  for(const kind of ['llm','stt','tts']){
+    const cfg=API_FIELD_CFG[kind], url=$(cfg.urlInp)?.value||'';
+    applyApiVendorSelection(kind,detectApiVendor(kind,url),{preserveUrl:true,preserveModel:true});
+  }
+}
+for(const kind of ['llm','stt','tts']){
+  const cfg=API_FIELD_CFG[kind];
+  $(cfg.vendorSel)?.addEventListener('change',e=>{
+    const v=e.target.value;
+    if(v==='custom'&&!$(cfg.urlInp).value.trim())$(cfg.urlInp).placeholder='https://...';
+    applyApiVendorSelection(kind,v,{preserveUrl:v==='custom',preserveModel:v==='custom'});
+  });
+  $(cfg.modelSel)?.addEventListener('change',e=>{
+    const v=e.target.value;
+    const isC=(v==='__custom__');
+    $(cfg.modelCustomWrap)?.classList.toggle('hide',!isC);
+    if(!isC)$(cfg.modelInp).value=v;
+    else $(cfg.modelInp)?.focus();
+  });
+}
 function syncSettingsVisibility(){
   const stt=$('#s_stt_provider')?.value||'local';
   $('#stt_local_wrap')?.classList.toggle('hide',stt!=='local');
@@ -2479,6 +2589,7 @@ async function loadSettings(){
     settings=await api('/api/settings');
     for(const p of SF){let v=settings;for(const k of p)v=v?.[k];const el=$(sid(p));if(el)el.value=v??''}
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
+    syncApiVendorFromValues();
     syncSettingsVisibility();
     loadRemoteGpu();
     loadIntegrations();
@@ -2511,18 +2622,16 @@ $('#teststt').onclick=()=>withBusy($('#teststt'),async()=>{setStatusHint($('#stt
   try{await saveSettings(true);const r=await api('/api/settings/test-stt',{method:'POST'});setStatusHint($('#sttres'),r.ok?(r.provider==='api'?`OK (${r.seconds}s) · ${r.model}`:(r.message||'OK')):`Lỗi: ${r.error}`,r.ok?'ok':'err')}catch(e){setStatusHint($('#sttres'),'Lỗi: '+e.message,'err')}});
 $('#stt_preset_groq').onclick=()=>{
   $('#s_stt_provider').value='api';
-  $('#s_stt_base_url').value='https://api.groq.com/openai/v1';
-  $('#s_stt_model').value='whisper-large-v3-turbo';
+  applyApiVendorSelection('stt','groq',{preserveUrl:false,preserveModel:false});
   syncSettingsVisibility();
-  setStatusHint($('#sttres'),'Đã điền sẵn Groq Free! Dán API key miễn phí (tạo tại console.groq.com/keys) rồi bấm Lưu & thử kết nối.','');
+  setStatusHint($('#sttres'),'Đã chọn Groq Free! Dán API key miễn phí (tạo tại console.groq.com/keys) rồi bấm Lưu & thử kết nối.','');
   $('#s_stt_api_key')?.focus();
 };
 $('#stt_preset_openai').onclick=()=>{
   $('#s_stt_provider').value='api';
-  $('#s_stt_base_url').value='https://api.openai.com/v1';
-  $('#s_stt_model').value='whisper-1';
+  applyApiVendorSelection('stt','openai',{preserveUrl:false,preserveModel:false});
   syncSettingsVisibility();
-  setStatusHint($('#sttres'),'Đã điền sẵn OpenAI Whisper. Dán API key rồi bấm Lưu & thử kết nối.','');
+  setStatusHint($('#sttres'),'Đã chọn OpenAI Whisper. Dán API key rồi bấm Lưu & thử kết nối.','');
   $('#s_stt_api_key')?.focus();
 };
 async function loadAddons(){

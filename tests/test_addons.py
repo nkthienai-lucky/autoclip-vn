@@ -71,3 +71,22 @@ def test_missing_faster_whisper_raises_friendly_message(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", None)
     with pytest.raises(RuntimeError, match="Groq"):
         lyrics._get_whisper_model("small", "cpu", "int8")
+
+
+def test_studio_settings_official_provider_and_model_dropdowns():
+    html = (Path(__file__).resolve().parents[1] / "autoclip_vn" / "studio" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        'id="llm_preset"',
+        'id="llm_model_sel"',
+        'id="stt_api_vendor"',
+        'id="stt_model_sel"',
+        'id="tts_api_vendor"',
+        'id="tts_model_sel"',
+        "generativelanguage.googleapis.com/v1beta/openai",
+        "api.groq.com/openai/v1",
+        "gemini-2.5-flash",
+        "whisper-large-v3-turbo",
+    ):
+        assert token in html

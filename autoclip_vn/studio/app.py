@@ -263,7 +263,7 @@ def test_llm():
         raise HTTPException(400, "Chưa điền đủ base URL / API key / model")
     t0 = time.time()
     try:
-        r = httpx.post(f"{c['base_url']}/chat/completions", timeout=60,
+        r = httpx.post(f"{str(c['base_url']).rstrip('/')}/chat/completions", timeout=60,
                        headers={"Authorization": f"Bearer {c['api_key']}"},
                        json={"model": c["model"], "max_tokens": 16,
                              "messages": [{"role": "user", "content": "Trả lời đúng một từ: ok"}]})
