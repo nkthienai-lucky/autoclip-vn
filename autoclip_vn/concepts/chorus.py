@@ -9,15 +9,17 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 from pathlib import Path
+import re
 
 from rich.console import Console
 
-from .. import audiomix, engine, qa, subtrans, trace, tts
-from ..analysis.lyrics import words_from_json3
+from .. import aspects, audiomix, engine, qa, subtrans, trace, tts
+from ..analysis.lyrics import words_from_json3, words_from_sub
+from ..brand_kit import brand_kit_fp, resolve_brand_kit
 from ..config import llm_config
 from ..graph import Ctx, Graph, Stage
-from ..llm import VideoCopy, write_copy
-from ..models import Brand, EditPlan, HookCard, Segment, Window, Word
+from ..llm import SegmentText, VideoCopy, write_copy
+from ..models import CAPTION_STYLES, Brand, EditPlan, HookCard, Segment, Window, Word
 from ..overlay import frame_overlay, hook_card, stack_mask
 from ..pipeline import (Options, _fmt_t, choose_layout, segment_label, slug, snap_to_lyrics)
 from ..render import Graphics, extract_cover, render
@@ -33,12 +35,42 @@ def make_opts(raw: dict) -> Options:
     return engine._opts(Options, raw)
 
 
+def _effective_sub(opts: Options, src) -> tuple[Path | None, str]:
+    custom_srt = (getattr(opts, "custom_srt", "") or "").strip()
+    if custom_srt:
+        p = Path(custom_srt)
+        if p.is_file():
+            return p, "custom"
+    if src.subtitle_path:
+        p = Path(src.subtitle_path)
+        if p.is_file():
+            return p, "youtube"
+    return None, ""
+
+
+def _out_dir(opts: Options, src, windows: list[Window]) -> Path:
+    base = f"{slug(src.title)}_{int(windows[0].start)}"
+    if opts.out_suffix:
+        safe = re.sub(r"[^A-Za-z0-9_-]", "", opts.out_suffix)[:32]
+        if safe:
+            base = f"{base}_{safe}"
+    return Path(opts.out_dir) / base
+
+
 # ---------- các bước ----------
 def pick_window_stage(ctx: Ctx) -> list[Window]:
     opts: Options = ctx.opts
     idx = ctx.results["audio_analysis"]
     src = idx.source
     with trace.current().stage("5_chon_doan"):
+        if opts.start is not None and opts.forced_end is not None:
+            s = max(0.0, float(opts.start))
+            e = min(float(src.duration), float(opts.forced_end))
+            if e <= s:
+                e = min(float(src.duration), s + max(3.0, float(opts.duration)))
+            windows = [Window(start=round(s, 3), end=round(e, 3), score=1.0, features={"forced": 1.0})]
+            console.print(f"[green]Đoạn:[/] {windows[0].start:.2f}s → {windows[0].end:.2f}s  điểm={windows[0].score}")
+            return windows
         lyric_rep = idx.lyric_repetition or None
         k = max(1, opts.segments)
         if opts.start is not None or k == 1 or src.duration < opts.duration * 2.2:
@@ -49,8 +81,10 @@ def pick_window_stage(ctx: Ctx) -> list[Window]:
                                      lyric_rep=lyric_rep)
             if not windows:
                 windows = [select_window(idx.audio, src.duration, target=opts.duration, lyric_rep=lyric_rep)]
-        if opts.lyrics and src.subtitle_path and opts.start is None:
-            groups = sentence_groups(words_from_json3(Path(src.subtitle_path), 0.0, src.duration))
+        sub_p, _ = _effective_sub(opts, src)
+        if opts.lyrics and sub_p is not None and opts.start is None:
+            _, sub_words = words_from_sub(sub_p, 0.0, src.duration)
+            groups = sentence_groups(sub_words)
             windows = [snap_to_lyrics(w, groups, src.duration) for w in windows]
         for w in windows:
             console.print(f"[green]Đoạn:[/] {w.start:.2f}s → {w.end:.2f}s  điểm={w.score}")
@@ -86,15 +120,17 @@ def _subs_fp(src) -> str:
 
 
 def _words_for(ctx: Ctx, src, window: Window, opts: Options) -> tuple[list[Word], str, bool]:
-    """(từ, nguồn, đã có sẵn). Phụ đề YouTube trước; không đủ thì nhận lời (Store theo đoạn)."""
+    """(từ, nguồn, đã có sẵn). Phụ đề custom/YouTube trước; không đủ thì nhận lời (Store theo đoạn)."""
     from ..media import extract_wav
 
     if not opts.lyrics:
         return [], "none", True
-    if src.subtitle_path:
-        words = words_from_json3(Path(src.subtitle_path), window.start, window.end)
-        if len(words) >= 4:
-            return words, "youtube", True
+    sub_p, sub_src = _effective_sub(opts, src)
+    if sub_p is not None:
+        _, words = words_from_sub(sub_p, window.start, window.end)
+        min_words = 1 if sub_src == "custom" else 4
+        if len(words) >= min_words:
+            return words, sub_src, True
     console.print("[cyan]Nhận lời[/] (theo Cài đặt: local hoặc API)…")
 
     def wav() -> Path:
@@ -123,7 +159,10 @@ def lyrics_stage(ctx: Ctx) -> dict:
             words += [Word(w=x.w, start=round(x.start + t, 3), end=round(x.end + t, 3)) for x in ws]
             t += w.duration
         lines = words_to_lines(words)
-        lyrics_source = "youtube" if "youtube" in sources else ("whisper" if "whisper" in sources else "none")
+        lyrics_source = (
+            "custom" if "custom" in sources
+            else ("youtube" if "youtube" in sources else ("whisper" if "whisper" in sources else "none"))
+        )
         console.print(f"[green]Lời:[/] {len(lines)} câu (nguồn: {lyrics_source})")
     if all(hits):
         engine.mark_cached(ctx, "lyrics")
@@ -133,8 +172,10 @@ def lyrics_stage(ctx: Ctx) -> dict:
 def lyrics_res(ctx: Ctx) -> Res:
     opts: Options = ctx.opts
     src = ctx.results["audio_analysis"].source
-    return engine.lyrics_res(ctx, ctx.results["pick_window"], opts.whisper_model, opts.lyrics, src.subtitle_path,
-                             "mix", _subs_fp(src))
+    sub_p, _ = _effective_sub(opts, src)
+    sub_str = str(sub_p) if sub_p is not None else None
+    return engine.lyrics_res(ctx, ctx.results["pick_window"], opts.whisper_model, opts.lyrics, sub_str,
+                             "mix", engine.file_fp(sub_p) if sub_p is not None else "")
 
 
 def copy_stage(ctx: Ctx) -> dict:
@@ -142,10 +183,26 @@ def copy_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
     windows = ctx.results["pick_window"]
     seg_lyrics = ctx.results["lyrics"]["seg_lyrics"]
-    labels = [segment_label(w, src.duration) for w in windows]
+    forced_range = opts.start is not None and opts.forced_end is not None
+    labels = ["CLIP"] * len(windows) if forced_range else [segment_label(w, src.duration) for w in windows]
     with trace.current().stage("8_llm_viet_chu"):
+        if opts.card_dark and opts.card_highlight and opts.forced_title:
+            sub_txt = opts.forced_subtitle if opts.forced_subtitle is not None else (
+                f"{src.uploader} - {labels[0]}" if src.uploader else labels[0]
+            )
+            copy = VideoCopy(
+                song=opts.forced_title,
+                artist=src.uploader or "",
+                card_dark=opts.card_dark,
+                card_highlight=opts.card_highlight,
+                segments=[SegmentText(title=opts.forced_title, subtitle=sub_txt) for _ in windows],
+                caption=opts.forced_caption if opts.forced_caption is not None else opts.forced_title,
+                hashtags=list(opts.forced_hashtags) if opts.forced_hashtags is not None else [],
+                source="preset",
+            )
+            return {"copy": copy, "labels": labels}
         console.print("[cyan]Viết chữ (thẻ hook, tiêu đề, caption)…[/]")
-        copy: VideoCopy = write_copy(llm_config(), src.title, src.uploader, [
+        copy = write_copy(llm_config(), src.title, src.uploader, [
             {"label": lb, "position": f"{_fmt_t(w.start)}/{_fmt_t(src.duration)}", "lyrics": ly}
             for lb, w, ly in zip(labels, windows, seg_lyrics)
         ])
@@ -153,6 +210,16 @@ def copy_stage(ctx: Ctx) -> dict:
             copy.card_dark = opts.card_dark
         if opts.card_highlight:
             copy.card_highlight = opts.card_highlight
+        if opts.forced_title:
+            for seg in copy.segments:
+                seg.title = opts.forced_title
+        if opts.forced_subtitle is not None:
+            for seg in copy.segments:
+                seg.subtitle = opts.forced_subtitle
+        if opts.forced_caption is not None:
+            copy.caption = opts.forced_caption
+        if opts.forced_hashtags is not None:
+            copy.hashtags = list(opts.forced_hashtags)
     return {"copy": copy, "labels": labels}
 
 
@@ -165,7 +232,7 @@ def voiceover_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
     windows = ctx.results["pick_window"]
     copy: VideoCopy = ctx.results["copy_llm"]["copy"]
-    out_dir = Path(opts.out_dir) / f"{slug(src.title)}_{int(windows[0].start)}"
+    out_dir = _out_dir(opts, src, windows)
     return _audio_opts.run_voiceover(ctx, (copy.card_dark, copy.card_highlight),
                                      max_s=min(opts.hook_seconds, 12.0), out_dir=out_dir)
 
@@ -195,15 +262,21 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
         for w in windows:
             dbs += [round(d - w.start + off, 3) for d in idx.audio.downbeats if w.start <= d <= w.end]
             off += w.duration
+        aspect_ratio = opts.aspect if opts.aspect in aspects.ASPECTS else "9:16"
+        asp = aspects.get(aspect_ratio)
+        plan_layout = aspects.resolve_layout(asp, sf["layout"])
+        plan_style = opts.style if opts.style in CAPTION_STYLES else "modern"
+        bk_fp = brand_kit_fp(resolve_brand_kit(kit_id=opts.brand_kit_id or None))
         plan = EditPlan(
-            source_path=src.video_path, content_box=src.content_box, layout=sf["layout"],
-            style="classic" if opts.style == "classic" else "modern",
+            source_path=src.video_path, content_box=src.content_box,
+            width=asp.w, height=asp.h, layout=plan_layout,
+            style=plan_style, brand_kit_fp=bk_fp,
             segments=segments, hook_card=card, brand=brand, lines=ly["lines"],
             words=ly.get("words") or [], downbeats=dbs,
             lyrics_source=ly["lyrics_source"], tracks=tracks, burn_lang=burn_lang,
             caption=copy.caption, hashtags=copy.hashtags,
         )
-        out_dir = Path(opts.out_dir) / f"{slug(src.title)}_{int(windows[0].start)}"
+        out_dir = _out_dir(opts, src, windows)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         warns = list(tr_sub.get("warnings") or [])
@@ -215,11 +288,12 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
                 item["mode"] = modes[item["lang"]]
         gdir = out_dir / "gfx"
         gdir.mkdir(exist_ok=True)
-        card_kw = {"style": plan.style} if hook_card is _REAL_HOOK_CARD else {}
-        frame_kw = {"style": plan.style} if frame_overlay is _REAL_FRAME_OVERLAY else {}
+        card_kw = {"style": plan.style, **({"aspect": asp} if aspect_ratio != "9:16" else {})} if hook_card is _REAL_HOOK_CARD else {}
+        frame_kw = {"style": plan.style, **({"aspect": asp} if aspect_ratio != "9:16" else {})} if frame_overlay is _REAL_FRAME_OVERLAY else {}
+        mask_kw = {"aspect": asp} if (aspect_ratio != "9:16" and stack_mask is _REAL_STACK_MASK) else {}
         card_png, card_h = hook_card(card, brand, gdir / "hook_card.png", **card_kw)
         gfx = Graphics(frame_png=frame_overlay(brand, gdir / "frame.png", **frame_kw),
-                       card_png=card_png, card_h=card_h, mask_png=stack_mask(gdir / "mask.png"))
+                       card_png=card_png, card_h=card_h, mask_png=stack_mask(gdir / "mask.png", **mask_kw))
     return {"plan": plan, "ass": ass, "gfx": gfx, "out_dir": out_dir, "card": card,
             "subtitle_tracks": sub_tracks, "warnings": warns}
 
@@ -227,6 +301,7 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
 _REAL_RENDER = render
 _REAL_FRAME_OVERLAY = frame_overlay
 _REAL_HOOK_CARD = hook_card
+_REAL_STACK_MASK = stack_mask
 
 
 def _render_video(ctx: Ctx, plan: EditPlan, src_w: int, src_h: int, ass: Path, out: Path, gfx: Graphics,
@@ -235,9 +310,10 @@ def _render_video(ctx: Ctx, plan: EditPlan, src_w: int, src_h: int, ass: Path, o
         return render(plan, src_w, src_h, ass, out, gfx)
     from .. import render_chunks
 
+    ratio = aspects.for_size(plan.width, plan.height).ratio
     return render_chunks.render_incremental(
         plan, src_w, src_h, out, store=ctx.store, source_fp=ctx.source_fp,
-        gfx_dir=gfx_dir, ratio="9:16", tracer=trace.Tracer(),
+        gfx_dir=gfx_dir, ratio=ratio, tracer=trace.Tracer(),
     ).video
 
 
@@ -267,7 +343,10 @@ def qa_stage(ctx: Ctx) -> dict:
     af = ctx.results["audio_final"]
     tr = trace.current()
     with tr.stage("11_qa_bia"):
-        report = qa.check(af["video"], plan.duration, plan.loudness_lufs)
+        if (plan.width, plan.height) != (1080, 1920):
+            report = qa.check(af["video"], plan.duration, plan.loudness_lufs, size=(plan.width, plan.height))
+        else:
+            report = qa.check(af["video"], plan.duration, plan.loudness_lufs)
     (out_dir / "qa.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     post = " ".join(filter(None, [copy.caption, " ".join(copy.hashtags)]))
     cap_path = out_dir / "caption.txt"

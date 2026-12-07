@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
 
 import httpx
 
+from . import ai_usage
 from .config import LLMConfig
 from .llm import _extract_json
 from .models import EditPlan, LyricLine
@@ -68,16 +70,49 @@ def _default_post(url: str, headers: dict, payload: dict, timeout: float) -> dic
 
 
 def _call_llm(cfg: LLMConfig, messages: list[dict], post: PostFn) -> tuple[dict, int]:
-    data = post(
-        f"{cfg.base_url.rstrip('/')}/chat/completions",
-        {"Authorization": f"Bearer {cfg.api_key}"},
-        {"model": cfg.model, "temperature": 0.2, "messages": messages},
-        60.0,
-    )
-    usage = data.get("usage") or {}
-    tokens = int(usage.get("total_tokens") or 0)
-    content = data["choices"][0]["message"]["content"]
-    return _extract_json(content), tokens
+    t0 = time.monotonic()
+    pt = 0
+    ct = 0
+    try:
+        data = post(
+            f"{cfg.base_url.rstrip('/')}/chat/completions",
+            {"Authorization": f"Bearer {cfg.api_key}"},
+            {"model": cfg.model, "temperature": 0.2, "messages": messages},
+            60.0,
+        )
+        usage = data.get("usage") or {}
+        if isinstance(usage, dict):
+            pt = int(usage.get("prompt_tokens") or 0)
+            ct = int(usage.get("completion_tokens") or 0)
+            tokens = int(usage.get("total_tokens") or (pt + ct))
+            if pt == 0 and ct == 0 and tokens > 0:
+                pt = tokens
+        else:
+            tokens = 0
+        content = data["choices"][0]["message"]["content"]
+        parsed = _extract_json(content)
+        ai_usage.record_usage(
+            "llm_subtrans",
+            base_url=cfg.base_url,
+            model=cfg.model,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            ok=True,
+        )
+        return parsed, tokens
+    except Exception as e:
+        ai_usage.record_usage(
+            "llm_subtrans",
+            base_url=cfg.base_url,
+            model=cfg.model,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            ok=False,
+            error=f"{type(e).__name__}: {e}",
+        )
+        raise
 
 
 def _parse_batch_response(resp: dict, expected_indices: list[int], src_by_i: dict[int, str]) -> dict[int, str]:

@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from . import ai_usage
 from .config import LLMConfig
 
 SYSTEM = """Bạn là biên tập viên một kênh TikTok âm nhạc - showbiz Việt Nam.
@@ -146,11 +148,33 @@ def write_copy(cfg: LLMConfig, title: str, uploader: str, segments: list[dict], 
     headers = {"Authorization": f"Bearer {cfg.api_key}"}
     last: Exception | None = None
     for attempt in range(3):
+        t0 = time.monotonic()
+        pt = 0
+        ct = 0
         try:
             r = httpx.post(f"{cfg.base_url}/chat/completions", json=payload, headers=headers, timeout=timeout)
             r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
+            data = r.json()
+            if not isinstance(data, dict):
+                raise ValueError("Phản hồi LLM không phải JSON object")
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                pt = int(usage.get("prompt_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+                tot = int(usage.get("total_tokens") or 0)
+                if pt == 0 and ct == 0 and tot > 0:
+                    pt = tot
+            content = data["choices"][0]["message"]["content"]
             res = VideoCopy.model_validate(_extract_json(content))
+            ai_usage.record_usage(
+                "llm_copy",
+                base_url=cfg.base_url,
+                model=cfg.model,
+                prompt_tokens=pt,
+                completion_tokens=ct,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=True,
+            )
             if repeats(res.card_dark, res.card_highlight) and attempt == 0:
                 payload["messages"] += [
                     {"role": "assistant", "content": content},
@@ -163,8 +187,18 @@ def write_copy(cfg: LLMConfig, title: str, uploader: str, segments: list[dict], 
                 res.segments += fb.segments[len(res.segments):]
             res.segments = res.segments[: len(segments)]
             return res
-        except (httpx.HTTPError, KeyError, ValueError, ValidationError) as e:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, ValidationError) as e:
             last = e
+            ai_usage.record_usage(
+                "llm_copy",
+                base_url=cfg.base_url,
+                model=cfg.model,
+                prompt_tokens=pt,
+                completion_tokens=ct,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=False,
+                error=f"{type(e).__name__}: {e}",
+            )
     res = fallback_copy(title, uploader, labels)
     res.source = f"fallback ({type(last).__name__}: {str(last)[:120]})"
     return res

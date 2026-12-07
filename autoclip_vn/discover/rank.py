@@ -13,12 +13,16 @@ from .models import Video
 
 MIN_DUR = 60.0
 MAX_DUR = 900.0
+MAX_DUR_LONG = 14400.0
 TITLE_SIM_DUP = 0.88
 MAX_KEYWORDS = 6
 PER_QUERY = 15
 MAX_CANDIDATES = 100
 QUERY_TIMEOUT = 60.0
 QUERY_GAP = 1.0
+
+ContentType = Literal["music", "podcast", "general"]
+VALID_CONTENT_TYPES: tuple[str, ...] = ("music", "podcast", "general")
 
 NOT_MUSIC_HINTS = (
     "full album",
@@ -50,11 +54,19 @@ RejectionReason = Literal[
 @dataclass
 class Filters:
     min_dur: float = MIN_DUR
-    max_dur: float = MAX_DUR
+    max_dur: float | None = None
     need_subs: bool = False
     min_views: int = 0
     min_like_ratio: float = 0.0
     lang: str = ""
+    content_type: ContentType = "music"
+
+    def __post_init__(self) -> None:
+        if self.content_type not in VALID_CONTENT_TYPES:
+            raise ValueError(f"content_type phải thuộc {VALID_CONTENT_TYPES}")
+        self._explicit_max_dur = self.max_dur is not None
+        if self.max_dur is None:
+            self.max_dur = MAX_DUR if self.content_type == "music" else MAX_DUR_LONG
 
 
 @dataclass
@@ -90,6 +102,7 @@ def apply_filters(videos: list[Video], f: Filters) -> tuple[list[Video], list[Re
     kept: list[Video] = []
     rejected: list[Rejection] = []
     want_lang = (f.lang or "").strip().lower()
+    max_dur = f.max_dur if f.max_dur is not None else (MAX_DUR if f.content_type == "music" else MAX_DUR_LONG)
     for v in videos:
         if not v.available:
             rejected.append(Rejection(v.id, "unavailable", "video riêng tư hoặc không khả dụng"))
@@ -103,13 +116,14 @@ def apply_filters(videos: list[Video], f: Filters) -> tuple[list[Video], list[Re
         if v.duration < f.min_dur:
             rejected.append(Rejection(v.id, "too_short", f"quá ngắn ({v.duration:.0f}s < {f.min_dur:.0f}s)"))
             continue
-        if v.duration > f.max_dur:
-            rejected.append(Rejection(v.id, "too_long", f"quá dài (> {f.max_dur:.0f}s)"))
+        if v.duration > max_dur:
+            rejected.append(Rejection(v.id, "too_long", f"quá dài (> {max_dur:.0f}s)"))
             continue
-        low_title = v.title.lower()
-        if any(h in low_title for h in NOT_MUSIC_HINTS):
-            rejected.append(Rejection(v.id, "not_music", "không phải bài nhạc đơn lẻ"))
-            continue
+        if f.content_type == "music":
+            low_title = v.title.lower()
+            if any(h in low_title for h in NOT_MUSIC_HINTS):
+                rejected.append(Rejection(v.id, "not_music", "không phải bài nhạc đơn lẻ"))
+                continue
         if f.need_subs and not v.has_subs:
             rejected.append(Rejection(v.id, "no_subs", "không có phụ đề"))
             continue
@@ -183,8 +197,29 @@ def dedupe(videos: list[Video], seen_ids: set[str] | frozenset[str],
     return kept, rejected
 
 
-def score(v: Video, keywords: list[str]) -> tuple[float, dict[str, float]]:
+def _duration_fit(dur: float, content_type: str) -> float:
+    if content_type == "music":
+        if 180.0 <= dur <= 300.0:
+            return 1.0
+        if dur < 180.0:
+            return max(0.2, dur / 180.0)
+        return max(0.1, 1.0 - (dur - 300.0) / 600.0)
+    # Podcast / general: hợp cho video dài (120s..14400s), đỉnh 10p..2h
+    if 600.0 <= dur <= 7200.0:
+        return 1.0
+    if 120.0 <= dur < 600.0:
+        return 0.6 + 0.4 * (dur - 120.0) / 480.0
+    if dur < 120.0:
+        return max(0.2, 0.6 * dur / 120.0)
+    if dur <= MAX_DUR_LONG:
+        return max(0.5, 1.0 - 0.5 * (dur - 7200.0) / 7200.0)
+    return max(0.1, 0.5 - (dur - MAX_DUR_LONG) / MAX_DUR_LONG)
+
+
+def score(v: Video, keywords: list[str], content_type: str = "music") -> tuple[float, dict[str, float]]:
     """Điểm 0..100 (làm tròn 1 chữ số) và thành phần giải thích."""
+    if content_type not in VALID_CONTENT_TYPES:
+        raise ValueError(f"content_type phải thuộc {VALID_CONTENT_TYPES}")
     views = max(0, v.view_count or 0)
     # log10(10M) ~ 7 -> 1.0
     view_s = min(1.0, math.log10(views + 1) / 7.0) if views > 0 else 0.0
@@ -195,13 +230,7 @@ def score(v: Video, keywords: list[str]) -> tuple[float, dict[str, float]]:
         like_s = 0.5  # thiếu dữ liệu -> trung tính 0.5
     subs_s = 1.0 if v.has_subs else 0.0
 
-    dur = v.duration or 0.0
-    if 180.0 <= dur <= 300.0:
-        dur_s = 1.0
-    elif dur < 180.0:
-        dur_s = max(0.2, dur / 180.0)
-    else:
-        dur_s = max(0.1, 1.0 - (dur - 300.0) / 600.0)
+    dur_s = _duration_fit(v.duration or 0.0, content_type)
 
     nt = normalize_title(v.title)
     kw_tokens = {w for k in keywords for w in normalize_title(k).split() if len(w) >= 2}
@@ -249,7 +278,7 @@ def rank(
     unique, rej2 = dedupe(filtered, seen_ids, norm_seen)
     rejected = rej1 + rej2
 
-    scored = [(v, *score(v, keywords)) for v in unique]
+    scored = [(v, *score(v, keywords, content_type=f.content_type)) for v in unique]
     scored.sort(key=lambda item: (-item[1], item[0].id))
     kept = scored[:MAX_CANDIDATES]
 

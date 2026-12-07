@@ -24,6 +24,8 @@ class SourceInfo(BaseModel):
     fp: str = ""
     content_box: tuple[int, int, int, int] | None = Field(
         default=None, description="Vùng hình thật (x, y, w, h) sau khi bỏ viền đen")
+    chapters: list[dict] = Field(default_factory=list, description="Danh sách chapter [{title, start_time, end_time}]")
+    heatmap: list[dict] = Field(default_factory=list, description="Most Replayed [{start_time, end_time, value}]")
 
 
 class AudioAnalysis(BaseModel):
@@ -66,9 +68,33 @@ class LyricLine(BaseModel):
     end: float
 
 
+CAPTION_STYLES: tuple[str, ...] = (
+    "classic",
+    "modern",
+    "hormozi",
+    "box_highlight",
+    "podcast_clean",
+    "mrbeast_pop",
+    "minimal_cinema",
+    "karaoke_neon",
+)
+
+CaptionStyle = Literal[
+    "classic",
+    "modern",
+    "hormozi",
+    "box_highlight",
+    "podcast_clean",
+    "mrbeast_pop",
+    "minimal_cinema",
+    "karaoke_neon",
+]
+
+
 class Crop(BaseModel):
-    mode: Literal["face", "center", "blur", "multi"]
+    mode: Literal["face", "center", "blur", "multi", "split"]
     cx: float = 0.5  # tâm crop theo chiều ngang, chuẩn hoá 0..1
+    cx2: float | None = Field(default=None, description="Tâm crop mặt thứ 2 khi mode='split'")
     keys: list[tuple[float, float]] = Field(
         default=[], description="Keyframe (t trong clip, cx) để khung bám theo người; rỗng = đứng yên")
 
@@ -130,14 +156,15 @@ class EditPlan(BaseModel):
     height: int = 1920
     fps: int = 30
     layout: Literal["fill", "stack"] = "fill"
-    style: Literal["classic", "modern"] = "classic"
+    style: CaptionStyle = "classic"
+    brand_kit_fp: str = ""
     segments: list[Segment]
     hook_card: HookCard | None = None
     brand: Brand = Brand()
     lines: list[LyricLine] = Field(default=[], description="Lời theo câu, thời gian theo timeline đầu ra")
     words: list[Word] = Field(default=[], description="Từ hát có timestamp theo timeline đầu ra")
     downbeats: list[float] = Field(default=[], description="Mốc phách mạnh theo timeline đầu ra")
-    lyrics_source: Literal["youtube", "whisper", "none"] = "none"
+    lyrics_source: Literal["youtube", "whisper", "custom", "none"] = "none"
     tracks: dict[str, list[LyricLine]] = {}
     burn_lang: str = ""
     caption: str = ""

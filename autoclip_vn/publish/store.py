@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 
-from .models import PLATFORMS, STATUSES
+from .models import PLATFORMS, STATUSES, VALID_PRIVACY_STATUSES
 
 PUBLISH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS posts (
   title TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
   hashtags_json TEXT NOT NULL DEFAULT '[]',
+  category_id TEXT NOT NULL DEFAULT '10',
+  privacy_status TEXT NOT NULL DEFAULT 'private',
   scheduled_at REAL,
   status TEXT NOT NULL DEFAULT 'draft',
   copyright_ack INTEGER NOT NULL DEFAULT 0,
@@ -35,6 +37,17 @@ CREATE INDEX IF NOT EXISTS posts_job_id ON posts(job_id);
 
 def ensure_schema(c: sqlite3.Connection) -> None:
     c.executescript(PUBLISH_SCHEMA)
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(posts)")}
+    for col, ddl in (
+        ("category_id", "category_id TEXT NOT NULL DEFAULT '10'"),
+        ("privacy_status", "privacy_status TEXT NOT NULL DEFAULT 'private'"),
+    ):
+        if col not in cols:
+            try:
+                c.execute(f"ALTER TABLE posts ADD COLUMN {ddl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column name" not in str(e):
+                    raise
 
 
 def _db():
@@ -44,6 +57,7 @@ def _db():
 
 
 def _row_to_dict(r: sqlite3.Row) -> dict:
+    keys = set(r.keys())
     return {
         "id": int(r["id"]),
         "job_id": int(r["job_id"]),
@@ -51,6 +65,8 @@ def _row_to_dict(r: sqlite3.Row) -> dict:
         "title": str(r["title"] or ""),
         "description": str(r["description"] or ""),
         "hashtags": json.loads(r["hashtags_json"] or "[]"),
+        "category_id": str(r["category_id"] or "10") if "category_id" in keys else "10",
+        "privacy_status": str(r["privacy_status"] or "private") if "privacy_status" in keys else "private",
         "scheduled_at": r["scheduled_at"],
         "status": str(r["status"]),
         "copyright_ack": bool(r["copyright_ack"]),
@@ -72,22 +88,31 @@ def create_post(
     description: str,
     hashtags: list[str],
     scheduled_at: float | None = None,
+    category_id: str = "10",
+    privacy_status: str = "private",
 ) -> dict:
     if platform not in PLATFORMS:
         raise ValueError(f"Nền tảng phải thuộc {PLATFORMS}")
+    cat_id = (str(category_id or "10").strip() or "10")[:20]
+    priv = str(privacy_status or "private").strip() or "private"
+    if priv not in VALID_PRIVACY_STATUSES:
+        raise ValueError(f"privacy_status phải thuộc {VALID_PRIVACY_STATUSES}")
     db = _db()
     now = time.time()
     with db._lock:
         c = db.conn()
         cur = c.execute(
-            "INSERT INTO posts(job_id, platform, title, description, hashtags_json, scheduled_at,"
-            " status, copyright_ack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?)",
+            "INSERT INTO posts(job_id, platform, title, description, hashtags_json, category_id, privacy_status,"
+            " scheduled_at, status, copyright_ack, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?)",
             (
                 int(job_id),
                 platform,
                 title,
                 description,
                 json.dumps(hashtags, ensure_ascii=False),
+                cat_id,
+                priv,
                 scheduled_at,
                 now,
                 now,
@@ -158,6 +183,8 @@ _UPDATABLE = frozenset({
     "title",
     "description",
     "hashtags_json",
+    "category_id",
+    "privacy_status",
     "scheduled_at",
     "status",
     "copyright_ack",
@@ -178,6 +205,13 @@ def update_post(pid: int, *, conn: sqlite3.Connection | None = None, **fields) -
     bad = set(fields) - _UPDATABLE
     if bad:
         raise ValueError(f"Trường không thể cập nhật: {sorted(bad)}")
+    if "category_id" in fields:
+        fields["category_id"] = (str(fields["category_id"] or "10").strip() or "10")[:20]
+    if "privacy_status" in fields:
+        priv = str(fields["privacy_status"] or "private").strip() or "private"
+        if priv not in VALID_PRIVACY_STATUSES:
+            raise ValueError(f"privacy_status phải thuộc {VALID_PRIVACY_STATUSES}")
+        fields["privacy_status"] = priv
     fields["updated_at"] = time.time()
     cols = ", ".join(f"{k}=?" for k in fields)
     vals = [*fields.values(), int(pid)]

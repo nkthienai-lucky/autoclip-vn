@@ -77,3 +77,76 @@ def test_rank_empty_warns_and_deterministic_order():
     b = make_video("a_id", title="Nhạc B", view_count=1000)
     r = rank([a, b], Filters(), ["nhạc"])
     assert [v.id for v, _, _ in r.kept] == ["a_id", "b_id"]
+
+
+def test_content_type_podcast_and_general_filters_score_expand():
+    from autoclip_vn.config import LLMConfig
+    from autoclip_vn.discover.expand import expand_keywords
+
+    # Default music behavior unchanged
+    assert Filters().content_type == "music"
+    assert Filters().max_dur == 900.0
+    assert Filters(content_type="podcast").max_dur == 14400.0
+    assert Filters(content_type="general").max_dur == 14400.0
+
+    v_pod = make_video("pod1", title="Full Album Podcast Tập 1 - 1 hour talkshow", duration=3600.0, view_count=200_000)
+    v_too_long = make_video("pod_long", title="Siêu dài", duration=15000.0)
+
+    # Music filters reject v_pod (too_long + not_music); podcast/general keep it
+    kept_m, rej_m = apply_filters([v_pod], Filters())
+    assert kept_m == [] and rej_m[0].reason == "too_long"
+
+    kept_p, rej_p = apply_filters([v_pod, v_too_long], Filters(content_type="podcast"))
+    assert [v.id for v in kept_p] == ["pod1"]
+    assert rej_p[0].reason == "too_long"
+
+    kept_g, _ = apply_filters([v_pod], Filters(content_type="general"))
+    assert [v.id for v in kept_g] == ["pod1"]
+
+    # duration_fit rewards long-form podcasts (3600s) instead of crushing to 0.1
+    _, parts_music = score(v_pod, ["podcast"], content_type="music")
+    _, parts_pod = score(v_pod, ["podcast"], content_type="podcast")
+    assert parts_pod["duration_fit"] > parts_music["duration_fit"]
+    assert parts_pod["duration_fit"] == 20.0
+
+    # expand_keywords with podcast/general does not append music suffixes
+    for ct in ("podcast", "general"):
+        kws, src = expand_keywords("Kinh doanh AI", LLMConfig("", "", ""), content_type=ct)
+        assert src == "offline"
+        joined = " ".join(kws).lower()
+        for bad_suf in ("cover", "acoustic", "lyrics", "official audio", "remix"):
+            assert bad_suf not in joined
+
+
+def test_discover_service_podcast_and_openai_usage_hook(tmp_path, monkeypatch):
+    import httpx
+
+    from autoclip_vn import ai_usage, config, settings
+    from autoclip_vn.discover import service
+    from autoclip_vn.discover.expand import openai_chat
+    from autoclip_vn.studio import db
+    from tests.discover_stubs import FakeSearcher
+
+    monkeypatch.setattr(settings, "DATA", tmp_path / "data")
+    monkeypatch.setattr(settings, "SETTINGS_FILE", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(db, "_conn", None)
+    monkeypatch.setattr(config, "llm_config", lambda: config.LLMConfig("", "", ""))
+
+    s = FakeSearcher({
+        "startup viet": [
+            make_video("ep1", title="Tập 10 - Startup Việt Reaction 1 hour", duration=5400.0, view_count=100_000),
+        ],
+    })
+    res = service.discover(topic="startup viet", searcher=s, sleep=lambda _: None, content_type="podcast")
+    assert res["status"] == "done"
+    assert [c["video_id"] for c in res["candidates"]] == ["ep1"]
+
+    tr = httpx.MockTransport(lambda req: httpx.Response(200, json={
+        "choices": [{"message": {"content": '{"keywords": ["startup vietnam", "khoi nghiep"]}'}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+    }))
+    fn = openai_chat(config.LLMConfig("https://api.openai.com/v1", "sk-test-usage", "gpt-4o-mini"), transport=tr)
+    out = fn([{"role": "user", "content": "hi"}])
+    assert "startup vietnam" in out
+    summary = ai_usage.summarize_usage(days=1)
+    assert summary["calls"] >= 1 and summary["total_tokens"] == 20

@@ -159,7 +159,7 @@ def _modern_frame(brand: Brand, out: Path, a: aspects.Aspect) -> Path:
 
 
 def frame_overlay(brand: Brand, out: Path, aspect: aspects.Aspect | None = None, *, style: str = "classic") -> Path:
-    if style == "modern":
+    if style != "classic":
         return _modern_frame(brand, out, aspect or aspects.ASPECTS["9:16"])
     if aspect is not None and aspect.frame_style == "compact":
         return _compact_frame(brand, out, aspect)
@@ -364,7 +364,7 @@ def hook_card(card: HookCard, brand: Brand, out: Path, width: int = 744, *,
     Có `aspect` thì bề rộng lấy theo `aspect.card_w`; vị trí đặt thẻ do `render.build_command` quyết định.
     """
     a = aspect or aspects.ASPECTS["9:16"]
-    if style == "modern":
+    if style != "classic":
         return _modern_hook_card(card, out, a)
     if aspect is not None:
         width = aspect.card_w

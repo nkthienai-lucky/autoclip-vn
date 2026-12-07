@@ -39,8 +39,18 @@ class Options(TransFields, AudioFields):
     duration: float = 50.0
     segments: int = 2
     start: float | None = None
+    forced_end: float | None = None
+    forced_title: str | None = None
+    forced_subtitle: str | None = None
+    forced_caption: str | None = None
+    forced_hashtags: list[str] | None = None
     layout: str = "auto"  # auto | fill | stack
-    style: str = "modern"  # modern (viral tối giản) | classic (khung cổ điển)
+    multi_layout: str = "stack"  # auto | split | stack | follow
+    aspect: str = "9:16"
+    style: str = "modern"  # preset trong CAPTION_STYLES
+    brand_kit_id: str = ""
+    custom_srt: str = ""
+    out_suffix: str = ""
     lyrics: bool = True
     whisper_model: str | None = None  # None = theo Cài đặt (stt.local_model)
     hook_seconds: float = 5.5
@@ -80,7 +90,8 @@ SCAN_STEP = 0.1
 
 
 def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
-               prefix: str = "c", single_pass: bool = False) -> tuple[list[Clip], list[dict]]:
+               prefix: str = "c", single_pass: bool = False,
+               multi_layout: str = "stack") -> tuple[list[Clip], list[dict]]:
     if single_pass:
         from .analysis.decode import scan_window
 
@@ -108,7 +119,7 @@ def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
                     samples.append((float(tt - a), fs))
             else:
                 samples = sampler.sample_all(a, b, box)
-            crop = plan_crop(samples, aspect, crop_frac)
+            crop = plan_crop(samples, aspect, crop_frac, multi_layout=multi_layout)
             clips.append(Clip(id=f"{prefix}{i + 1}", src_in=round(a, 3), src_out=round(b, 3), start=round(t, 3),
                               crop=crop))
             debug.append({"shot": [round(a, 2), round(b, 2)], "samples": len(samples),

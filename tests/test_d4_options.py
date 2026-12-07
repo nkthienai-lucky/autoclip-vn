@@ -205,7 +205,7 @@ def test_api_music_list_and_translate_endpoint_and_cli(env, monkeypatch):
 def test_stages_match(env):
     for c in registry.all_concepts():
         assert list(c.stages) == runner.STAGES[c.kind]
-        if c.kind != "analyze":
+        if c.kind not in ("analyze", "viral_clips"):
             assert "audio_final" in c.stages and "voiceover" in c.stages
         if c.kind in ("chorus", "single", "notcao"):
             assert "translate_subs" in c.stages

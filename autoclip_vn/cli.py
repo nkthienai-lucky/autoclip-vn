@@ -109,17 +109,21 @@ def run_cmd(
     from . import engine
     from .concepts import registry
 
-    c = registry.get(kind)
-    raw = _parse_kv_opts(kind, opt)
+    try:
+        c = registry.get(kind)
+    except ValueError as e:
+        raise typer.BadParameter(f"{e}. Có: {', '.join(registry.kinds())}") from e
+    canon_kind = c.kind
+    raw = _parse_kv_opts(canon_kind, opt)
     if source_b:
         raw["source_b"] = source_b
     from .studio.validate import check_source, clean_options
 
     try:
-        clean = clean_options(kind, raw, [check_source(source)] if c.needs_second_source else None)
+        clean = clean_options(canon_kind, raw, [check_source(source)] if c.needs_second_source else None)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    res = engine.run_job(kind, source, {**clean, "work_dir": work_dir, "out_dir": out_dir})
+    res = engine.run_job(canon_kind, source, {**clean, "work_dir": work_dir, "out_dir": out_dir})
     console.rule("Kết quả")
     console.print_json(data={k: v for k, v in res.items() if isinstance(v, (str, int, float, bool, list, dict))},
                        default=str)
@@ -937,6 +941,36 @@ def gpu_worker_cmd(
         server.run()
     finally:
         gpu_worker._stop_tunnel_proc(tunnel_proc)
+
+
+@app.command()
+def doctor(
+    json_out: bool = typer.Option(False, "--json", help="Xuất JSON"),
+) -> None:
+    """Chẩn đoán môi trường chạy AutoClip-VN."""
+    import json
+
+    from . import doctor as doctor_mod
+
+    rep = doctor_mod.run_doctor()
+    if json_out:
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        print(doctor_mod.format_doctor_text(rep))
+    if rep["summary"]["fail"] > 0:
+        raise typer.Exit(1)
+
+
+@app.command()
+def mcp() -> None:
+    """Chạy MCP server (JSON-RPC 2.0 qua stdio)."""
+    rpc_fd = os.dup(1)
+    rpc_out = os.fdopen(rpc_fd, "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    from . import mcp_server
+
+    mcp_server.serve(sys.stdin, rpc_out)
 
 
 if __name__ == "__main__":

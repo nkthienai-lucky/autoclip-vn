@@ -152,7 +152,10 @@ def _f(x: float, nd: int = 3) -> str:
 
 
 def _crop_doc(crop) -> dict:
-    return {"mode": crop.mode, "cx": _f(crop.cx, 4), "keys": [[_f(t), _f(cx, 4)] for t, cx in crop.keys]}
+    doc = {"mode": crop.mode, "cx": _f(crop.cx, 4), "keys": [[_f(t), _f(cx, 4)] for t, cx in crop.keys]}
+    if crop.cx2 is not None:
+        doc["cx2"] = _f(crop.cx2, 4)
+    return doc
 
 
 def encoder_id(venc: list[str]) -> str:
@@ -253,6 +256,8 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
     }
     if plan.style != "classic":
         out["style"] = plan.style
+    if plan.brand_kit_fp:
+        out["brand_kit_fp"] = plan.brand_kit_fp
     return out
 
 

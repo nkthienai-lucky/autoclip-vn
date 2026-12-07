@@ -29,11 +29,13 @@ DEFAULTS: dict[str, Any] = {
     "retention_days": 0,  # tuổi tối đa (ngày, 0 = không giới hạn)
     "pitch_scan": "vocals",  # vocals (chính xác) | mix (nhanh, hợp CPU: bỏ Demucs khi quét)
     "llm": {"base_url": "", "api_key": "", "model": ""},
-    "stt": {"provider": "local", "local_model": "medium", "base_url": "", "api_key": "", "model": "whisper-1"},
+    "stt": {"provider": "local", "local_model": "medium", "language": "vi", "base_url": "", "api_key": "", "model": "whisper-1"},
     "tts": {"provider": "off", "voice": "", "model": "", "base_url": "", "api_key": "", "piper_model": "",
             "fallback": "espeak"},
     "music": {"dir": "", "volume_db": -18},
     "brand": {"name": "TÊN KÊNH", "tagline": "ÂM NHẠC • SHOWBIZ • CONCERT"},
+    "brand_kits": [],
+    "active_brand_kit": "",
     "access_token": "",  # đặt khi mở ra mạng/server
     "webhook": {"inbound_secret": ""},  # khoá HMAC-SHA256 cho POST /api/webhooks/trigger
     "automation": {
@@ -53,6 +55,7 @@ DEFAULTS: dict[str, Any] = {
 }
 SECRET_PATHS = ("llm.api_key", "stt.api_key", "tts.api_key", "access_token", "webhook.inbound_secret")
 WHISPER = {"tiny", "base", "small", "medium", "large-v2", "large-v3"}
+STT_LANGUAGES = {"auto", "vi", "en", "ja", "ko", "zh", "th", "id", "fr", "es", "de"}
 _SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
 _SHEET_URL_ID_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,128})(?=[/?#]|$)")
 _CHAT_ID_RE = re.compile(r"^-?\d{1,20}$")
@@ -68,13 +71,16 @@ SPEC: dict[str, Any] = {
     "retention_days": ("int", (0, 3650)),
     "pitch_scan": ("enum", {"vocals", "mix"}),
     "llm": {"base_url": ("url", 300), "api_key": ("str", 512), "model": ("str", 200)},
-    "stt": {"provider": ("enum", {"local", "api"}), "local_model": ("enum", WHISPER), "base_url": ("url", 300),
+    "stt": {"provider": ("enum", {"local", "api"}), "local_model": ("enum", WHISPER),
+            "language": ("enum", STT_LANGUAGES), "base_url": ("url", 300),
             "api_key": ("str", 512), "model": ("str", 200)},
     "tts": {"provider": ("enum", {"off", "espeak", "piper", "api"}), "voice": ("str", 200), "model": ("str", 200),
             "base_url": ("url", 300), "api_key": ("str", 512), "piper_model": ("str", 200),
             "fallback": ("enum", {"none", "espeak"})},
     "music": {"dir": ("str", 1000), "volume_db": ("int", (-40, -6))},
     "brand": {"name": ("str", 80), "tagline": ("str", 120)},
+    "brand_kits": ("brand_kits", 20),
+    "active_brand_kit": ("str", 64),
     "access_token": ("str", 128),
     "webhook": {"inbound_secret": ("str", 128)},
     "automation": {
@@ -141,6 +147,20 @@ def _check_value(spec: tuple, v: Any) -> Any:
         if len(normalized) > arg:
             raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")
         return normalized
+    if kind == "brand_kits":
+        if not isinstance(v, list) or len(v) > arg:
+            raise ValueError(f"brand_kits phải là danh sách tối đa {arg} bộ")
+        from .brand_kit import BrandKit
+
+        out_kits = []
+        seen_ids: set[str] = set()
+        for item in v:
+            bk = BrandKit.model_validate(item)
+            if bk.id in seen_ids:
+                raise ValueError(f"Trùng BrandKit id: {bk.id}")
+            seen_ids.add(bk.id)
+            out_kits.append(bk.model_dump())
+        return out_kits
     if kind == "event_list":
         if not isinstance(v, str) or len(v) > arg:
             raise ValueError(f"phải là chuỗi (tối đa {arg} ký tự)")

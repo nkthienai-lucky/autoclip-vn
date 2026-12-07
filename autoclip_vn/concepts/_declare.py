@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..aspects import RATIOS
+from ..models import CAPTION_STYLES
 from ..settings import WHISPER
 from ._audio_opts import AUDIO_OPTIONS, TRANS_OPTIONS
 from .registry import Concept, OptionSpec as O, register
@@ -21,6 +23,11 @@ def _make_opts(*, segments: bool) -> tuple[O, ...]:
         O("start", "Điểm bắt đầu (giây)", "num", None, 0, 86400, help="Để trống = tự chọn"),
         O("layout", "Bố cục", "enum", "auto", choices=("auto", "fill", "stack"),
           help="auto = tự chọn; fill = crop dọc kín; stack = video + nền mờ"),
+        O("style", "Kiểu phụ đề", "enum", "classic", choices=CAPTION_STYLES),
+        O("brand_kit_id", "Brand Kit ID", "str", None, hi=64),
+        O("custom_srt", "Phụ đề riêng (.srt/.vtt)", "str", None, hi=500),
+        O("multi_layout", "Bố cục nhiều người", "enum", "stack", choices=("auto", "split", "stack", "follow")),
+        O("aspect", "Tỉ lệ khung hình", "enum", "9:16", choices=RATIOS),
         O("lyrics", "Lời bài hát", "bool", True),
         O("whisper_model", "Model nhận lời", "enum", None, choices=_WHISPER, help="Để trống = theo Cài đặt"),
         _BRAND,
@@ -82,3 +89,26 @@ register(Concept(
      *AUDIO_OPTIONS),
     "autoclip_vn.concepts.lyricvideo",
     description="Nền động đập theo nhịp + lời chạy karaoke từng từ trên âm thanh gốc của điệp khúc."))
+register(Concept(
+    kind="viral_clips",
+    title="Cắt nhiều clip viral (1→N)",
+    stages=("1_nap_nguon", "2_lay_loi_thoai", "3_chon_viral_clips"),
+    options=(
+        O("max_clips", "Số clip tối đa", "int", 5, 1, 15),
+        O("min_clip_s", "Độ dài tối thiểu (giây)", "num", 20, 5, 90),
+        O("max_clip_s", "Độ dài tối đa (giây)", "num", 60, 15, 120),
+        O("min_score", "Điểm viral tối thiểu", "num", 6.5, 0, 10),
+        O("review_before_render", "Duyệt trước khi render", "bool", False,
+          help="Bật = chỉ lưu danh sách ứng viên để duyệt; tắt = tự động tạo các job render"),
+        O("style", "Kiểu phụ đề", "enum", "modern", choices=CAPTION_STYLES),
+        O("brand_kit_id", "Brand Kit ID", "str", None, hi=64),
+        O("multi_layout", "Bố cục nhiều người", "enum", "auto", choices=("auto", "split", "stack", "follow")),
+        O("aspect", "Tỉ lệ khung hình", "enum", "9:16", choices=RATIOS),
+        O("custom_srt", "Phụ đề riêng (.srt/.vtt)", "str", None, hi=500),
+        _BRAND,
+        O("tagline", "Dòng nhỏ dưới tên kênh", "str", None, hi=120),
+    ),
+    module="autoclip_vn.concepts.viral_clips",
+    aliases=("viral", "podcast", "highlights"),
+    description="Tự động tìm & cắt nhiều đoạn viral từ video dài / podcast (LLM + Heatmap/RMS).",
+))

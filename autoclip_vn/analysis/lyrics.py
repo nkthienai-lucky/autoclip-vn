@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import unicodedata
 from pathlib import Path
 
-from ..models import Word
+from ..models import LyricLine, Word
 
 
 def nfc(s: str) -> str:
@@ -82,6 +83,52 @@ def shift_words(words: list[Word], start: float, end: float) -> list[Word]:
         if e - s >= 0.05:
             out.append(Word(w=w.w, start=round(s, 3), end=round(e, 3)))
     return out
+
+
+_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def words_from_sub(sub_path: Path, start: float = 0.0, end: float | None = None) -> tuple[list[LyricLine], list[Word]]:
+    """Đọc phụ đề .srt/.vtt/.ass (qua pysubs2) hoặc .json3 -> (lines, words) tương đối với `start`."""
+    sub_path = Path(sub_path)
+    win_end = 1e12 if end is None else float(end)
+    if sub_path.suffix.lower() == ".json3":
+        words = words_from_json3(sub_path, start, win_end)
+        from ..subtitles import words_to_lines
+
+        return words_to_lines(words), words
+
+    import pysubs2
+
+    subs = pysubs2.load(str(sub_path), encoding="utf-8-sig")
+    lines: list[LyricLine] = []
+    words: list[Word] = []
+    for ev in subs:
+        ev_s = ev.start / 1000.0
+        ev_e = ev.end / 1000.0
+        if ev_e <= start or ev_s >= win_end:
+            continue
+        s_rel = max(ev_s, start) - start
+        e_rel = min(ev_e, win_end) - start
+        if e_rel - s_rel < 0.05:
+            continue
+        raw = _HTML_TAG.sub(" ", ev.plaintext.replace("\r", " ").replace("\n", " "))
+        cleaned = _BRACKETS.sub(" ", nfc(raw))
+        toks = [c for c in (_clean(t) for t in cleaned.split()) if c]
+        if not toks:
+            continue
+        lines.append(LyricLine(text=" ".join(toks), start=round(s_rel, 3), end=round(e_rel, 3)))
+        dur = e_rel - s_rel
+        weights = [max(1, len(tok)) for tok in toks]
+        total_w = sum(weights)
+        cur = s_rel
+        for i, (tok, wt) in enumerate(zip(toks, weights)):
+            w_end = e_rel if i == len(toks) - 1 else cur + dur * (wt / total_w)
+            words.append(Word(w=tok, start=round(cur, 3), end=round(max(cur + 0.02, w_end), 3)))
+            cur = w_end
+    lines.sort(key=lambda ln: (ln.start, ln.end))
+    words.sort(key=lambda w: (w.start, w.end))
+    return lines, words
 
 
 def _is_hallucination(text: str) -> bool:
@@ -205,11 +252,42 @@ def _load_whisper_audio(wav: Path):
     return audio
 
 
-def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto") -> list[Word]:
-    return words_from_whisper_ex(wav, model_size, device)[0]
+def _resolve_stt_language(language: str | None) -> str:
+    if language is None:
+        try:
+            from .. import settings
+
+            language = settings.load().get("stt", {}).get("language", "vi")
+        except Exception:  # noqa: BLE001
+            language = "vi"
+    return (str(language or "vi").strip().lower()) or "vi"
 
 
-def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "auto") -> tuple[list[Word], str]:
+def _audio_duration_s(media_path: Path, payload: dict | None = None) -> float:
+    if isinstance(payload, dict):
+        dur = payload.get("duration")
+        if isinstance(dur, (int, float)) and dur > 0:
+            return float(dur)
+    try:
+        import soundfile as sf
+
+        return float(sf.info(str(media_path)).duration)
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(payload, dict):
+        ends = [float(w["end"]) for w in (payload.get("words") or []) if isinstance(w, dict) and "end" in w]
+        if ends:
+            return max(ends)
+    return 0.0
+
+
+def words_from_whisper(wav: Path, model_size: str = "medium", device: str = "auto",
+                       language: str | None = None) -> list[Word]:
+    return words_from_whisper_ex(wav, model_size, device, language=language)[0]
+
+
+def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "auto",
+                          language: str | None = None) -> tuple[list[Word], str]:
     """Nhận lời trên đoạn audio (đã cắt theo cửa sổ). Trả (từ, thiết bị THỰC SỰ dùng: 'cuda' | 'cpu')."""
     from . import remote_gpu
 
@@ -217,6 +295,7 @@ def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "
     if remote_res is not None:
         return remote_res
 
+    lang = _resolve_stt_language(language)
     preload_cuda_libs()
 
     from ..config import torch_device
@@ -239,7 +318,9 @@ def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "
                 kw = {"vad_filter": use_vad, "condition_on_previous_text": False, "beam_size": 5, "word_timestamps": True}
                 if use_vad:
                     kw["vad_parameters"] = {"threshold": 0.3, "min_silence_duration_ms": 500}
-                segments, _ = model.transcribe(audio, language="vi", **kw)
+                if lang != "auto":
+                    kw["language"] = lang
+                segments, _ = model.transcribe(audio, **kw)
                 found: list[Word] = []
                 for seg in segments:
                     if seg.no_speech_prob > max_nsp or seg.avg_logprob < min_lp or _is_hallucination(seg.text):
@@ -262,22 +343,68 @@ def words_from_whisper_ex(wav: Path, model_size: str = "medium", device: str = "
     raise RuntimeError(f"faster-whisper thất bại: {last_err}")
 
 
-def words_from_api(wav: Path, base_url: str, api_key: str, model: str = "whisper-1") -> list[Word]:
+def words_from_api(wav: Path, base_url: str, api_key: str, model: str = "whisper-1",
+                   language: str | None = None) -> list[Word]:
     """Nhận lời qua API tương thích OpenAI (/audio/transcriptions, timestamp theo từ)."""
     import httpx
 
-    with open(wav, "rb") as f:
-        r = httpx.post(
-            f"{base_url.rstrip('/')}/audio/transcriptions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            files={"file": (Path(wav).name, f, "audio/wav")},
-            data={"model": model, "language": "vi", "response_format": "verbose_json",
-                  "timestamp_granularities[]": "word"},
-            timeout=180,
-        )
-    r.raise_for_status()
+    lang = _resolve_stt_language(language)
+    form_data: dict[str, str] = {
+        "model": model,
+        "response_format": "verbose_json",
+        "timestamp_granularities[]": "word",
+    }
+    if lang != "auto":
+        form_data["language"] = lang
+
+    wav_path = Path(wav)
+    mime = "audio/mpeg" if wav_path.suffix.lower() == ".mp3" else "audio/wav"
+    t0 = time.monotonic()
+    try:
+        with open(wav_path, "rb") as f:
+            r = httpx.post(
+                f"{base_url.rstrip('/')}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                files={"file": (wav_path.name, f, mime)},
+                data=form_data,
+                timeout=180,
+            )
+        r.raise_for_status()
+        payload = r.json()
+        dur = _audio_duration_s(wav_path, payload if isinstance(payload, dict) else None)
+        try:
+            from .. import ai_usage
+
+            ai_usage.record_usage(
+                "stt_api",
+                base_url=base_url,
+                model=model,
+                audio_seconds=dur,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=True,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:
+        dur = _audio_duration_s(wav_path)
+        try:
+            from .. import ai_usage
+
+            ai_usage.record_usage(
+                "stt_api",
+                base_url=base_url,
+                model=model,
+                audio_seconds=dur,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=False,
+                error=f"{type(e).__name__}: {e}",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
     out = []
-    for w in r.json().get("words", []):
+    for w in (payload.get("words") or []) if isinstance(payload, dict) else []:
         tok = _clean(w.get("word", ""))
         if tok:
             out.append(Word(w=tok, start=round(w["start"], 3), end=round(max(w["end"], w["start"] + 0.08), 3)))
@@ -297,3 +424,68 @@ def transcribe_words_ex(wav: Path, local_model: str | None = None) -> tuple[list
 def transcribe_words(wav: Path, local_model: str | None = None) -> list[Word]:
     """Dùng nhà cung cấp theo cài đặt: 'local' (faster-whisper) hoặc 'api'."""
     return transcribe_words_ex(wav, local_model)[0]
+
+
+def transcribe_long_audio(
+    media_path: Path,
+    *,
+    max_chunk_s: float = 1200.0,
+    subtitle_path: Path | str | None = None,
+    work_dir: Path | None = None,
+    lyrics_source_hint: str | None = None,
+) -> tuple[list[LyricLine], list[Word], str]:
+    """Nhận lời thoại cho video dài (podcast/interview): ưu tiên phụ đề có sẵn, không có thì chia khúc MP3 16kHz 64k."""
+    import tempfile
+
+    if subtitle_path and Path(subtitle_path).is_file():
+        sub_p = Path(subtitle_path)
+        lines, words = words_from_sub(sub_p)
+        if words or lines:
+            src = lyrics_source_hint or ("custom" if sub_p.suffix.lower() in (".srt", ".vtt") else "youtube")
+            return lines, words, src
+
+    from ..cachefs import atomic_replace
+    from ..media import probe, run
+    from ..subtitles import words_to_lines
+
+    media_path = Path(media_path)
+    info = probe(media_path)
+    duration = float(info["format"]["duration"])
+    if duration <= 0:
+        return [], [], "none"
+
+    chunk_len = max(1.0, float(max_chunk_s))
+    all_words: list[Word] = []
+
+    def _run_chunks(cdir: Path) -> None:
+        cdir.mkdir(parents=True, exist_ok=True)
+        offset = 0.0
+        idx = 0
+        while offset < duration - 0.05:
+            dur = min(chunk_len, duration - offset)
+            chunk_mp3 = cdir / f"chunk_{idx:03d}_{int(round(offset))}_{int(round(dur))}.mp3"
+            if not chunk_mp3.is_file() or chunk_mp3.stat().st_size == 0:
+                cmd = [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-ss", f"{offset:.3f}", "-t", f"{dur:.3f}",
+                    "-i", str(media_path), "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+                    "-f", "mp3",
+                ]
+                atomic_replace(chunk_mp3, lambda tmp, c=cmd: run([*c, str(tmp)]))
+            try:
+                ws = transcribe_words(chunk_mp3)
+                for w in ws:
+                    all_words.append(Word(w=w.w, start=round(w.start + offset, 3), end=round(w.end + offset, 3)))
+            except Exception as e:  # noqa: BLE001
+                print(f"[lyrics] Bỏ qua khúc {idx} ({offset:.0f}s): {e}", flush=True)
+            offset += dur
+            idx += 1
+
+    if work_dir is not None:
+        _run_chunks(Path(work_dir) / "stt_chunks")
+    else:
+        with tempfile.TemporaryDirectory(prefix="stt_chunks_") as tmp:
+            _run_chunks(Path(tmp))
+
+    lines = words_to_lines(all_words)
+    return lines, all_words, ("whisper" if all_words else "none")

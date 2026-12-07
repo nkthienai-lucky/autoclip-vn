@@ -314,12 +314,39 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 .notes td,.notes th{padding:4px 5px;font-size:12px}.notes input{width:68px;min-height:26px!important;padding:2px 5px!important;font-size:12px}
 .selrow td{background:var(--acc-soft)}
 
+/* Wave 3G: Brand Kit Live Preview, Doctor, Candidates, SRT Dropzone */
+.bk-layout{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:18px;align-items:start}
+.bk-color-row{display:flex;align-items:center;gap:6px}
+.bk-color-row input[type="color"]{width:36px;min-width:36px;height:var(--h-md);padding:2px;border-radius:var(--r-sm);border:1px solid var(--border-strong);background:var(--bg-elevated);cursor:pointer}
+.bk-color-row input[type="text"]{font-family:var(--font-mono);text-transform:uppercase}
+.bk-stage{position:relative;width:100%;aspect-ratio:9/16;border-radius:var(--r-md);border:1px solid var(--border-strong);background:radial-gradient(circle at 50% 30%,rgba(56,189,248,.16),transparent 55%),radial-gradient(circle at 20% 80%,rgba(225,29,99,.18),transparent 50%),linear-gradient(180deg,#111626 0%,#06070c 100%);overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:14px 12px;user-select:none}
+.bk-stage-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;color:rgba(255,255,255,.7)}
+.bk-stage-brand{font-size:10.5px;font-weight:700;letter-spacing:.08em;color:#ffd34d}
+.bk-stage-cap-wrap{position:absolute;left:10px;right:10px;display:flex;justify-content:center;align-items:center;text-align:center;pointer-events:none;transition:top 160ms ease}
+.bk-cap-line{display:inline-flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 6px;padding:4px 8px;border-radius:8px;line-height:1.25;max-width:100%;word-break:break-word}
+.bk-word{display:inline-block;padding:1px 3px;border-radius:5px;transition:transform 140ms ease,color 140ms ease,background 140ms ease}
+.bk-word.act{transform:scale(1.1)}
+.doc-group{margin-top:12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.015);overflow:hidden}
+.doc-group-head{padding:8px 12px;font-size:12.5px;font-weight:700;color:var(--text-sec);background:rgba(255,255,255,.025);border-bottom:1px solid var(--border)}
+.doc-item{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border)}
+.doc-item:last-child{border-bottom:0}
+.doc-item-body{flex:1;min-width:0}
+.doc-item-title{font-weight:600;font-size:13px;color:var(--text)}
+.doc-item-detail{font-size:12px;color:var(--text-sec);margin-top:2px;overflow-wrap:anywhere}
+.doc-item-hint{font-size:12px;color:var(--warn);margin-top:4px;padding:4px 8px;border-radius:var(--r-sm);background:var(--warn-soft);border:1px solid rgba(251,191,36,.25)}
+.cand-list{display:flex;flex-direction:column;gap:8px;max-height:56vh;overflow-y:auto;margin-top:10px}
+.cand-item{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg-elevated);transition:border-color var(--ease)}
+.cand-item:hover{border-color:var(--border-strong)}
+.cand-item.dis{opacity:.7}
+.cand-time{font-family:var(--font-mono);font-size:11.5px;padding:2px 7px;border-radius:var(--r-pill);background:var(--acc2-soft);color:var(--acc2);border:1px solid rgba(56,189,248,.3);white-space:nowrap}
+
 /* Responsive Breakpoints */
 @media(max-width:1160px){
   .lib-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:960px){
-  .create-layout,.g-2,.g2,.g3{grid-template-columns:1fr}
+  .create-layout,.g-2,.g2,.g3,.bk-layout{grid-template-columns:1fr}
+  .bk-stage{max-width:250px;margin:0 auto}
   .concept-rail #concepts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-4,.g-stats,.sys{grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-5{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -424,6 +451,14 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--text)"><svg class="ico"><use href="#i-upload"/></svg>Chọn hoặc kéo thả file video / âm thanh từ máy</span>
         <span class="hint" style="margin:0">MP4, MOV, MKV, MP3, WAV — tự động thêm vào danh sách nguồn</span>
       </label>
+      <div class="dropzone" id="srt_dropzone" style="margin-top:8px;padding:8px 14px">
+        <input type="file" id="up_srt" accept=".srt,.vtt">
+        <label for="up_srt" style="margin:0;cursor:pointer;display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--text)"><svg class="ico"><use href="#i-upload"/></svg>Tải sẵn phụ đề (.srt / .vtt — Tuỳ chọn, bỏ qua bước STT)</label>
+        <div class="row-inline" id="srt_status_wrap">
+          <span class="hint" id="srt_hint" style="margin:0">Bỏ qua nhận diện lời AI khi đã có file phụ đề</span>
+          <span class="pill ok hide" id="srt_pill"><span id="srt_name"></span> <button type="button" id="srt_clear" title="Bỏ chọn phụ đề" style="background:none;border:0;color:inherit;cursor:pointer;padding:0 2px;font-weight:700">✕</button></span>
+        </div>
+      </div>
       <div id="optform" class="opt-wrap"></div>
       <div style="margin-top:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
         <button class="btn" id="go"><svg class="ico"><use href="#i-sparkles"/></svg>Bắt đầu tạo video</button>
@@ -442,6 +477,14 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <button type="button" data-mode="url">Nhập link YouTube</button>
       </div>
       <span class="hint" style="margin:0">Chọn đúng một chế độ để quét metadata chính xác</span>
+    </div>
+    <div class="field" style="margin-bottom:10px">
+      <label for="disc_content_type">Loại nội dung</label>
+      <select id="disc_content_type">
+        <option value="music">Âm nhạc / MV (tối đa 15 phút)</option>
+        <option value="podcast">Podcast / Talkshow / Phỏng vấn (cho phép tới 4 tiếng)</option>
+        <option value="general">Tổng hợp / Reaction (linh hoạt)</option>
+      </select>
     </div>
     <div id="disc_wrap_topic" class="field">
       <label for="disc_topic">Chủ đề / nghệ sĩ / thể loại</label>
@@ -474,7 +517,7 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
     <div class="row-inline" style="margin-bottom:10px;justify-content:space-between">
       <div class="row-inline">
         <label for="disc_kind" style="margin:0">Kiểu video:</label>
-        <select id="disc_kind" class="sm"><option value="chorus">Hai đoạn</option><option value="single">Một đoạn</option><option value="notcao">Đo nốt cao</option><option value="toppeaks">Top đỉnh nốt</option><option value="lyricvideo">Video lời bài hát</option></select>
+        <select id="disc_kind" class="sm"><option value="chorus">Hai đoạn</option><option value="single">Một đoạn</option><option value="viral_clips">Cắt nhiều clip viral (1→N)</option><option value="notcao">Đo nốt cao</option><option value="toppeaks">Top đỉnh nốt</option><option value="lyricvideo">Video lời bài hát</option></select>
         <button class="btn sm" id="disc_approve" disabled><svg class="ico"><use href="#i-check"/></svg>Duyệt &amp; tạo video (0)</button>
         <button class="btn sec sm" id="disc_to_create" disabled><svg class="ico"><use href="#i-plus"/></svg>Gửi sang Tạo mới</button>
         <button class="btn danger sm" id="disc_reject" disabled><svg class="ico"><use href="#i-x"/></svg>Bỏ qua (0)</button>
@@ -526,6 +569,26 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
         <div class="g-2-tight">
           <div class="field"><label for="pub_job">Video từ Thư viện</label><select id="pub_job"></select></div>
           <div class="field"><label for="pub_plat">Nền tảng</label><select id="pub_plat"><option value="export">Gói ZIP (đăng thủ công)</option><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div>
+        </div>
+        <div class="g-2-tight hide" id="pub_yt_opts">
+          <div class="field">
+            <label for="pub_category">Danh mục YouTube</label>
+            <select id="pub_category">
+              <option value="10" selected>10 — Âm nhạc</option>
+              <option value="22">22 — Con người &amp; Blog</option>
+              <option value="24">24 — Giải trí</option>
+              <option value="27">27 — Giáo dục</option>
+              <option value="20">20 — Trò chơi</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pub_privacy">Chế độ hiển thị</label>
+            <select id="pub_privacy">
+              <option value="private" selected>Riêng tư (private)</option>
+              <option value="unlisted">Không công khai (unlisted)</option>
+              <option value="public">Công khai (public)</option>
+            </select>
+          </div>
         </div>
         <div class="field"><label for="pub_title">Tiêu đề bài đăng</label><input id="pub_title" placeholder="Để trống = tự lấy từ tiêu đề dự án"></div>
         <div class="field"><label for="pub_desc">Mô tả / Caption</label><textarea id="pub_desc" style="min-height:68px" placeholder="Để trống = lấy từ caption.txt"></textarea></div>
@@ -579,7 +642,10 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
 
 <section id="tab-settings" class="hide">
   <div class="page-head"><div><h2>Cài đặt hệ thống</h2><p class="sub">Quản lý phần cứng AI, mô hình dịch &amp; lời, nhạc nền bản quyền và bảo mật truy cập.</p></div></div>
-  <h3>Phần cứng &amp; công cụ đang chạy</h3>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:18px 0 10px">
+    <h3 style="margin:0">Phần cứng &amp; công cụ đang chạy</h3>
+    <button type="button" class="btn sec sm" id="doctor_btn"><svg class="ico"><use href="#i-sparkles"/></svg>Chẩn đoán hệ thống (Doctor)</button>
+  </div>
   <div class="sys" id="sys"></div>
   <div id="settings_core_wrap">
   <div class="grid g-2">
@@ -614,7 +680,22 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
     </div>
     <div class="card"><h3 class="card-title">Nhận diện lời bài hát (STT)</h3>
       <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="field"><label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select></div>
+        <div class="g-2-tight">
+          <div class="field"><label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select></div>
+          <div class="field"><label for="s_stt_language">Ngôn ngữ nhận diện (Local &amp; API)</label><select id="s_stt_language">
+            <option value="vi" selected>Tiếng Việt (vi — mặc định)</option>
+            <option value="auto">Tự động nhận diện (auto)</option>
+            <option value="en">English (en)</option>
+            <option value="ja">日本語 (ja)</option>
+            <option value="ko">한국어 (ko)</option>
+            <option value="zh">中文 (zh)</option>
+            <option value="th">ไทย (th)</option>
+            <option value="id">Bahasa Indonesia (id)</option>
+            <option value="fr">Français (fr)</option>
+            <option value="es">Español (es)</option>
+            <option value="de">Deutsch (de)</option>
+          </select></div>
+        </div>
         <div class="row-inline" style="flex-wrap:wrap;gap:6px">
           <button type="button" class="btn sec sm" id="stt_preset_groq">⚡ Groq Free (whisper-large-v3-turbo)</button>
           <button type="button" class="btn ghost sm" id="stt_preset_openai">OpenAI (whisper-1)</button>
@@ -697,6 +778,126 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
       <button type="button" class="btn sec sm" id="addons_refresh"><svg class="ico"><use href="#i-refresh"/></svg>Kiểm tra lại</button>
     </div>
     <div id="addons_list" style="display:flex;flex-direction:column;gap:10px;margin-top:12px"></div>
+  </div>
+  <div class="card" style="margin:14px 0 18px" id="brandkit_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <div>
+        <h3 class="card-title" style="margin:0">Brand Kit &amp; Kiểu chữ Caption (8 Preset)</h3>
+        <div class="hint" style="margin:4px 0 0">Tuỳ chỉnh bảng màu, phông chữ và bố cục cho 8 preset caption viral; xem trước trực tiếp theo thời gian thực.</div>
+      </div>
+      <span class="pill" id="bk_active_badge">Chưa chọn Brand Kit</span>
+    </div>
+    <div class="bk-layout">
+      <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
+        <div class="row-inline" style="align-items:flex-end">
+          <div class="field" style="flex:1 1 220px">
+            <label for="bk_active">Brand Kit đang dùng (active_brand_kit)</label>
+            <select id="bk_active"><option value="">-- Mặc định theo từng video --</option></select>
+          </div>
+          <button type="button" class="btn sec sm" id="bk_set_active">Kích hoạt</button>
+          <button type="button" class="btn sec sm" id="bk_new"><svg class="ico"><use href="#i-plus"/></svg>Tạo mới</button>
+          <button type="button" class="btn danger sm" id="bk_del"><svg class="ico"><use href="#i-trash"/></svg>Xoá</button>
+        </div>
+        <input type="hidden" id="bk_id">
+        <div class="g-2-tight">
+          <div class="field">
+            <label for="bk_name">Tên Brand Kit</label>
+            <input id="bk_name" placeholder="VD: Podcast Kênh Chính" maxlength="80">
+          </div>
+          <div class="field">
+            <label for="bk_style">Preset Caption (8 kiểu)</label>
+            <select id="bk_style">
+              <option value="classic">classic — Cổ điển (khung vàng)</option>
+              <option value="modern">modern — Hiện đại (karaoke sạch)</option>
+              <option value="hormozi">hormozi — Nhấn 1–3 từ lớn</option>
+              <option value="box_highlight">box_highlight — Hộp nền từ đang nói</option>
+              <option value="podcast_clean">podcast_clean — 2 dòng hộp tối</option>
+              <option value="mrbeast_pop">mrbeast_pop — Chữ lớn bật pop</option>
+              <option value="minimal_cinema">minimal_cinema — Tối giản điện ảnh</option>
+              <option value="karaoke_neon">karaoke_neon — Phát sáng neon</option>
+            </select>
+          </div>
+        </div>
+        <div class="g3">
+          <div class="field">
+            <label for="bk_primary">Màu chữ chính</label>
+            <div class="bk-color-row">
+              <input type="color" id="bk_primary_pk" value="#FFFFFF" aria-label="Chọn màu chữ chính">
+              <input type="text" id="bk_primary" value="#FFFFFF" maxlength="7" placeholder="#FFFFFF">
+            </div>
+          </div>
+          <div class="field">
+            <label for="bk_accent">Màu từ đang nói (Accent)</label>
+            <div class="bk-color-row">
+              <input type="color" id="bk_accent_pk" value="#F59E0B" aria-label="Chọn màu từ đang nói">
+              <input type="text" id="bk_accent" value="#F59E0B" maxlength="7" placeholder="#F59E0B">
+            </div>
+          </div>
+          <div class="field">
+            <label for="bk_outline">Màu viền / hộp nền</label>
+            <div class="bk-color-row">
+              <input type="color" id="bk_outline_pk" value="#0B1020" aria-label="Chọn màu viền hoặc hộp nền">
+              <input type="text" id="bk_outline" value="#0B1020" maxlength="7" placeholder="#0B1020">
+            </div>
+          </div>
+        </div>
+        <div class="g3">
+          <div class="field">
+            <label for="bk_font">Phông chữ</label>
+            <select id="bk_font">
+              <option value="Be Vietnam Pro">Be Vietnam Pro</option>
+              <option value="Be Vietnam Pro Bold">Be Vietnam Pro Bold</option>
+              <option value="Be Vietnam Pro ExtraBold">Be Vietnam Pro ExtraBold</option>
+              <option value="DejaVu Serif">DejaVu Serif</option>
+              <option value="DejaVu Sans">DejaVu Sans</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bk_scale">Tỉ lệ cỡ chữ (0.75–1.35)</label>
+            <input id="bk_scale" type="number" min="0.75" max="1.35" step="0.05" value="1.0">
+          </div>
+          <div class="field">
+            <label for="bk_yoff">Dịch vị trí dọc Y% (-25..25)</label>
+            <input id="bk_yoff" type="number" min="-25" max="25" step="1" value="0">
+          </div>
+        </div>
+        <div class="row-inline">
+          <button type="button" class="btn sm" id="bk_save"><svg class="ico"><use href="#i-save"/></svg>Lưu Brand Kit</button>
+          <button type="button" class="btn sec sm" id="bk_reset_preset">Áp dụng màu gốc của Preset</button>
+          <span class="hint" id="bk_msg" style="margin:0"></span>
+        </div>
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+          <b style="font-size:12.5px;color:var(--text-sec)">Xem trước trực tiếp (9:16)</b>
+          <span class="pill" id="bk_prev_tag">modern</span>
+        </div>
+        <div class="bk-stage" id="bk_preview">
+          <div class="bk-stage-top">
+            <span class="bk-stage-brand" id="bk_prev_brand">AUTOCLIP STUDIO</span>
+            <span class="num" style="opacity:.7">9:16</span>
+          </div>
+          <div class="bk-stage-cap-wrap" id="bk_prev_wrap">
+            <div class="bk-cap-line" id="bk_prev_line"></div>
+          </div>
+          <div style="text-align:center;font-size:10.5px;color:var(--mute);margin-top:auto">Bấm vào từng từ để đổi từ đang nói</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="card" style="margin:14px 0 18px" id="ai_usage_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <div>
+        <h3 class="card-title" style="margin:0">Thống kê AI &amp; Chi phí (30 ngày)</h3>
+        <div class="hint" style="margin:4px 0 0">Theo dõi lượt gọi LLM / STT / TTS, tổng token và chi phí ước tính. <b>Gói Free Tier (Groq &amp; Google Gemini) = $0.</b></div>
+      </div>
+      <div class="row-inline">
+        <span class="pill ok">Free Tier = $0</span>
+        <button type="button" class="btn sec sm" id="ai_usage_refresh"><svg class="ico"><use href="#i-refresh"/></svg>Làm mới</button>
+      </div>
+    </div>
+    <div class="grid g-4" id="ai_usage_kpis" style="margin-bottom:12px"></div>
+    <div id="ai_usage_detail"></div>
   </div>
   </div>
   <div class="card" style="margin:14px 0 18px" id="rg_card">
@@ -1553,12 +1754,33 @@ $('#nav').onclick=e=>{const b=e.target.closest('button[data-tab]');if(b)show(b.d
 $('#corrupt_go').onclick=()=>show('settings');
 
 // ----- Tạo mới -----
-const CONCEPT_ICO={notcao:'sparkles',single:'play',chorus:'film',toppeaks:'layers',lyricvideo:'music',compare:'refresh',analyze:'search'};
+const CONCEPT_ICO={notcao:'sparkles',single:'play',chorus:'film',toppeaks:'layers',lyricvideo:'music',compare:'refresh',analyze:'search',viral_clips:'sparkles'};
 const ENUM_VI={
   voiceover:{off:'Tắt',hook:'Đọc thẻ mở đầu (Hook)',text:'Đọc chữ tuỳ chỉnh'},
   layout:{auto:'Tự động',fill:'Tràn khung dọc (9:16)',stack:'Video trên + nền mờ dưới'},
   palette:{'':'Tự động',tim:'Tím neon',xanh:'Xanh dương',cam:'Cam ấm',luc:'Xanh lá'},
-  style:{modern:'Hiện đại (nền sạch)',classic:'Cổ điển (khung vàng)'},
+  style:{
+    classic:'Cổ điển (khung vàng)',
+    modern:'Hiện đại (karaoke sạch)',
+    hormozi:'Hormozi (nhấn 1–3 từ lớn)',
+    box_highlight:'Box Highlight (hộp nền từ đang nói)',
+    podcast_clean:'Podcast Clean (2 dòng hộp tối)',
+    mrbeast_pop:'MrBeast Pop (chữ lớn bật pop)',
+    minimal_cinema:'Minimal Cinema (tối giản điện ảnh)',
+    karaoke_neon:'Karaoke Neon (phát sáng theo beat)',
+  },
+  multi_layout:{
+    auto:'Tự động (chia đôi nếu có 2 người)',
+    split:'Chia đôi trên/dưới (2 diễn giả)',
+    stack:'Video trên + nền mờ dưới',
+    follow:'Bám theo người đang nói',
+  },
+  aspect:{
+    '9:16':'9:16 (Dọc — Shorts / TikTok / Reels)',
+    '4:5':'4:5 (Dọc vừa — Instagram / Feed)',
+    '1:1':'1:1 (Vuông)',
+    '16:9':'16:9 (Ngang — YouTube)',
+  },
   pitch_scan:{vocals:'Chính xác (tách giọng)',mix:'Nhanh (bản trộn)'},
 };
 const OPT_LABEL_VI={
@@ -1589,12 +1811,35 @@ const OPT_LABEL_VI={
   voiceover_voice:'Giọng đọc',
   translate_to:'Dịch phụ đề sang',
   burn_lang:'Ngôn ngữ in lên video',
-  style:'Phong cách khung',
+  style:'Kiểu chữ Caption',
+  brand_kit_id:'Brand Kit áp dụng',
+  multi_layout:'Bố cục nhiều người',
+  aspect:'Tỉ lệ khung hình',
+  custom_srt:'Phụ đề riêng (.srt / .vtt)',
+  max_clips:'Số clip tối đa',
+  min_clip_s:'Độ dài tối thiểu (giây)',
+  max_clip_s:'Độ dài tối đa (giây)',
+  min_score:'Điểm viral tối thiểu',
+  review_before_render:'Duyệt trước khi render',
   pitch_scan:'Chế độ đo cao độ',
 };
-const CORE_OPTS=new Set(['duration','segments','source_b','brand']);
+const CORE_OPTS=new Set(['duration','segments','source_b','brand','max_clips','min_clip_s','max_clip_s','min_score','review_before_render']);
 const AUDIO_OPTS=new Set(['lyrics','music','music_track','music_db','voiceover','voiceover_text','voiceover_lang','voiceover_voice','translate_to','burn_lang']);
-const WIDE_OPTS=new Set(['lyrics','voiceover_text']);
+const WIDE_OPTS=new Set(['lyrics','voiceover_text','custom_srt']);
+let customSrtPath='', customSrtName='';
+function syncCustomSrtUi(){
+  const pill=$('#srt_pill'), nameEl=$('#srt_name'), hint=$('#srt_hint');
+  if(pill&&nameEl&&hint){
+    pill.classList.toggle('hide',!customSrtPath);
+    hint.classList.toggle('hide',!!customSrtPath);
+    nameEl.textContent=customSrtName||customSrtPath.split('/').pop()||'subtitles.srt';
+  }
+  const inp=$('#o_custom_srt');
+  if(inp&&inp.value!==customSrtPath)inp.value=customSrtPath;
+}
+function clearCustomSrt(){
+  customSrtPath='';customSrtName='';syncCustomSrtUi();
+}
 function optField(o){
   const id='o_'+o.name, dv=o.default==null?'':o.default;
   const lbl=OPT_LABEL_VI[o.name]||o.label;
@@ -1607,8 +1852,8 @@ function optField(o){
   if(o.kind==='num'||o.kind==='int')inp=`<input id="${id}" type="number" value="${esc(dv)}" min="${o.lo}" max="${o.hi}" step="${o.kind==='int'?1:'any'}">`;
   else if(o.kind==='enum'){const m=ENUM_VI[o.name]||{};inp=`<select id="${id}">${o.default==null?'<option value="">(mặc định)</option>':''}${o.choices.map(c=>`<option value="${esc(c)}" ${c===o.default?'selected':''}>${esc(m[c]||c)}</option>`).join('')}</select>`}
   else{
-    const dl=o.name==='music_track'?' list="music_tracks_dl"':'';
-    const ph=o.name==='brand'?' placeholder="Để trống = ẩn nhãn kênh"':'';
+    const dl=o.name==='music_track'?' list="music_tracks_dl"':(o.name==='brand_kit_id'?' list="brand_kits_dl"':'');
+    const ph=o.name==='brand'?' placeholder="Để trống = ẩn nhãn kênh"':(o.name==='brand_kit_id'?' placeholder="Để trống = dùng Brand Kit đang bật"':(o.name==='custom_srt'?' placeholder="Đường dẫn .srt/.vtt trong uploads/ (tự điền khi tải ở trên)"':''));
     inp=`<input id="${id}" type="text" value="${esc(dv)}" maxlength="${o.hi||200}"${dl}${ph}>`;
   }
   return `<div class="field${wide}" data-opt="${esc(o.name)}">${lab}${inp}${h}</div>`;
@@ -1628,11 +1873,17 @@ function drawConcepts(){
   let html=core.length?`<div class="opt-grid">${core.map(optField).join('')}</div>`:'';
   if(more.length)html+=`<details class="opt-group"><summary>Tuỳ chỉnh nội dung &amp; hiển thị (${more.length})</summary><div class="opt-body opt-grid">${more.map(optField).join('')}</div></details>`;
   if(audio.length)html+=`<details class="opt-group"><summary>Âm thanh, nhạc nền, lồng tiếng &amp; dịch (${audio.length})</summary><div class="opt-body opt-grid">${audio.map(optField).join('')}</div></details>`;
-  html+='<datalist id="music_tracks_dl"></datalist>';
+  html+='<datalist id="music_tracks_dl"></datalist><datalist id="brand_kits_dl"></datalist>';
   $('#optform').innerHTML=html;
   $('#optform').onchange=syncOptDeps;$('#optform').oninput=syncOptDeps;
   syncOptDeps();
   const b=$('#o_brand');if(b&&settings.brand&&!b.value){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')b.value=bn}
+  const srtInp=$('#o_custom_srt');
+  if(srtInp){
+    if(customSrtPath)srtInp.value=customSrtPath;
+    srtInp.addEventListener('input',()=>{customSrtPath=srtInp.value.trim();customSrtName=customSrtPath?customSrtPath.split('/').pop():'';syncCustomSrtUi()});
+  }
+  if(typeof syncBrandKitDatalist==='function')syncBrandKitDatalist();
   loadMusicSuggestions();
 }
 async function loadMusicSuggestions(){
@@ -1681,22 +1932,48 @@ const dz=$('#dropzone');
 dz.ondragover=e=>{e.preventDefault();dz.classList.add('drag')};
 dz.ondragleave=()=>dz.classList.remove('drag');
 dz.ondrop=async e=>{e.preventDefault();dz.classList.remove('drag');const f=e.dataTransfer?.files?.[0];if(f)await uploadFileObj(f)};
+async function uploadSrtObj(f){
+  if(!f)return;
+  const low=f.name.toLowerCase();
+  if(!low.endsWith('.srt')&&!low.endsWith('.vtt'))return toast('Chỉ hỗ trợ file phụ đề .srt hoặc .vtt','warn');
+  const fd=new FormData();fd.append('file',f);
+  $('#gohint').textContent=`Đang tải phụ đề "${f.name}" lên…`;
+  try{
+    const r=await fetch('/api/upload',{method:'POST',body:fd});
+    if(r.status===401){await login();return uploadSrtObj(f)}
+    if(!r.ok){let m='Tải phụ đề lỗi';try{m=(await r.json()).detail||m}catch{}toast(m,'err');$('#gohint').textContent='Tải phụ đề thất bại';return}
+    const {path}=await r.json();
+    customSrtPath=path;customSrtName=f.name;
+    syncCustomSrtUi();
+    $('#gohint').textContent=`Đã gắn phụ đề "${f.name}" (bỏ qua bước STT).`;
+    toast(`Đã tải lên phụ đề ${f.name}`,'ok');
+  }catch(err){toast(err.message,'err')}
+}
+if($('#up_srt'))$('#up_srt').onchange=async e=>{const f=e.target.files[0];e.target.value='';await uploadSrtObj(f)};
+if($('#srt_clear'))$('#srt_clear').onclick=()=>{clearCustomSrt();$('#gohint').textContent='Đã bỏ chọn phụ đề riêng.'};
+const sdz=$('#srt_dropzone');
+if(sdz){
+  sdz.ondragover=e=>{e.preventDefault();sdz.classList.add('drag')};
+  sdz.ondragleave=()=>sdz.classList.remove('drag');
+  sdz.ondrop=async e=>{e.preventDefault();sdz.classList.remove('drag');const f=e.dataTransfer?.files?.[0];if(f)await uploadSrtObj(f)};
+}
 $('#go').onclick=()=>withBusy($('#go'),async()=>{
   const sources=$('#sources').value.split('\n').map(s=>s.trim()).filter(Boolean);
   if(!sources.length)return toast('Vui lòng nhập ít nhất 1 nguồn video/nhạc','warn');
   const c=CONCEPTS.find(x=>x.kind===concept);if(!c)return toast('Chưa chọn kiểu video','warn');
   const o=readOptions(c);
+  if(customSrtPath&&!o.custom_srt)o.custom_srt=customSrtPath;
   if(c.needs_second_source&&!o.source_b)return toast('Kiểu So sánh 2 giọng cần thêm link/file Nguồn B','warn');
   try{
     const r=await api('/api/jobs',{method:'POST',body:{kind:concept,sources,options:o}});
-    toast(`Đã xếp ${r.ids.length} việc vào hàng đợi`,'ok');$('#sources').value='';updateSourceCount();show('queue');
+    toast(`Đã xếp ${r.ids.length} việc vào hàng đợi`,'ok');$('#sources').value='';clearCustomSrt();updateSourceCount();show('queue');
   }catch(e){toast(e.message,'err')}
 });
 
 // ----- Hàng đợi -----
-const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',toppeaks:'Top đỉnh nốt',lyricvideo:'Video lời bài hát',compare:'So sánh 2 giọng',analyze:'Phân tích',rerender:'Render lại',export:'Xuất tỉ lệ',proxy:'Proxy xem thử'};
+const KIND={notcao:'Đo nốt cao',single:'Một đoạn',chorus:'Hai đoạn',toppeaks:'Top đỉnh nốt',lyricvideo:'Video lời bài hát',compare:'So sánh 2 giọng',analyze:'Phân tích',viral_clips:'Cắt nhiều clip viral (1→N)',single_clip_render:'Render clip viral',rerender:'Render lại',export:'Xuất tỉ lệ',proxy:'Proxy xem thử'};
 const ST={queued:'Đang chờ',running:'Đang xử lý',done:'Hoàn tất',failed:'Gặp lỗi',canceled:'Đã huỷ'};
-const STAGE_VI={'1_nap_nguon':'Nạp nguồn',ingest:'Nạp nguồn','2_nhac_nen':'Nhạc nền','3_phan_tich':'Phân tích nhạc',audio_analysis:'Phân tích nhạc','4_nhan_dien_mat':'Bám mặt',shots_faces:'Cắt cảnh & mặt','5_tach_giong':'Tách giọng','6_do_cao_do':'Đo cao độ','7_chon_doan':'Chọn cao trào','7b_do_lai_chinh_xac':'Đo tinh chỉnh','8_ve_panel':'Vẽ đồ thị','9_loi_bai_hat':'Nhận lời','10_copy_llm':'Viết tiêu đề AI',copy_llm:'Viết tiêu đề AI','11_render':'Render video','11_qa_bia':'QA & ảnh bìa',subtitles_gfx:'Phụ đề & đồ hoạ',qa:'Kiểm tra QA',translate_subs:'Dịch phụ đề',voiceover:'Lồng tiếng AI',audio_final:'Trộn âm thanh'};
+const STAGE_VI={'1_nap_nguon':'Nạp nguồn',ingest:'Nạp nguồn','2_nhac_nen':'Nhạc nền','2_lay_loi_thoai':'Lấy lời thoại','3_chon_viral_clips':'Chọn clip viral','3_phan_tich':'Phân tích nhạc',audio_analysis:'Phân tích nhạc','4_nhan_dien_mat':'Bám mặt',shots_faces:'Cắt cảnh & mặt','5_tach_giong':'Tách giọng','6_do_cao_do':'Đo cao độ','7_chon_doan':'Chọn cao trào','7b_do_lai_chinh_xac':'Đo tinh chỉnh','8_ve_panel':'Vẽ đồ thị','9_loi_bai_hat':'Nhận lời','10_copy_llm':'Viết tiêu đề AI',copy_llm:'Viết tiêu đề AI','11_render':'Render video','11_qa_bia':'QA & ảnh bìa',subtitles_gfx:'Phụ đề & đồ hoạ',qa:'Kiểm tra QA',translate_subs:'Dịch phụ đề',voiceover:'Lồng tiếng AI',audio_final:'Trộn âm thanh'};
 const LIB_KINDS=new Set(['chorus','single','notcao']);
 const fmt=s=>s>=60?`${Math.floor(s/60)}p${String(Math.round(s%60)).padStart(2,'0')}s`:`${Math.round(s)}s`;
 const runsCache={};
@@ -1728,15 +2005,83 @@ async function loadJobs(){
   $('#qbody').innerHTML=shown.map(j=>{
     const pctVal=Math.round((j.progress||0)*100);
     const canOpen=j.status==='done'&&LIB_KINDS.has(j.kind);
+    const isViralDone=j.kind==='viral_clips'&&j.status==='done';
     return `<tr><td class="num">${j.id}</td><td><b>${esc(KIND[j.kind]||j.kind)}</b><div class="hint" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title||j.source)}</div></td>
      <td><span class="tag ${j.status}">${ST[j.status]||j.status}</span>${j.status==='running'&&j.stage?`<div class="hint">${esc(STAGE_VI[j.stage]||j.stage)}</div>`:''}${j.status==='failed'?`<div class="hint" style="color:var(--err)">${esc(String(j.error||'').slice(0,140))}</div>`:''}</td>
      <td><div class="bar-row"><div class="bar"><i style="width:${pctVal}%"></i></div><span class="num hint" style="margin:0;min-width:34px;text-align:right">${pctVal}%</span></div>${chips(j)}</td>
      <td class="num" style="text-align:right">${j.elapsed?fmt(j.elapsed):'–'}</td>
-     <td style="white-space:nowrap;text-align:right">${canOpen?`<button class="btn sm" data-act="open" data-id="${j.id}">Mở video</button> `:''}<button class="btn sec sm" data-act="log" data-id="${j.id}">Nhật ký</button>
+     <td style="white-space:nowrap;text-align:right">${isViralDone?`<button class="btn sm" data-act="candidates" data-id="${j.id}">Xem &amp; chọn clip ứng viên</button> `:''}${canOpen?`<button class="btn sm" data-act="open" data-id="${j.id}">Mở video</button> `:''}<button class="btn sec sm" data-act="log" data-id="${j.id}">Nhật ký</button>
      ${['queued','running'].includes(j.status)?`<button class="btn danger sm" data-act="cancel" data-id="${j.id}">Huỷ</button>`:`<button class="btn sec sm" data-act="retry" data-id="${j.id}">Chạy lại</button> <button class="btn danger sm" data-act="del" data-id="${j.id}">Xoá</button>`}</td></tr>
      ${open.has(String(j.id))?`<tr class="logrow" data-id="${j.id}"><td colspan="6"><pre id="log${j.id}">…</pre></td></tr>`:''}`;
   }).join('');
   for(const id of open)refreshLog(id);
+}
+const fmtMMSS=s=>{const v=Math.max(0,Math.round(Number(s)||0));return `${String(Math.floor(v/60)).padStart(2,'0')}:${String(v%60).padStart(2,'0')}`};
+const CAND_ST={pending:'Chờ duyệt',queued:'Đã xếp hàng đợi',done:'Đã render',skipped:'Đã bỏ qua'};
+function openCandidatesModal(jobId){
+  showDlg(async(box,close)=>{
+    box.innerHTML=`<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px"><h3 class="card-title" style="margin:0">Clip ứng viên — Job #${jobId}</h3><button type="button" class="btn sec sm" id="_cand_x">Đóng</button></div><div class="hint" id="_cand_msg">Đang tải danh sách đoạn viral…</div><div id="_cand_body"></div>`;
+    box.querySelector('#_cand_x').onclick=()=>close(false);
+    try{
+      const res=await api(`/api/jobs/${jobId}/candidates`);
+      const items=Array.isArray(res)?res:(res.candidates||[]);
+      if(!items.length){
+        box.querySelector('#_cand_msg').textContent='';
+        box.querySelector('#_cand_body').innerHTML='<div class="empty-state"><b>Chưa có clip ứng viên nào cho job này.</b><span>Hãy chạy lại với tuỳ chọn "Duyệt trước khi render" hoặc kiểm tra nhật ký xử lý.</span></div>';
+        return;
+      }
+      box.querySelector('#_cand_msg').textContent=`Tìm thấy ${items.length} đoạn ứng viên. Chọn các đoạn muốn render thành video hoàn chỉnh:`;
+      const pendingCount=items.filter(c=>!c.status||c.status==='pending').length;
+      box.querySelector('#_cand_body').innerHTML=`
+        <div class="row-inline" style="justify-content:space-between;margin-top:8px">
+          <label class="chk"><input type="checkbox" id="_cand_all" ${pendingCount?'':'disabled'}><span>Chọn tất cả đang chờ duyệt (${pendingCount})</span></label>
+          <button type="button" class="btn sm" id="_cand_render" disabled>Render các clip đã chọn (0)</button>
+        </div>
+        <div class="cand-list">${items.map(c=>{
+          const st=c.status||'pending', doneOrQueued=st==='queued'||st==='done'||c.child_job_id!=null;
+          const stTag=doneOrQueued?`<span class="tag done">Đã render${c.child_job_id?` (#${c.child_job_id})`:''}</span>`:(st==='skipped'?'<span class="tag canceled">Đã bỏ qua</span>':`<span class="tag queued">${esc(CAND_ST[st]||st)}</span>`);
+          const meta=c.meta||{};
+          const subScores=[meta.hook_score!=null?`Hook ${Math.round(meta.hook_score)}`:'',meta.story_score!=null?`Story ${Math.round(meta.story_score)}`:''].filter(Boolean).join(' · ');
+          return `<label class="cand-item ${doneOrQueued?'dis':''}">
+            <input type="checkbox" class="_cand_chk" value="${c.id}" ${doneOrQueued?'disabled':''} style="margin-top:3px">
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="cand-time">[${fmtMMSS(c.start)} - ${fmtMMSS(c.end)}]</span>
+                <b>${esc(c.title||`Đoạn #${(c.idx??0)+1}`)}</b>
+                <span class="pill ok num">Điểm ${Number(c.score||0).toFixed(1)}</span>
+                ${stTag}
+              </div>
+              <div class="hint" style="margin:4px 0 0">${esc(c.reason||'Không có mô tả lý do')}${subScores?` · ${esc(subScores)}`:''}</div>
+            </div>
+          </label>`;
+        }).join('')}</div>`;
+      const btn=box.querySelector('#_cand_render'), allChk=box.querySelector('#_cand_all');
+      const syncCnt=()=>{
+        const n=box.querySelectorAll('._cand_chk:checked').length;
+        btn.disabled=n===0;
+        btn.textContent=`Render các clip đã chọn (${n})`;
+      };
+      box.querySelectorAll('._cand_chk').forEach(cb=>cb.addEventListener('change',syncCnt));
+      if(allChk)allChk.onchange=()=>{
+        box.querySelectorAll('._cand_chk:not(:disabled)').forEach(cb=>cb.checked=allChk.checked);
+        syncCnt();
+      };
+      btn.onclick=()=>withBusy(btn,async()=>{
+        const ids=[...box.querySelectorAll('._cand_chk:checked')].map(cb=>+cb.value);
+        if(!ids.length)return toast('Chưa chọn clip ứng viên nào','warn');
+        try{
+          const r=await api(`/api/jobs/${jobId}/candidates/render`,{method:'POST',body:{candidate_ids:ids}});
+          const n=(r.job_ids||r.created||ids).length;
+          toast(`Đã xếp ${n} clip vào hàng đợi render`,'ok');
+          close(true);
+          loadJobs();
+        }catch(err){toast(err.message,'err')}
+      });
+    }catch(e){
+      box.querySelector('#_cand_msg').textContent='';
+      box.querySelector('#_cand_body').innerHTML=`<div class="hint" style="color:var(--err)">Không tải được clip ứng viên: ${esc(e.message)}</div>`;
+    }
+  },{wide:true});
 }
 async function refreshLog(id){const el=$('#log'+id);if(!el)return;try{el.textContent=await api(`/api/jobs/${id}/log`);el.scrollTop=el.scrollHeight}catch{}}
 $('#q_filters').onclick=e=>{const b=e.target.closest('button[data-f]');if(!b)return;qFilter=b.dataset.f;$$('#q_filters button').forEach(x=>x.classList.toggle('on',x===b));loadJobs()};
@@ -1750,6 +2095,7 @@ $('#q_clear_done').onclick=()=>withBusy($('#q_clear_done'),async()=>{
 $('#qbody').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const id=b.dataset.id;
   try{
     if(b.dataset.act==='log'){const ex=$(`tr.logrow[data-id="${id}"]`);if(ex)ex.remove();else{b.closest('tr').insertAdjacentHTML('afterend',`<tr class="logrow" data-id="${id}"><td colspan="6"><pre id="log${id}">…</pre></td></tr>`);refreshLog(id)}}
+    else if(b.dataset.act==='candidates'){openCandidatesModal(+id)}
     else if(b.dataset.act==='open'){await loadLib();if(lib.some(x=>x.id===+id))openEditor(+id);else show('library')}
     else if(b.dataset.act==='cancel'){if(await uiConfirm('Huỷ công việc',`Dừng tiến trình đang chạy của việc #${id}?`,true)){await api(`/api/jobs/${id}/cancel`,{method:'POST'});toast(`Đã gửi lệnh huỷ #${id}`,'warn');loadJobs()}}
     else if(b.dataset.act==='retry'){await withBusy(b,async()=>{await api(`/api/jobs/${id}/retry`,{method:'POST'});toast(`Đã xếp chạy lại #${id}`,'ok');loadJobs()})}
@@ -2441,7 +2787,7 @@ window.addEventListener('resize',()=>{if(ED)drawTimeline()});
 $('#modal').onclick=e=>{if(e.target.id==='modal'&&!ED){$('#modal').classList.remove('on');document.body.classList.remove('modal-open')}};
 
 // ----- Cài đặt -----
-const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token'],['webhook','inbound_secret']];
+const SF=[['device'],['encoder'],['pitch_scan'],['cpu_threads'],['max_jobs'],['llm','base_url'],['llm','api_key'],['llm','model'],['stt','provider'],['stt','local_model'],['stt','language'],['stt','base_url'],['stt','api_key'],['stt','model'],['music','dir'],['music','volume_db'],['tts','provider'],['tts','voice'],['tts','model'],['tts','base_url'],['tts','api_key'],['tts','piper_model'],['tts','fallback'],['brand','name'],['brand','tagline'],['access_token'],['webhook','inbound_secret']];
 const sid=p=>'#s_'+p.join('_');
 const API_VENDORS={
   llm:{
@@ -2588,9 +2934,12 @@ async function loadSettings(){
   try{
     settings=await api('/api/settings');
     for(const p of SF){let v=settings;for(const k of p)v=v?.[k];const el=$(sid(p));if(el)el.value=v??''}
+    const sl=$('#s_stt_language');if(sl&&!sl.value)sl.value='vi';
     const ob=$('#o_brand');if(ob&&settings.brand){const bn=settings.brand.name||'';if(bn&&bn!=='TÊN KÊNH')ob.value=bn}
     syncApiVendorFromValues();
     syncSettingsVisibility();
+    loadBrandKits();
+    loadAiUsage();
     loadRemoteGpu();
     loadIntegrations();
     loadWebhooks();
@@ -2604,6 +2953,7 @@ async function saveSettings(silent=false){
   for(const p of SF){let n=patch;p.slice(0,-1).forEach(k=>n=n[k]??={});const el=$(sid(p));if(!el)continue;let v=el.value;
     if(['cpu_threads','max_jobs'].includes(p[0]))v=Number.isFinite(+v)&&v!==''?+v:0;
     else if(p[0]==='music'&&p[1]==='volume_db')v=Number.isFinite(+v)&&v!==''?+v:-18;
+    else if(p[0]==='stt'&&p[1]==='language'&&!v)v='vi';
     n[p[p.length-1]]=v}
   settings=await api('/api/settings',{method:'PUT',body:patch});
   $('#corrupt_banner').classList.add('hide');
@@ -2675,6 +3025,293 @@ $('#checkmusic').onclick=()=>withBusy($('#checkmusic'),async()=>{setStatusHint($
 $('#testtts').onclick=()=>withBusy($('#testtts'),async()=>{setStatusHint($('#ttsres'),'Đang lưu & thử giọng…');
   try{await saveSettings(true);const r=await api('/api/tts/test',{method:'POST'});setStatusHint($('#ttsres'),r.ok?`OK (${r.provider}, ${r.seconds}s)`:`Lỗi: ${r.error}`,r.ok?'ok':'err')}catch(e){setStatusHint($('#ttsres'),'Lỗi: '+e.message,'err')}});
 
+// ----- Doctor Chẩn đoán hệ thống -----
+const DOC_GROUPS=[
+  ['runtime','1. Môi trường & Đường dẫn (Runtime)'],
+  ['media','2. FFmpeg, libass & GPU (Media)'],
+  ['ytdlp','3. Tải nguồn YouTube (yt-dlp)'],
+  ['addons','4. Gói mở rộng & Model (Add-ons)'],
+  ['integrations','5. Cấu hình AI & Kết nối (Integrations)'],
+  ['storage','6. Quyền ghi & Ổ đĩa (Storage)'],
+];
+function openDoctorModal(){
+  showDlg(async(box,close)=>{
+    const run=async()=>{
+      box.innerHTML=`<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px"><h3 class="card-title" style="margin:0">Chẩn đoán hệ thống (AutoClip-VN Doctor)</h3><button type="button" class="btn sec sm" id="_doc_x">Đóng</button></div><div class="hint">Đang kiểm tra môi trường Python, FFmpeg/libass, yt-dlp, Add-ons, tích hợp và ổ đĩa…</div>`;
+      box.querySelector('#_doc_x').onclick=()=>close(false);
+      try{
+        const rep=await api('/api/doctor');
+        const s=rep.summary||{ok:0,warn:0,fail:0};
+        const chks=rep.checks||[];
+        const byGrp={};
+        for(const c of chks){
+          const g=String(c.id||'').split('.')[0]||'other';
+          (byGrp[g]??=[]).push(c);
+        }
+        const stMeta={ok:['ok','Đạt'],warn:['warn','Cảnh báo'],fail:['err','Lỗi']};
+        const renderGrp=(key,label)=>{
+          const list=byGrp[key]||[];
+          if(!list.length)return '';
+          return `<div class="doc-group"><div class="doc-group-head">${esc(label)}</div>${list.map(c=>{
+            const [pCls,pTxt]=stMeta[c.status]||['','?'];
+            return `<div class="doc-item"><span class="pill ${pCls}">${pTxt}</span><div class="doc-item-body"><div class="doc-item-title">${esc(c.name)} <code style="font-size:11px">${esc(c.id)}</code></div><div class="doc-item-detail">${esc(c.detail)}</div>${c.fix_hint?`<div class="doc-item-hint">Gợi ý: ${esc(c.fix_hint)}</div>`:''}</div></div>`;
+          }).join('')}</div>`;
+        };
+        const extraGrps=Object.keys(byGrp).filter(k=>!DOC_GROUPS.some(g=>g[0]===k));
+        box.innerHTML=`
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <h3 class="card-title" style="margin:0">Chẩn đoán hệ thống (Doctor)</h3>
+            <div class="row-inline">
+              <span class="pill ${rep.ok?'ok':'err'}">${rep.ok?'Hệ thống sẵn sàng':'Có mục cần kiểm tra'}</span>
+              <span class="pill ok">Đạt: ${s.ok||0}</span>
+              <span class="pill warn">Cảnh báo: ${s.warn||0}</span>
+              <span class="pill err">Lỗi: ${s.fail||0}</span>
+            </div>
+          </div>
+          <div style="max-height:58vh;overflow-y:auto">
+            ${DOC_GROUPS.map(([k,l])=>renderGrp(k,l)).join('')}
+            ${extraGrps.map(k=>renderGrp(k,k)).join('')}
+          </div>
+          <div class="row-inline" style="justify-content:flex-end;margin-top:14px">
+            <button type="button" class="btn sec sm" id="_doc_re"><svg class="ico"><use href="#i-refresh"/></svg>Chạy lại chẩn đoán</button>
+            <button type="button" class="btn sm" id="_doc_x2">Đóng</button>
+          </div>`;
+        box.querySelector('#_doc_re').onclick=run;
+        box.querySelector('#_doc_x2').onclick=()=>close(true);
+      }catch(e){
+        box.innerHTML=`<h3 class="card-title">Chẩn đoán hệ thống</h3><p class="hint" style="color:var(--err)">Lỗi khi gọi /api/doctor: ${esc(e.message)}</p><div class="row-inline" style="justify-content:flex-end"><button type="button" class="btn sm" id="_doc_x3">Đóng</button></div>`;
+        box.querySelector('#_doc_x3').onclick=()=>close(false);
+      }
+    };
+    run();
+  },{wide:true});
+}
+if($('#doctor_btn'))$('#doctor_btn').onclick=openDoctorModal;
+
+// ----- Brand Kit & 8 Preset Live Preview -----
+const BK_PRESET_DEFAULTS={
+  classic:{primary_color:'#FFFFFF',accent_color:'#E8A84C',outline_color:'#000000',font_family:'DejaVu Serif',font_scale:1.0,y_offset_pct:0,y_pct:86,upper:false},
+  modern:{primary_color:'#FFFFFF',accent_color:'#E8A84C',outline_color:'#0A0B14',font_family:'Be Vietnam Pro ExtraBold',font_scale:1.1,y_offset_pct:0,y_pct:83,upper:false},
+  hormozi:{primary_color:'#FFFFFF',accent_color:'#FACC15',outline_color:'#000000',font_family:'Be Vietnam Pro ExtraBold',font_scale:1.15,y_offset_pct:0,y_pct:78,upper:true},
+  box_highlight:{primary_color:'#FFFFFF',accent_color:'#F59E0B',outline_color:'#0B1020',font_family:'Be Vietnam Pro',font_scale:1.08,y_offset_pct:0,y_pct:80,upper:false},
+  podcast_clean:{primary_color:'#F8FAFC',accent_color:'#38BDF8',outline_color:'#080C16',font_family:'Be Vietnam Pro',font_scale:0.96,y_offset_pct:0,y_pct:82,upper:false},
+  mrbeast_pop:{primary_color:'#FFFFFF',accent_color:'#FACC15',outline_color:'#000000',font_family:'Be Vietnam Pro ExtraBold',font_scale:1.22,y_offset_pct:0,y_pct:78,upper:true},
+  minimal_cinema:{primary_color:'#F8FAFC',accent_color:'#E8A84C',outline_color:'#0A0B14',font_family:'DejaVu Serif',font_scale:0.85,y_offset_pct:0,y_pct:90,upper:false},
+  karaoke_neon:{primary_color:'#F8FAFC',accent_color:'#22D3EE',outline_color:'#D946EF',font_family:'Be Vietnam Pro ExtraBold',font_scale:1.12,y_offset_pct:0,y_pct:83,upper:false},
+};
+const BK_BUILTIN=[
+  {id:'music-gold',name:'Nhạc Việt Vàng Cổ Điển',caption_style:'classic',primary_color:'#FFFFFF',accent_color:'#E8A84C',outline_color:'#000000',font_family:'DejaVu Serif',font_scale:1.0,y_offset_pct:0},
+  {id:'hormozi-pink',name:'Shorts Viral Hồng / Vàng (Hormozi)',caption_style:'hormozi',primary_color:'#FFFFFF',accent_color:'#FACC15',outline_color:'#0B1020',font_family:'Be Vietnam Pro',font_scale:1.1,y_offset_pct:0},
+  {id:'podcast-clean',name:'Podcast Sạch Sẽ (Hộp Tối)',caption_style:'podcast_clean',primary_color:'#F8FAFC',accent_color:'#38BDF8',outline_color:'#080C16',font_family:'Be Vietnam Pro',font_scale:1.0,y_offset_pct:0},
+];
+let bkState={kits:[],active:''}, bkActiveWord=2;
+const BK_WORDS=['Khoảnh','khắc','bùng','nổ','cảm','xúc!'];
+const normHex=(v,fb)=>{const s=String(v||'').trim().toUpperCase();return /^#[0-9A-F]{6}$/.test(s)?s:fb};
+function syncBrandKitDatalist(){
+  const dl=$('#brand_kits_dl');if(!dl)return;
+  const list=bkState.kits.length?bkState.kits:BK_BUILTIN;
+  dl.innerHTML=list.map(k=>`<option value="${esc(k.id)}">${esc(k.name)} (${esc(k.caption_style)})</option>`).join('');
+}
+function fillBrandKitForm(k){
+  const kit=k||{id:'',name:'',caption_style:'modern',primary_color:'#FFFFFF',accent_color:'#F59E0B',outline_color:'#0B1020',font_family:'Be Vietnam Pro',font_scale:1.0,y_offset_pct:0};
+  $('#bk_id').value=kit.id||'';
+  $('#bk_name').value=kit.name||'';
+  $('#bk_style').value=BK_PRESET_DEFAULTS[kit.caption_style]?kit.caption_style:'modern';
+  const p=normHex(kit.primary_color,'#FFFFFF'), a=normHex(kit.accent_color,'#F59E0B'), o=normHex(kit.outline_color,'#0B1020');
+  $('#bk_primary').value=p;$('#bk_primary_pk').value=p;
+  $('#bk_accent').value=a;$('#bk_accent_pk').value=a;
+  $('#bk_outline').value=o;$('#bk_outline_pk').value=o;
+  $('#bk_font').value=kit.font_family||'Be Vietnam Pro';
+  $('#bk_scale').value=kit.font_scale??1.0;
+  $('#bk_yoff').value=kit.y_offset_pct??0;
+  renderBkPreview();
+}
+function hexToRgba(hex,alpha){
+  const h=normHex(hex,'#0B1020').slice(1);
+  return `rgba(${parseInt(h.slice(0,2),16)},${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)},${alpha})`;
+}
+function renderBkPreview(){
+  const style=$('#bk_style')?.value||'modern';
+  const spec=BK_PRESET_DEFAULTS[style]||BK_PRESET_DEFAULTS.modern;
+  const pri=normHex($('#bk_primary')?.value,spec.primary_color);
+  const acc=normHex($('#bk_accent')?.value,spec.accent_color);
+  const out=normHex($('#bk_outline')?.value,spec.outline_color);
+  const font=$('#bk_font')?.value||spec.font_family;
+  const scale=Math.max(0.75,Math.min(1.35,parseFloat($('#bk_scale')?.value||'1')||1));
+  const yOff=Math.max(-25,Math.min(25,parseInt($('#bk_yoff')?.value||'0',10)||0));
+  const yPct=Math.max(12,Math.min(92,spec.y_pct+yOff));
+  const wrap=$('#bk_prev_wrap'), line=$('#bk_prev_line'), tag=$('#bk_prev_tag'), brand=$('#bk_prev_brand');
+  if(!wrap||!line)return;
+  if(tag)tag.textContent=style;
+  if(brand)brand.textContent=(($('#s_brand_name')?.value||'').trim()||'AUTOCLIP STUDIO').toUpperCase();
+  wrap.style.top=yPct+'%';
+  wrap.style.transform='translateY(-50%)';
+  const ff=font.includes('Serif')?'Georgia,"Times New Roman",serif':`"${font}",var(--font-sans)`;
+  const fw=font.includes('ExtraBold')||style==='hormozi'||style==='mrbeast_pop'||style==='karaoke_neon'?'800':(font.includes('Bold')?'700':(style==='minimal_cinema'||style==='podcast_clean'?'500':'700'));
+  const fs=Math.round(15*scale*(style==='minimal_cinema'?0.86:(style==='mrbeast_pop'?1.15:1)));
+  line.style.fontFamily=ff;
+  line.style.fontWeight=fw;
+  line.style.fontSize=fs+'px';
+  line.style.textTransform=spec.upper?'uppercase':'none';
+  line.style.letterSpacing=style==='minimal_cinema'?'0.04em':'0';
+  line.style.background=style==='podcast_clean'?hexToRgba(out,0.78):(style==='minimal_cinema'?hexToRgba(out,0.45):'transparent');
+  line.style.border=style==='podcast_clean'?`1px solid ${hexToRgba(acc,0.35)}`:'none';
+  line.style.boxShadow=style==='podcast_clean'?'0 4px 14px rgba(0,0,0,.45)':'none';
+  const strokeShadow=style==='minimal_cinema'?`0 1px 3px ${out}`:(style==='karaoke_neon'?`0 0 8px ${acc}, 0 0 14px ${out}, 0 1px 2px #000`:`0 2px 0 ${out}, 1px 0 0 ${out}, -1px 0 0 ${out}, 0 -1px 0 ${out}, 0 3px 8px rgba(0,0,0,.75)`);
+  line.innerHTML=BK_WORDS.map((w,idx)=>{
+    const active=idx===bkActiveWord;
+    let c=active?acc:pri, bg='transparent', extra='';
+    if(style==='box_highlight'&&active){bg=acc;c=out;extra=`box-shadow:0 2px 8px ${hexToRgba(acc,0.45)};padding:1px 6px;`}
+    else if(style==='karaoke_neon'&&active){c=acc;extra=`text-shadow:0 0 10px ${acc}, 0 0 18px ${out};`}
+    else if((style==='hormozi'||style==='mrbeast_pop')&&active){extra='transform:scale(1.14);'}
+    return `<span class="bk-word${active?' act':''}" data-wi="${idx}" style="cursor:pointer;color:${c};background:${bg};text-shadow:${style==='box_highlight'&&active?'none':strokeShadow};${extra}">${esc(w)}</span>`;
+  }).join('');
+}
+if($('#bk_prev_line'))$('#bk_prev_line').onclick=e=>{
+  const w=e.target.closest('[data-wi]');if(!w)return;
+  bkActiveWord=+w.dataset.wi;renderBkPreview();
+};
+for(const [txtId,pkId] of [['#bk_primary','#bk_primary_pk'],['#bk_accent','#bk_accent_pk'],['#bk_outline','#bk_outline_pk']]){
+  $(pkId)?.addEventListener('input',()=>{$(txtId).value=$(pkId).value.toUpperCase();renderBkPreview()});
+  $(txtId)?.addEventListener('input',()=>{const h=normHex($(txtId).value,'');if(h)$(pkId).value=h;renderBkPreview()});
+}
+for(const id of ['#bk_style','#bk_font','#bk_scale','#bk_yoff'])$(id)?.addEventListener('input',renderBkPreview);
+$('#bk_style')?.addEventListener('change',renderBkPreview);
+$('#bk_reset_preset')?.addEventListener('click',()=>{
+  const st=$('#bk_style')?.value||'modern', sp=BK_PRESET_DEFAULTS[st]||BK_PRESET_DEFAULTS.modern;
+  $('#bk_primary').value=sp.primary_color;$('#bk_primary_pk').value=sp.primary_color;
+  $('#bk_accent').value=sp.accent_color;$('#bk_accent_pk').value=sp.accent_color;
+  $('#bk_outline').value=sp.outline_color;$('#bk_outline_pk').value=sp.outline_color;
+  $('#bk_font').value=sp.font_family;$('#bk_scale').value=sp.font_scale;$('#bk_yoff').value=sp.y_offset_pct;
+  renderBkPreview();
+});
+function renderBrandKitSelector(){
+  const sel=$('#bk_active'), badge=$('#bk_active_badge');if(!sel)return;
+  const list=bkState.kits.length?bkState.kits:BK_BUILTIN;
+  sel.innerHTML='<option value="">-- Mặc định theo từng video --</option>'+list.map(k=>`<option value="${esc(k.id)}">${esc(k.name)} (${esc(k.caption_style)})</option>`).join('');
+  sel.value=bkState.active||'';
+  const cur=list.find(k=>k.id===bkState.active);
+  if(badge){
+    badge.textContent=cur?`Đang dùng: ${cur.name}`:'Chưa kích hoạt Brand Kit';
+    badge.className='pill'+(cur?' ok':'');
+  }
+  syncBrandKitDatalist();
+}
+async function loadBrandKits(){
+  if(!$('#brandkit_card'))return;
+  try{
+    const r=await api('/api/brand-kits');
+    const kits=Array.isArray(r)?r:(r.brand_kits||r.kits||r.items||[]);
+    const act=Array.isArray(r)?(settings.active_brand_kit||''):(r.active_brand_kit??r.active_id??settings.active_brand_kit??'');
+    bkState={kits:kits.length?kits:BK_BUILTIN.map(x=>({...x})),active:act};
+  }catch{
+    const sk=Array.isArray(settings.brand_kits)&&settings.brand_kits.length?settings.brand_kits:BK_BUILTIN;
+    bkState={kits:sk.map(x=>({...x})),active:settings.active_brand_kit||''};
+  }
+  renderBrandKitSelector();
+  const picked=bkState.kits.find(k=>k.id===bkState.active)||bkState.kits[0];
+  fillBrandKitForm(picked);
+}
+$('#bk_active')?.addEventListener('change',()=>{
+  const id=$('#bk_active').value;
+  const k=bkState.kits.find(x=>x.id===id);
+  if(k)fillBrandKitForm(k);
+});
+$('#bk_new')?.addEventListener('click',()=>{
+  fillBrandKitForm({id:'',name:'',caption_style:$('#bk_style')?.value||'hormozi',primary_color:$('#bk_primary')?.value||'#FFFFFF',accent_color:$('#bk_accent')?.value||'#FACC15',outline_color:$('#bk_outline')?.value||'#0B1020',font_family:$('#bk_font')?.value||'Be Vietnam Pro',font_scale:1.0,y_offset_pct:0});
+  $('#bk_name')?.focus();
+  setStatusHint($('#bk_msg'),'Đang nhập Brand Kit mới — bấm Lưu Brand Kit để ghi.','');
+});
+$('#bk_set_active')?.addEventListener('click',()=>withBusy($('#bk_set_active'),async()=>{
+  const activeId=$('#bk_active').value||'';
+  try{
+    await api('/api/settings',{method:'PUT',body:{active_brand_kit:activeId}});
+    bkState.active=activeId;settings.active_brand_kit=activeId;
+    renderBrandKitSelector();
+    toast(activeId?`Đã kích hoạt Brand Kit "${activeId}"`:'Đã tắt Brand Kit mặc định','ok');
+  }catch(e){toast(e.message,'err')}
+}));
+const slugifyKitId=name=>{
+  const s=String(name||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,48);
+  return s||('kit-'+Date.now().toString(36));
+};
+$('#bk_save')?.addEventListener('click',()=>withBusy($('#bk_save'),async()=>{
+  const name=($('#bk_name').value||'').trim();
+  if(!name)return toast('Vui lòng nhập tên Brand Kit','warn');
+  const kit={
+    id:($('#bk_id').value||'').trim()||slugifyKitId(name),
+    name,
+    channel_name:($('#s_brand_name')?.value||'').trim(),
+    tagline:($('#s_brand_tagline')?.value||'').trim(),
+    caption_style:$('#bk_style').value||'modern',
+    primary_color:normHex($('#bk_primary').value,'#FFFFFF'),
+    accent_color:normHex($('#bk_accent').value,'#F59E0B'),
+    outline_color:normHex($('#bk_outline').value,'#0B1020'),
+    font_family:$('#bk_font').value||'Be Vietnam Pro',
+    font_scale:Math.max(0.75,Math.min(1.35,parseFloat($('#bk_scale').value||'1')||1)),
+    y_offset_pct:Math.max(-25,Math.min(25,parseInt($('#bk_yoff').value||'0',10)||0)),
+  };
+  const nextList=[...bkState.kits.filter(x=>x.id!==kit.id),kit];
+  try{
+    const res=await api('/api/brand-kits',{method:'PUT',body:{brand_kits:nextList,active_brand_kit:bkState.active||kit.id}});
+    const kits=Array.isArray(res)?res:(res.brand_kits||res.kits||nextList);
+    bkState={kits,active:res.active_brand_kit??bkState.active};
+    $('#bk_id').value=kit.id;
+    renderBrandKitSelector();
+    setStatusHint($('#bk_msg'),`Đã lưu "${kit.name}"`,'ok');
+    toast(`Đã lưu Brand Kit "${kit.name}"`,'ok');
+  }catch(e){setStatusHint($('#bk_msg'),e.message,'err');toast(e.message,'err')}
+}));
+$('#bk_del')?.addEventListener('click',async()=>{
+  const id=$('#bk_active').value||$('#bk_id').value;
+  if(!id)return toast('Chưa chọn Brand Kit để xoá','warn');
+  if(!await uiConfirm('Xoá Brand Kit',`Xoá Brand Kit "${id}" khỏi danh sách?`,true))return;
+  try{
+    await api(`/api/brand-kits/${encodeURIComponent(id)}`,{method:'DELETE'});
+    toast(`Đã xoá Brand Kit "${id}"`,'ok');
+    await loadBrandKits();
+  }catch(e){toast(e.message,'err')}
+});
+
+// ----- Thống kê AI & Chi phí (30 ngày) -----
+const AI_PURPOSE_VI={
+  llm_copy:'Viết tiêu đề & caption',
+  llm_viral:'Chấm điểm clip viral',
+  llm_subtrans:'Dịch phụ đề',
+  llm_keywords:'Mở rộng từ khoá',
+  stt_api:'Nhận lời STT (API)',
+  tts_api:'Lồng tiếng TTS (API)',
+};
+async function loadAiUsage(){
+  const kpiEl=$('#ai_usage_kpis'), detEl=$('#ai_usage_detail');
+  if(!kpiEl||!detEl)return;
+  try{
+    const u=await api('/api/usage/ai?days=30');
+    const calls=Number(u.calls||0), failed=Number(u.failed_calls||0);
+    const tokens=Number(u.total_tokens||0);
+    const mins=Number(u.audio_minutes||0);
+    const cost=Number(u.est_cost_usd||0);
+    kpiEl.innerHTML=[
+      ['Lượt gọi AI (30 ngày)',calls.toLocaleString('vi-VN'),failed?`${failed} lỗi`:'Hoạt động ổn định'],
+      ['Tổng Tokens (LLM)',tokens.toLocaleString('vi-VN'),`${Number(u.prompt_tokens||0).toLocaleString('vi-VN')} in · ${Number(u.completion_tokens||0).toLocaleString('vi-VN')} out`],
+      ['Audio STT (phút)',mins.toFixed(2)+' phút','Chuyển giọng thành chữ'],
+      ['Chi phí ước tính','$'+cost.toFixed(4),cost===0?'Free Tier = $0 (Groq / Gemini)':'Ước tính theo bảng giá tham chiếu'],
+    ].map(([k,v,sub])=>`<div class="kpi"><small>${esc(k)}</small><b>${esc(v)}</b><div class="hint" style="margin:3px 0 0;font-size:11.5px">${esc(sub)}</div></div>`).join('');
+    const provs=u.by_provider||[], purps=u.by_purpose||[];
+    if(!provs.length&&!purps.length){
+      detEl.innerHTML='<div class="hint" style="margin:0">Chưa phát sinh lượt gọi AI nào trong 30 ngày gần nhất.</div>';
+      return;
+    }
+    const provTbl=provs.length?`<div class="table-wrap"><table class="tbl-wide"><thead><tr><th>Nhà cung cấp / Model</th><th style="text-align:right">Lượt gọi</th><th style="text-align:right">Tokens</th><th style="text-align:right">Audio STT</th><th style="text-align:right">Chi phí</th></tr></thead><tbody>${provs.map(r=>`<tr><td><b>${esc(r.provider||'custom')}</b>${r.model?` · <code>${esc(r.model)}</code>`:''}</td><td class="num" style="text-align:right">${Number(r.calls||0).toLocaleString('vi-VN')}</td><td class="num" style="text-align:right">${Number(r.tokens||0).toLocaleString('vi-VN')}</td><td class="num" style="text-align:right">${((Number(r.audio_seconds||0))/60).toFixed(2)}p</td><td style="text-align:right">${r.free_tier?'<span class="pill ok">Free Tier ($0)</span>':`<span class="num">$${Number(r.est_cost_usd||0).toFixed(4)}</span>`}</td></tr>`).join('')}</tbody></table></div>`:'';
+    const purpChips=purps.length?`<div class="row-inline" style="margin-top:10px">${purps.map(p=>`<span class="pill">${esc(AI_PURPOSE_VI[p.purpose]||p.purpose)}: <b class="num">${p.calls}</b></span>`).join('')}</div>`:'';
+    detEl.innerHTML=provTbl+purpChips;
+  }catch(e){
+    kpiEl.innerHTML='';
+    detEl.innerHTML=`<div class="hint" style="margin:0">Chưa tải được thống kê AI (${esc(e.message)}).</div>`;
+  }
+}
+if($('#ai_usage_refresh'))$('#ai_usage_refresh').onclick=()=>withBusy($('#ai_usage_refresh'),loadAiUsage);
+
 // ----- Tìm nguồn (D5) -----
 let curDisc=null, discMode='topic';
 function setDiscMode(m){
@@ -2730,14 +3367,30 @@ function renderDiscover(){
 $('#disc_body').onchange=e=>{if(e.target.classList.contains('dc-chk'))syncDiscSelectionCount()};
 $('#disc_hist').onchange=async e=>{if(!e.target.value)return;try{curDisc=await api(`/api/discover/${e.target.value}`);renderDiscover()}catch(err){toast(err.message,'err')}};
 $('#disc_all').onchange=e=>{$$('.dc-chk:not(:disabled)').forEach(x=>x.checked=e.target.checked);syncDiscSelectionCount()};
+const DISC_DUR_PRESETS={
+  music:{min:60,max:900,ph:'nhạc acoustic việt, live band ballad, chill night...'},
+  podcast:{min:300,max:14400,ph:'podcast kinh doanh, talkshow phỏng vấn, storytelling...'},
+  general:{min:60,max:7200,ph:'reaction, review công nghệ, chia sẻ kiến thức...'},
+};
+$('#disc_content_type')?.addEventListener('change',e=>{
+  const ct=e.target.value||'music', p=DISC_DUR_PRESETS[ct]||DISC_DUR_PRESETS.music;
+  $('#disc_mindur').value=p.min;
+  $('#disc_maxdur').value=p.max;
+  if($('#disc_topic'))$('#disc_topic').placeholder=p.ph;
+  if(ct!=='music'&&$('#disc_kind')&&[...$('#disc_kind').options].some(o=>o.value==='viral_clips')){
+    $('#disc_kind').value='viral_clips';
+  }
+});
 $('#disc_go').onclick=()=>withBusy($('#disc_go'),async()=>{
   const topic=discMode==='topic'?$('#disc_topic').value.trim():'', url=discMode==='url'?$('#disc_url').value.trim():'';
   if(!topic&&!url)return toast(discMode==='topic'?'Vui lòng nhập chủ đề cần tìm':'Vui lòng dán link YouTube','warn');
+  const contentType=$('#disc_content_type')?.value||'music';
   $('#disc_hint').textContent='Đang tìm kiếm trên YouTube…';
   try{
     const rawMin=$('#disc_mindur').value, rawMax=$('#disc_maxdur').value;
-    const res=await api('/api/discover',{method:'POST',body:{topic:topic||null,url:url||null,filters:{
-      min_dur:rawMin===''?60:Math.max(0,+rawMin),max_dur:rawMax===''?900:Math.max(0,+rawMax),
+    const defMax=contentType==='music'?900:14400;
+    const res=await api('/api/discover',{method:'POST',body:{topic:topic||null,url:url||null,content_type:contentType,filters:{
+      min_dur:rawMin===''?60:Math.max(0,+rawMin),max_dur:rawMax===''?defMax:Math.max(0,+rawMax),
       min_views:+$('#disc_minviews').value||0,lang:$('#disc_lang').value.trim(),need_subs:$('#disc_subs').checked
     }}});
     curDisc=res;$('#disc_hint').textContent=`Đã tìm thấy ${(res.candidates||[]).length} video ứng viên.`;
@@ -2787,7 +3440,15 @@ $('#pub_at_chips').onclick=e=>{
   $('#pub_at').value=epochToLocalInput(now.getTime()/1000);
 };
 let postsCache=[], pendingPubJobId=null;
+const YT_CATS=[['10','10 — Âm nhạc'],['22','22 — Con người & Blog'],['24','24 — Giải trí'],['27','27 — Giáo dục'],['20','20 — Trò chơi']];
+const YT_PRIVS=[['private','Riêng tư (private)'],['unlisted','Không công khai (unlisted)'],['public','Công khai (public)']];
+function syncPubPlat(){
+  const isYt=($('#pub_plat')?.value||'export')==='youtube';
+  $('#pub_yt_opts')?.classList.toggle('hide',!isYt);
+}
+$('#pub_plat')?.addEventListener('change',syncPubPlat);
 async function loadPublish(){
+  syncPubPlat();
   try{
     const [posts,stats,conns,projects]=await Promise.all([
       api('/api/posts?limit=60'),api('/api/stats/summary'),api('/api/publish/connectors'),api('/api/library')
@@ -2805,8 +3466,9 @@ async function loadPublish(){
       const canAct=p.copyright_ack&&p.approved_at!=null;
       const sched=p.scheduled_at?new Date(p.scheduled_at*1000).toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'}):'–';
       const out=p.remote_url?`<a href="${esc(p.remote_url)}" target="_blank" rel="noopener" style="color:var(--acc2)">${esc(p.remote_id||'Mở bài đăng')}</a>`:(p.export_path?`<a class="pill" href="/api/posts/${p.id}/export-pack" download>Tải ZIP</a>`:(p.error?`<span style="color:var(--err)">${esc(String(p.error||'').slice(0,90))}</span>`:'–'));
+      const ytMeta=p.platform==='youtube'?`<div class="hint" style="margin:2px 0 0;font-size:11.5px">${esc(p.privacy_status||'private')} · DM ${esc(p.category_id||'10')}</div>`:'';
       return `<tr><td class="num">${p.id}</td><td><b>${esc(p.title)}</b><div class="hint" style="margin:0">Việc #${p.job_id}</div></td>
-        <td>${esc(PLAT_VI[p.platform]||p.platform)}</td><td><span class="tag ${esc(p.status==='published'?'done':p.status==='draft'?'queued':p.status)}">${esc(PUB_ST[p.status]||p.status)}</span></td>
+        <td>${esc(PLAT_VI[p.platform]||p.platform)}${ytMeta}</td><td><span class="tag ${esc(p.status==='published'?'done':p.status==='draft'?'queued':p.status)}">${esc(PUB_ST[p.status]||p.status)}</span></td>
         <td class="num hint">${esc(sched)}</td><td>${out}</td>
         <td style="white-space:nowrap;text-align:right"><button class="btn sec sm" data-pact="edit" data-id="${p.id}">Sửa</button> ${!canAct?`<button class="btn sm" data-pact="approve" data-id="${p.id}">Duyệt</button> `:''}${canAct?`<button class="btn sec sm" data-pact="zip" data-id="${p.id}">ZIP</button> <button class="btn sm" data-pact="pub" data-id="${p.id}">Đăng</button> `:''}<button class="btn danger sm" data-pact="del" data-id="${p.id}">Xoá</button></td></tr>`;
     }).join('');
@@ -2814,17 +3476,26 @@ async function loadPublish(){
 }
 $('#pub_add').onclick=()=>withBusy($('#pub_add'),async()=>{
   const jid=+$('#pub_job').value;if(!jid)return toast('Chưa có video xong để tạo bài','warn');
+  const plat=$('#pub_plat').value;
   try{
-    await api('/api/posts',{method:'POST',body:{job_id:jid,platform:$('#pub_plat').value,title:$('#pub_title').value,description:$('#pub_desc').value,hashtags:$('#pub_tags').value||null,scheduled_at:localToIso($('#pub_at').value)}});
+    await api('/api/posts',{method:'POST',body:{
+      job_id:jid,platform:plat,title:$('#pub_title').value,description:$('#pub_desc').value,
+      hashtags:$('#pub_tags').value||null,scheduled_at:localToIso($('#pub_at').value),
+      category_id:$('#pub_category')?.value||'10',privacy_status:$('#pub_privacy')?.value||'private',
+    }});
     toast('Đã tạo bản nháp bài đăng','ok');$('#pub_title').value='';$('#pub_desc').value='';$('#pub_tags').value='';$('#pub_at').value='';loadPublish();
   }catch(e){toast(e.message,'err')}
 });
 function editPostDlg(p){
   return showDlg((box,close)=>{
-    box.innerHTML=`<h3 class="card-title">Sửa bài đăng #${p.id}</h3><label>Tiêu đề</label><input id="_ep_t" value="${esc(p.title)}"><label>Mô tả / Caption</label><textarea id="_ep_d" style="min-height:80px">${esc(p.description||'')}</textarea><label>Hashtags</label><input id="_ep_h" value="${esc((p.hashtags||[]).join(', '))}"><label>Hẹn giờ (giờ địa phương)</label><input id="_ep_a" type="datetime-local" value="${esc(epochToLocalInput(p.scheduled_at))}"><div class="row-inline" style="justify-content:flex-end;margin-top:14px"><button class="btn sec sm" id="_ep_no">Huỷ</button><button class="btn sm" id="_ep_ok">Lưu thay đổi</button></div>`;
+    const isYt=p.platform==='youtube';
+    const catSel=isYt?`<div class="g-2-tight" style="margin-top:8px"><div class="field"><label for="_ep_cat">Danh mục YouTube</label><select id="_ep_cat">${YT_CATS.map(([v,l])=>`<option value="${v}" ${(p.category_id||'10')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></div><div class="field"><label for="_ep_priv">Chế độ hiển thị</label><select id="_ep_priv">${YT_PRIVS.map(([v,l])=>`<option value="${v}" ${(p.privacy_status||'private')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></div></div>`:'';
+    box.innerHTML=`<h3 class="card-title">Sửa bài đăng #${p.id}</h3><label>Tiêu đề</label><input id="_ep_t" value="${esc(p.title)}"><label>Mô tả / Caption</label><textarea id="_ep_d" style="min-height:80px">${esc(p.description||'')}</textarea><label>Hashtags</label><input id="_ep_h" value="${esc((p.hashtags||[]).join(', '))}"><label>Hẹn giờ (giờ địa phương)</label><input id="_ep_a" type="datetime-local" value="${esc(epochToLocalInput(p.scheduled_at))}">${catSel}<div class="row-inline" style="justify-content:flex-end;margin-top:14px"><button class="btn sec sm" id="_ep_no">Huỷ</button><button class="btn sm" id="_ep_ok">Lưu thay đổi</button></div>`;
     box.querySelector('#_ep_no').onclick=()=>close(false);
     box.querySelector('#_ep_ok').onclick=async()=>{
-      try{await api(`/api/posts/${p.id}`,{method:'PATCH',body:{title:box.querySelector('#_ep_t').value,description:box.querySelector('#_ep_d').value,hashtags:box.querySelector('#_ep_h').value,scheduled_at:localToIso(box.querySelector('#_ep_a').value)}});
+      const body={title:box.querySelector('#_ep_t').value,description:box.querySelector('#_ep_d').value,hashtags:box.querySelector('#_ep_h').value,scheduled_at:localToIso(box.querySelector('#_ep_a').value)};
+      if(isYt){body.category_id=box.querySelector('#_ep_cat')?.value||'10';body.privacy_status=box.querySelector('#_ep_priv')?.value||'private';}
+      try{await api(`/api/posts/${p.id}`,{method:'PATCH',body});
         toast('Đã cập nhật bài đăng','ok');close(true);loadPublish()}catch(e){toast(e.message,'err')}
     };
   });

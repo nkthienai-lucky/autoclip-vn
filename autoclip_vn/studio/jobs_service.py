@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import settings, webhooks
+from ..concepts import registry
 from . import db
 from .validate import check_source, clean_options
 
@@ -70,14 +71,15 @@ def create_jobs_payload(
     if len(sources) > _MAX_BATCH_SOURCES:
         raise JobValidationError("Tối đa 50 nguồn mỗi lần", status_code=400)
 
+    canon_kind = registry.get(kind).kind
     b = settings.load()["brand"]
-    if kind != "analyze":
+    if canon_kind != "analyze":
         opts.setdefault("brand", b["name"])
-    if kind in ("chorus", "single"):
+    if canon_kind in ("chorus", "single", "viral_clips"):
         opts.setdefault("tagline", b["tagline"])
 
     batch = uuid.uuid4().hex[:8] if len(sources) > 1 else ""
-    ids = [db.create(kind, s, opts, batch=batch) for s in sources]
+    ids = [db.create(canon_kind, s, opts, batch=batch) for s in sources]
     return {"ids": ids, "batch": batch}
 
 

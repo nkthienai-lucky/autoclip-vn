@@ -20,6 +20,7 @@ from PIL import ImageFont
 
 from . import aspects
 from .analysis.lyrics import nfc
+from .brand_kit import BrandKit, brand_kit_fp, default_brand_kits, hex_to_ass_bgr, resolve_brand_kit
 from .config import FONTS_DIR
 from .models import EditPlan, LyricLine, Word
 
@@ -33,6 +34,8 @@ LAYOUT_Y = {k: {"lyric": _PORTRAIT.lyric_y[k], "title": _PORTRAIT.title_y[k]} fo
 
 _TITLE_FONT = FONTS_DIR / "DejaVuSerif-Bold.ttf"
 _LYRIC_FONT = FONTS_DIR / "DejaVuSerif.ttf"
+_SANS_BOLD = FONTS_DIR / "BeVietnamPro-Bold.ttf"
+_SANS_XBOLD = FONTS_DIR / "BeVietnamPro-ExtraBold.ttf"
 _TITLE_SPACING = 0.5
 
 _LANG_FONT: dict[str, tuple[str, bool]] = {
@@ -326,13 +329,13 @@ def _cut_span(subs: pysubs2.SSAFile, span: tuple[float, float], fps: int) -> Non
 
 def build_ass(plan: EditPlan, aspect: aspects.Aspect | str | None = None,
               span: tuple[float, float] | None = None, lang: str | None = None,
-              warnings: list[str] | None = None) -> pysubs2.SSAFile:
+              warnings: list[str] | None = None, brand_kit: BrandKit | None = None) -> pysubs2.SSAFile:
     """ASS cho cả video; có `span=(t0, t1)` thì chỉ các sự kiện giao khoảng đó, thời gian dời về gốc t0
     (dùng cho từng khối khi render lũy tiến). `lang`: dùng track dịch `plan.tracks[lang]` nếu có."""
     if isinstance(aspect, str):
         lang = aspect
         aspect = None
-    subs = _build_ass(plan, aspect, lang=lang, warnings=warnings)
+    subs = _build_ass(plan, aspect, lang=lang, warnings=warnings, brand_kit=brand_kit)
     if span is not None:
         _cut_span(subs, span, plan.fps)
     return subs
@@ -371,25 +374,256 @@ def _karaoke_wrapped(words: list[Word], base: float, font: ImageFont.FreeTypeFon
     return r"\N".join(out_lines)
 
 
+def _hex_to_color(hex_rgb: str, alpha: int = 0) -> pysubs2.Color:
+    """Chuyển #RRGGBB -> pysubs2.Color(r, g, b, alpha)."""
+    clean = (hex_rgb or "#FFFFFF").strip().lstrip("#")
+    if len(clean) != 6 or not all(c in "0123456789abcdefABCDEF" for c in clean):
+        clean = "FFFFFF"
+    r, g, b = int(clean[0:2], 16), int(clean[2:4], 16), int(clean[4:6], 16)
+    return pysubs2.Color(r, g, b, max(0, min(255, int(alpha))))
+
+
+def _is_light_hex(hex_rgb: str) -> bool:
+    clean = (hex_rgb or "#000000").strip().lstrip("#")
+    if len(clean) != 6:
+        return False
+    r, g, b = int(clean[0:2], 16) / 255, int(clean[2:4], 16) / 255, int(clean[4:6], 16) / 255
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55
+
+
+def _font_path_for(font_name: str, *, bold: bool = True) -> Path:
+    if "Serif" in font_name:
+        return _TITLE_FONT if bold else _LYRIC_FONT
+    if "ExtraBold" in font_name:
+        return _SANS_XBOLD
+    return _SANS_BOLD
+
+
+def _resolve_plan_brand_kit(plan: EditPlan, brand_kit: BrandKit | None) -> BrandKit | None:
+    if brand_kit is not None:
+        return brand_kit if isinstance(brand_kit, BrandKit) else BrandKit.model_validate(brand_kit)
+    if plan.style == "classic":
+        return None
+    try:
+        from . import settings
+
+        cfg = settings.load()
+        if plan.brand_kit_fp:
+            active = resolve_brand_kit(cfg)
+            if active is not None and brand_kit_fp(active) == plan.brand_kit_fp:
+                return active
+            for raw in [*(cfg.get("brand_kits") or []), *default_brand_kits()]:
+                if isinstance(raw, dict):
+                    try:
+                        cand = BrandKit.model_validate(raw)
+                        if brand_kit_fp(cand) == plan.brand_kit_fp:
+                            return cand
+                    except Exception:
+                        continue
+            return active
+        if plan.style != "modern":
+            return resolve_brand_kit(cfg)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _preset_font(default_name: str, fc: FontChoice, use_lang: str, kit: BrandKit | None, *, bold: bool = True) -> tuple[str, Path]:
+    if use_lang and fc.name != "DejaVu Serif":
+        return fc.name, _SANS_BOLD
+    name = kit.font_family if kit else default_name
+    if name == "DejaVu Sans":  # không có DejaVu Sans trong assets/fonts; tiếng Việt dùng Be Vietnam Pro
+        name = "Be Vietnam Pro"
+    use_bold = bold and ("Serif" not in name or "Bold" in name)
+    return name, _font_path_for(name, bold=use_bold)
+
+
+def _clamp_y(base_y: int, y_offset_pct: int, height: int) -> int:
+    shifted = round(base_y + height * y_offset_pct / 100)
+    return max(60, min(height - aspects.BOTTOM_MARGIN, shifted))
+
+
+def _words_for_line(plan: EditPlan, ln: LyricLine, s: float, use_lang: str, *, synthesize: bool = True) -> list[Word]:
+    raw = ([w for w in plan.words if s - 0.04 <= w.start < ln.end - 0.04]
+           if (not use_lang and plan.words) else [])
+    if raw:
+        out: list[Word] = []
+        for w in raw:
+            tok = _CONTROL.sub(" ", nfc(w.w)).strip()
+            if not tok:
+                continue
+            ws = max(s, w.start)
+            we = min(ln.end, max(ws + 0.05, w.end))
+            out.append(Word(w=tok, start=ws, end=we))
+        if out:
+            return out
+    if not synthesize:
+        return []
+    tokens = _CONTROL.sub(" ", nfc(ln.text)).split()
+    if not tokens:
+        return []
+    total_w = sum(max(1, len(t)) for t in tokens)
+    dur = max(0.3, ln.end - s)
+    cur = s
+    syn: list[Word] = []
+    for i, tok in enumerate(tokens):
+        step = dur * max(1, len(tok)) / total_w
+        nxt = ln.end if i + 1 == len(tokens) else min(ln.end, cur + step)
+        syn.append(Word(w=tok, start=cur, end=max(cur + 0.04, nxt)))
+        cur = nxt
+    return syn
+
+
+def _phrase_chunks(words: list[Word], max_words: int = 3, max_chars: int = 18, max_gap: float = 0.4) -> list[list[Word]]:
+    chunks: list[list[Word]] = []
+    cur: list[Word] = []
+    for w in words:
+        if cur:
+            prev = cur[-1]
+            chars = sum(len(x.w) + 1 for x in cur) + len(w.w)
+            punct = prev.w[-1:] in ".?!,;:"
+            if len(cur) >= max_words or chars > max_chars or (w.start - prev.end) > max_gap or punct:
+                chunks.append(cur)
+                cur = []
+        cur.append(w)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _fit_chunk_fs(text: str, font_path: Path, max_w: int, base_fs: int, min_fs: int = 24) -> int:
+    ascent, descent = _font(font_path, 1000).getmetrics()
+    lim = int(max_w * (ascent + descent) / 1000)
+    for fs in range(base_fs, min_fs - 1, -2):
+        if _length(_font(font_path, fs), text) <= lim:
+            return fs
+    return min_fs
+
+
+def _add_modern_titles(subs: pysubs2.SSAFile, plan: EditPlan, a: aspects.Aspect, font_path: Path,
+                       title_y: int, t_fs: int, accent_ass: str) -> None:
+    hook_end = plan.hook_card.end if plan.hook_card else 0.0
+    title_w = plan.width - 140
+    native = a.ratio == "9:16"
+    for seg in plan.segments:
+        start = max(seg.start, hook_end * 0.25 if len(plan.segments) == 1 and seg.start == 0 else seg.start)
+        end = min(seg.end, start + 3.6)
+        if end - start < 0.8:
+            continue
+        fs, title, _ = _place(_esc(seg.title.upper()), font_path, title_w, t_fs, 2, native=native)
+        sz = "" if fs == t_fs else rf"\fs{fs}"
+        txt = rf"{{\an2\pos({plan.width // 2},{title_y})\fad(220,450){sz}}}{title}"
+        if seg.subtitle:
+            sub_fs = max(20, round(t_fs * 0.62))
+            _, sub, _ = _place(_esc(seg.subtitle), font_path, title_w, sub_fs, 1, native=native)
+            txt += rf"\N{{\c{accent_ass}\fs{sub_fs}}}{sub}"
+        subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(end * 1000), style="Title", text=txt))
+
+
+def _add_downbeat_flashes(subs: pysubs2.SSAFile, plan: EditPlan, hook_end: float, color_ass: str = "&HFFFFFF&") -> None:
+    last_db = -9.0
+    for db_t in plan.downbeats:
+        if db_t < max(2.0, hook_end) or db_t > plan.duration - 0.8 or db_t - last_db < 2.2:
+            continue
+        last_db = db_t
+        pulse = (rf"{{\an7\pos(0,0)\p1\bord0\shad0\1c{color_ass}\alpha&HE0&\t(0,220,\alpha&HFF&)}}"
+                 f"m 0 0 l {plan.width} 0 {plan.width} {plan.height} 0 {plan.height}")
+        subs.append(pysubs2.SSAEvent(start=int(db_t * 1000), end=int((db_t + 0.24) * 1000), style="Flash", text=pulse))
+
+
+@dataclass(frozen=True)
+class _PresetSpec:
+    mode: str
+    default_font: str
+    primary_hex: str
+    accent_hex: str
+    outline_hex: str
+    fs_mult: float
+    y_portrait: float
+    y_wide: float
+    outline: float
+    shadow: float
+    borderstyle: int = 1
+    back_alpha: int = 0
+    bold: bool = True
+    spacing: float = 0.0
+    fade: tuple[int, int] = (80, 80)
+    flash: bool = False
+    blur: float = 0.0
+
+
+_PRESETS: dict[str, _PresetSpec] = {
+    "hormozi": _PresetSpec(
+        mode="word_pop", default_font="Be Vietnam Pro ExtraBold",
+        primary_hex="#FFFFFF", accent_hex="#FACC15", outline_hex="#000000",
+        fs_mult=1.20, y_portrait=0.78, y_wide=0.84, outline=4.5, shadow=0.0, bold=True,
+    ),
+    "box_highlight": _PresetSpec(
+        mode="box_word", default_font="Be Vietnam Pro",
+        primary_hex="#FFFFFF", accent_hex="#F59E0B", outline_hex="#0B1020",
+        fs_mult=1.08, y_portrait=0.80, y_wide=0.86, outline=10.0, shadow=0.0,
+        borderstyle=3, back_alpha=32, bold=True,
+    ),
+    "podcast_clean": _PresetSpec(
+        mode="clean_lines", default_font="Be Vietnam Pro",
+        primary_hex="#F8FAFC", accent_hex="#38BDF8", outline_hex="#080C16",
+        fs_mult=0.96, y_portrait=0.82, y_wide=0.89, outline=0.0, shadow=10.0,
+        borderstyle=4, back_alpha=0x99, bold=False, fade=(100, 100),
+    ),
+    "mrbeast_pop": _PresetSpec(
+        mode="phrase_pop", default_font="Be Vietnam Pro ExtraBold",
+        primary_hex="#FFFFFF", accent_hex="#FACC15", outline_hex="#000000",
+        fs_mult=1.24, y_portrait=0.78, y_wide=0.84, outline=5.5, shadow=3.0,
+        back_alpha=80, bold=True,
+    ),
+    "minimal_cinema": _PresetSpec(
+        mode="clean_lines", default_font="DejaVu Serif",
+        primary_hex="#F8FAFC", accent_hex="#E8A84C", outline_hex="#0A0B14",
+        fs_mult=0.85, y_portrait=0.91, y_wide=0.93, outline=1.0, shadow=1.5,
+        back_alpha=70, bold=False, spacing=0.5, fade=(150, 150),
+    ),
+    "karaoke_neon": _PresetSpec(
+        mode="karaoke_neon", default_font="Be Vietnam Pro ExtraBold",
+        primary_hex="#F8FAFC", accent_hex="#22D3EE", outline_hex="#D946EF",
+        fs_mult=1.12, y_portrait=0.83, y_wide=0.88, outline=2.8, shadow=0.0,
+        bold=True, flash=True, blur=2.0,
+    ),
+}
+
+
 def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricLine], fc: FontChoice,
-                      use_lang: str) -> pysubs2.SSAFile:
+                      use_lang: str, brand_kit: BrandKit | None = None) -> pysubs2.SSAFile:
     """ASS phong cách hiện đại: tiêu đề tự ẩn sau 3.6s + lời sans-serif nổi từng từ (karaoke sweep) + chớp phách."""
-    sans_xbold = FONTS_DIR / "BeVietnamPro-ExtraBold.ttf"
-    font_name = fc.name if (use_lang and fc.name != "DejaVu Serif") else "Be Vietnam Pro ExtraBold"
+    if brand_kit is None:
+        sans_xbold = _SANS_XBOLD
+        font_name = fc.name if (use_lang and fc.name != "DejaVu Serif") else "Be Vietnam Pro ExtraBold"
+        primary_col, accent_col, dark = WHITE, GOLD, pysubs2.Color(10, 11, 20, 70)
+        sub_ass, line_ass = "&H4CA8E8&", "&HFFFFFF&"
+        l_fs = max(32, round(a.lyric_fs * 1.15))
+        lyric_y = round(plan.height * (0.83 if plan.height > plan.width else 0.91))
+    else:
+        font_name, sans_xbold = _preset_font("Be Vietnam Pro ExtraBold", fc, use_lang, brand_kit)
+        primary_col = _hex_to_color(brand_kit.primary_color)
+        accent_col = _hex_to_color(brand_kit.accent_color)
+        dark = _hex_to_color(brand_kit.outline_color, 70)
+        sub_ass = hex_to_ass_bgr(brand_kit.accent_color)
+        line_ass = hex_to_ass_bgr(brand_kit.primary_color)
+        l_fs = max(28, round(a.lyric_fs * 1.15 * brand_kit.font_scale))
+        base_y = round(plan.height * (0.83 if plan.height > plan.width else 0.91))
+        lyric_y = _clamp_y(base_y, brand_kit.y_offset_pct, plan.height)
+
     subs = pysubs2.SSAFile()
     subs.info.update({"PlayResX": str(plan.width), "PlayResY": str(plan.height),
                       "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
-    dark = pysubs2.Color(10, 11, 20, 70)
     k_scale = min(plan.width / 1080, plan.height / 1920)
     t_fs = max(28, round(46 * max(0.72, k_scale)))
-    l_fs = max(32, round(a.lyric_fs * 1.15))
 
     subs.styles["Title"] = pysubs2.SSAStyle(
-        fontname=font_name, fontsize=t_fs, bold=True, primarycolor=WHITE, outlinecolor=dark, backcolor=dark,
+        fontname=font_name, fontsize=t_fs, bold=True, primarycolor=primary_col, outlinecolor=dark, backcolor=dark,
         outline=3.5, shadow=2, alignment=pysubs2.Alignment.BOTTOM_CENTER, marginl=64, marginr=64,
     )
     subs.styles["Lyric"] = pysubs2.SSAStyle(
-        fontname=font_name, fontsize=l_fs, bold=True, primarycolor=GOLD, secondarycolor=WHITE,
+        fontname=font_name, fontsize=l_fs, bold=True, primarycolor=accent_col, secondarycolor=primary_col,
         outlinecolor=dark, backcolor=dark, outline=4.2, shadow=2, alignment=pysubs2.Alignment.BOTTOM_CENTER,
         marginl=68, marginr=68,
     )
@@ -400,7 +634,6 @@ def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricL
 
     hook_end = plan.hook_card.end if plan.hook_card else 0.0
     title_y = round(plan.height * 0.90)
-    lyric_y = round(plan.height * (0.83 if plan.height > plan.width else 0.91))
     lyric_w = plan.width - 136
     title_w = plan.width - 140
     native = a.ratio == "9:16"
@@ -418,7 +651,7 @@ def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricL
         if seg.subtitle:
             sub_fs = max(20, round(t_fs * 0.62))
             _, sub, _ = _place(_esc(seg.subtitle), sans_xbold, title_w, sub_fs, 1, native=native)
-            txt += rf"\N{{\c&H4CA8E8&\fs{sub_fs}}}{sub}"
+            txt += rf"\N{{\c{sub_ass}\fs{sub_fs}}}{sub}"
         subs.append(pysubs2.SSAEvent(start=int(start * 1000), end=int(end * 1000), style="Title", text=txt))
 
     # Lời bài hát pop từng từ (nếu khớp từ có timestamp và không phải bản dịch khác ngôn ngữ).
@@ -440,23 +673,168 @@ def _build_modern_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricL
             sz = "" if fs == l_fs else rf"\fs{fs}"
             subs.append(pysubs2.SSAEvent(
                 start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
-                text=rf"{{\an2\pos({plan.width // 2},{lyric_y}){anim}{sz}\c&HFFFFFF&}}{line}",
+                text=rf"{{\an2\pos({plan.width // 2},{lyric_y}){anim}{sz}\c{line_ass}}}{line}",
             ))
 
     # Nháy ánh sáng siêu nhẹ theo downbeat (chỉ từ giây thứ 2 trở đi, cách nhau >= 2.2s).
-    last_db = -9.0
-    for db_t in plan.downbeats:
-        if db_t < max(2.0, hook_end) or db_t > plan.duration - 0.8 or db_t - last_db < 2.2:
+    _add_downbeat_flashes(subs, plan, hook_end)
+    return subs
+
+
+def _build_preset_ass(plan: EditPlan, a: aspects.Aspect, lyric_list: list[LyricLine], fc: FontChoice,
+                      use_lang: str, brand_kit: BrandKit | None = None) -> pysubs2.SSAFile:
+    """ASS cho 6 preset viral mới (hormozi, box_highlight, podcast_clean, mrbeast_pop, minimal_cinema, karaoke_neon)."""
+    spec = _PRESETS[plan.style]
+    primary_hex = brand_kit.primary_color if brand_kit else spec.primary_hex
+    accent_hex = brand_kit.accent_color if brand_kit else spec.accent_hex
+    outline_hex = brand_kit.outline_color if brand_kit else spec.outline_hex
+    font_scale = brand_kit.font_scale if brand_kit else 1.0
+    y_offset_pct = brand_kit.y_offset_pct if brand_kit else 0
+
+    font_name, font_path = _preset_font(spec.default_font, fc, use_lang, brand_kit, bold=spec.bold)
+    title_font_name, title_font_path = _preset_font("Be Vietnam Pro ExtraBold", fc, use_lang, brand_kit, bold=True)
+
+    k_scale = min(plan.width / 1080, plan.height / 1920)
+    t_fs = max(26, round(44 * max(0.72, k_scale)))
+    l_fs = max(22, round(a.lyric_fs * spec.fs_mult * font_scale))
+
+    base_y = round(plan.height * (spec.y_portrait if plan.height > plan.width else spec.y_wide))
+    lyric_y = _clamp_y(base_y, y_offset_pct, plan.height)
+    title_y = round(plan.height * 0.14) if lyric_y > round(plan.height * 0.84) else round(plan.height * 0.91)
+    cx = plan.width // 2
+    margin_x = max(72, a.margin_x)
+    lyric_w = plan.width - 2 * margin_x
+
+    primary_col = _hex_to_color(primary_hex)
+    accent_col = _hex_to_color(accent_hex)
+    outline_col = _hex_to_color(outline_hex, spec.back_alpha if spec.borderstyle == 3 else 0)
+    back_col = _hex_to_color(outline_hex, spec.back_alpha)
+    title_dark = _hex_to_color(outline_hex, 70)
+
+    subs = pysubs2.SSAFile()
+    subs.info.update({"PlayResX": str(plan.width), "PlayResY": str(plan.height),
+                      "WrapStyle": "0", "ScaledBorderAndShadow": "yes"})
+    subs.styles["Title"] = pysubs2.SSAStyle(
+        fontname=title_font_name, fontsize=t_fs, bold=True, primarycolor=primary_col,
+        outlinecolor=title_dark, backcolor=title_dark, outline=3.2, shadow=1.8,
+        alignment=pysubs2.Alignment.BOTTOM_CENTER, marginl=64, marginr=64,
+    )
+    ly_primary = accent_col if spec.mode == "karaoke_neon" else primary_col
+    ly_secondary = primary_col if spec.mode == "karaoke_neon" else accent_col
+    subs.styles["Lyric"] = pysubs2.SSAStyle(
+        fontname=font_name, fontsize=l_fs, bold=spec.bold,
+        primarycolor=ly_primary, secondarycolor=ly_secondary,
+        outlinecolor=outline_col, backcolor=back_col,
+        borderstyle=spec.borderstyle, outline=spec.outline, shadow=spec.shadow,
+        spacing=spec.spacing, alignment=pysubs2.Alignment.BOTTOM_CENTER,
+        marginl=margin_x, marginr=margin_x,
+    )
+    if spec.flash:
+        subs.styles["Flash"] = pysubs2.SSAStyle(
+            fontname=font_name, fontsize=20, primarycolor=accent_col, outline=0, shadow=0,
+            alignment=pysubs2.Alignment.TOP_LEFT,
+        )
+
+    primary_ass = hex_to_ass_bgr(primary_hex)
+    accent_ass = hex_to_ass_bgr(accent_hex)
+    box_bg_ass = hex_to_ass_bgr(outline_hex, spec.back_alpha)
+    active_box_txt_ass = hex_to_ass_bgr(outline_hex if _is_light_hex(accent_hex) else primary_hex)
+
+    _add_modern_titles(subs, plan, a, title_font_path, title_y, t_fs, accent_ass)
+
+    rtl_tag = r"\an5" if fc.rtl else r"\an2"
+    for ln in lyric_list:
+        s = ln.start
+        if ln.end - s < 0.3:
             continue
-        last_db = db_t
-        pulse = (rf"{{\an7\pos(0,0)\p1\bord0\shad0\1c&HFFFFFF&\alpha&HE0&\t(0,220,\alpha&HFF&)}}"
-                 f"m 0 0 l {plan.width} 0 {plan.width} {plan.height} 0 {plan.height}")
-        subs.append(pysubs2.SSAEvent(start=int(db_t * 1000), end=int((db_t + 0.24) * 1000), style="Flash", text=pulse))
+        if spec.mode == "clean_lines":
+            fs, body, _ = _place(_esc(ln.text), font_path, lyric_w, l_fs, 2, spacing=spec.spacing, native=False)
+            sz = "" if fs == l_fs else rf"\fs{fs}"
+            fi, fo = spec.fade
+            subs.append(pysubs2.SSAEvent(
+                start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
+                text=rf"{{{rtl_tag}\pos({cx},{lyric_y})\fad({fi},{fo}){sz}}}{body}",
+            ))
+            continue
+
+        words = _words_for_line(plan, ln, s, use_lang, synthesize=True)
+        if not words:
+            continue
+
+        if spec.mode == "karaoke_neon":
+            ascent, descent = _font(font_path, 1000).getmetrics()
+            max_px = int(lyric_w * (ascent + descent) / 1000)
+            body = _karaoke_wrapped(words, s, _font(font_path, l_fs), max_px)
+            blur_tag = rf"\blur{spec.blur:g}" if spec.blur > 0 else ""
+            fi, fo = spec.fade
+            subs.append(pysubs2.SSAEvent(
+                start=int(s * 1000), end=int(ln.end * 1000), style="Lyric",
+                text=rf"{{{rtl_tag}\pos({cx},{lyric_y}){blur_tag}\fad({fi},{fo})}}{body}",
+            ))
+            continue
+
+        upper_words = spec.mode in ("word_pop", "phrase_pop")
+        if upper_words:
+            words = [Word(w=w.w.upper(), start=w.start, end=w.end) for w in words]
+        chunks = _phrase_chunks(words, max_words=3, max_chars=22 if spec.mode == "box_word" else 18)
+        for ci, chunk in enumerate(chunks):
+            c_start = chunk[0].start if ci > 0 else s
+            c_end = min(ln.end, chunks[ci + 1][0].start) if ci + 1 < len(chunks) else ln.end
+            if c_end - c_start < 0.04:
+                continue
+            plain = " ".join(w.w for w in chunk)
+            fit_w = int(lyric_w / 1.15) if spec.mode in ("word_pop", "phrase_pop") else lyric_w
+            fs = _fit_chunk_fs(plain, font_path, fit_w, l_fs)
+            sz = "" if fs == l_fs else rf"\fs{fs}"
+
+            if spec.mode == "phrase_pop":
+                kw_idx = max(range(len(chunk)), key=lambda idx: (
+                    1 if ("!" in chunk[idx].w or "?" in chunk[idx].w) else 0,
+                    len(chunk[idx].w.strip(".,!?;:\"'()[]")),
+                ))
+                parts = []
+                for wi, w in enumerate(chunk):
+                    col = accent_ass if wi == kw_idx else primary_ass
+                    parts.append(rf"{{\c{col}}}{_esc(w.w)}")
+                anim = r"\fscx92\fscy92\t(0,90,\fscx114\fscy114)\t(90,180,\fscx100\fscy100)"
+                subs.append(pysubs2.SSAEvent(
+                    start=int(c_start * 1000), end=int(c_end * 1000), style="Lyric",
+                    text=rf"{{{rtl_tag}\pos({cx},{lyric_y}){anim}{sz}}}" + " ".join(parts),
+                ))
+                continue
+
+            for wi, w in enumerate(chunk):
+                ws = max(c_start, w.start) if wi > 0 else c_start
+                we = min(c_end, chunk[wi + 1].start) if wi + 1 < len(chunk) else c_end
+                s_ms, e_ms = int(round(ws * 1000)), int(round(we * 1000))
+                if e_ms <= s_ms:
+                    continue
+                parts = []
+                for j, tok in enumerate(chunk):
+                    esc_tok = _esc(tok.w)
+                    if spec.mode == "word_pop":
+                        if j == wi:
+                            parts.append(rf"{{\c{accent_ass}\fscx112\fscy112}}{esc_tok}{{\c{primary_ass}\fscx100\fscy100}}")
+                        else:
+                            parts.append(rf"{{\c{primary_ass}\fscx100\fscy100}}{esc_tok}")
+                    else:  # box_word
+                        if j == wi:
+                            parts.append(rf"{{\3c{accent_ass}\c{active_box_txt_ass}}}{esc_tok}{{\3c{box_bg_ass}\c{primary_ass}}}")
+                        else:
+                            parts.append(rf"{{\3c{box_bg_ass}\c{primary_ass}}}{esc_tok}")
+                subs.append(pysubs2.SSAEvent(
+                    start=s_ms, end=e_ms, style="Lyric",
+                    text=rf"{{{rtl_tag}\pos({cx},{lyric_y}){sz}}}" + " ".join(parts),
+                ))
+
+    if spec.flash:
+        hook_end = plan.hook_card.end if plan.hook_card else 0.0
+        _add_downbeat_flashes(subs, plan, hook_end, accent_ass)
     return subs
 
 
 def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: str | None = None,
-               warnings: list[str] | None = None) -> pysubs2.SSAFile:
+               warnings: list[str] | None = None, brand_kit: BrandKit | None = None) -> pysubs2.SSAFile:
     a = aspect or aspects.for_size(plan.width, plan.height)
     use_lang = (lang or "").strip().lower()
     fc = font_for(use_lang or None)
@@ -468,8 +846,11 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: st
         if use_lang and warnings is not None:
             warnings.append(f"Không có track phụ đề '{use_lang}', dùng ngôn ngữ gốc")
         lyric_list = plan.lines
+    kit = _resolve_plan_brand_kit(plan, brand_kit)
     if plan.style == "modern":
-        return _build_modern_ass(plan, a, lyric_list, fc, use_lang)
+        return _build_modern_ass(plan, a, lyric_list, fc, use_lang, brand_kit=kit)
+    if plan.style in _PRESETS:
+        return _build_preset_ass(plan, a, lyric_list, fc, use_lang, brand_kit=kit)
     layout = aspects.resolve_layout(a, plan.layout)
     title_y, lyric_y = a.title_y[layout], a.lyric_y[layout]
     lyric_margin = a.margin_x + 10
@@ -537,8 +918,9 @@ def _build_ass(plan: EditPlan, aspect: aspects.Aspect | None = None, *, lang: st
 
 
 def write_ass(plan: EditPlan, path: Path, aspect: aspects.Aspect | None = None,
-              *, lang: str | None = None, warnings: list[str] | None = None) -> Path:
-    build_ass(plan, aspect, lang=lang, warnings=warnings).save(str(path), encoding="utf-8")
+              *, lang: str | None = None, warnings: list[str] | None = None,
+              brand_kit: BrandKit | None = None) -> Path:
+    build_ass(plan, aspect, lang=lang, warnings=warnings, brand_kit=brand_kit).save(str(path), encoding="utf-8")
     return path
 
 

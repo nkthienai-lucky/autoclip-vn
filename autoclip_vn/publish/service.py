@@ -17,7 +17,7 @@ from .. import webhooks
 from ..studio import db
 from . import secrets, store
 from .connectors import PublishConnector, PublishError, TikTokConnector, YouTubeShortsConnector
-from .models import PLATFORMS, Post
+from .models import PLATFORMS, VALID_PRIVACY_STATUSES, Post
 
 _HASHTAG_CLEAN = re.compile(r"[^\w\u00C0-\u1EF9]+", re.U)
 
@@ -120,16 +120,31 @@ def create_post(
     description: str = "",
     hashtags: list[str] | str | None = None,
     scheduled_at: str | float | int | None = None,
+    category_id: str = "10",
+    privacy_status: str = "private",
 ) -> dict:
     if platform not in PLATFORMS:
         raise ValueError(f"Nền tảng phải thuộc {PLATFORMS}")
+    clean_priv = str(privacy_status or "private").strip() or "private"
+    if clean_priv not in VALID_PRIVACY_STATUSES:
+        raise ValueError(f"privacy_status phải thuộc {VALID_PRIVACY_STATUSES}")
+    clean_cat = (str(category_id or "10").strip() or "10")[:20]
     job, out_dir = _job_project(job_id)
     d_title, d_desc, d_tags = _defaults_from_project(job, out_dir)
     clean_title = (title.strip() or d_title)[:200]
     clean_desc = (description.strip() if description and description.strip() else d_desc)[:2200]
     clean_tags = _clean_hashtags(hashtags) if hashtags is not None else d_tags
     sched_ts = parse_schedule(scheduled_at)
-    return store.create_post(job_id, platform, clean_title, clean_desc, clean_tags, sched_ts)
+    return store.create_post(
+        job_id,
+        platform,
+        clean_title,
+        clean_desc,
+        clean_tags,
+        sched_ts,
+        category_id=clean_cat,
+        privacy_status=clean_priv,
+    )
 
 
 def _require_post(post_id: int) -> dict:
@@ -198,6 +213,8 @@ def update_post_fields(
     description: str | None = None,
     hashtags: list[str] | str | None = None,
     scheduled_at: str | float | int | None = ...,  # type: ignore[assignment]
+    category_id: str | None = None,
+    privacy_status: str | None = None,
 ) -> dict:
     p = _require_post(post_id)
     patch: dict = {}
@@ -207,6 +224,13 @@ def update_post_fields(
         patch["description"] = description.strip()[:2200]
     if hashtags is not None:
         patch["hashtags"] = _clean_hashtags(hashtags)
+    if category_id is not None:
+        patch["category_id"] = (str(category_id).strip() or "10")[:20]
+    if privacy_status is not None:
+        priv = str(privacy_status).strip()
+        if priv not in VALID_PRIVACY_STATUSES:
+            raise ValueError(f"privacy_status phải thuộc {VALID_PRIVACY_STATUSES}")
+        patch["privacy_status"] = priv
     if patch:
         updated = store.update_post(post_id, **patch)
         assert updated is not None
@@ -230,6 +254,8 @@ def build_export_pack(post_id: int) -> Path:
         "title": p["title"],
         "description": p["description"],
         "hashtags": p["hashtags"],
+        "category_id": p.get("category_id") or "10",
+        "privacy_status": p.get("privacy_status") or "private",
         "scheduled_at": p["scheduled_at"],
         "approved_at": p["approved_at"],
         "copyright_ack": p["copyright_ack"],
@@ -319,6 +345,8 @@ def publish_post(
                 status="publishing",
                 copyright_ack=bool(p["copyright_ack"]),
                 approved_at=p["approved_at"],
+                category_id=p.get("category_id") or "10",
+                privacy_status=p.get("privacy_status") or "private",
             )
             res = connector.publish(post_obj, video_path, creds)
             update_fields = {"remote_id": res.remote_id, "remote_url": res.remote_url}

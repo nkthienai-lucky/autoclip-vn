@@ -10,6 +10,7 @@ from .. import editing
 from .. import notcao_edit as nc
 from ..concepts import registry
 from ..ingest import ALLOWED_EXT
+from ..models import CAPTION_STYLES
 from ..subtitles import _CONTROL
 
 
@@ -78,6 +79,27 @@ def clean_options(kind: str, raw: dict, sources: list[str] | None = None) -> dic
             raise ValueError("music_track: chỉ nhận tên file, không kèm đường dẫn")
     if out.get("voiceover") == "text" and not str(out.get("voiceover_text") or "").strip():
         raise ValueError("voiceover_text: bắt buộc nhập văn bản khi chọn lồng tiếng từ văn bản")
+    if "custom_srt" in out and out["custom_srt"]:
+        from .. import settings
+
+        raw_srt = str(out["custom_srt"]).strip()
+        if "\x00" in raw_srt:
+            raise ValueError("custom_srt: đường dẫn không hợp lệ")
+        uploads_dir = (settings.DATA / "uploads").resolve()
+        srt_path = Path(raw_srt).resolve()
+        if (
+            srt_path == uploads_dir
+            or not srt_path.is_relative_to(uploads_dir)
+            or srt_path.suffix.lower() not in (".srt", ".vtt")
+            or not srt_path.is_file()
+        ):
+            raise ValueError("custom_srt: chỉ nhận file .srt/.vtt hợp lệ trong thư mục uploads")
+        out["custom_srt"] = str(srt_path)
+    if registry.get(kind).kind == "viral_clips":
+        min_s = float(out.get("min_clip_s", 20.0))
+        max_s = float(out.get("max_clip_s", 60.0))
+        if min_s > max_s:
+            raise ValueError("min_clip_s: phải nhỏ hơn hoặc bằng max_clip_s")
     return out
 
 
@@ -138,11 +160,46 @@ def _clean_cues(v) -> list[dict]:
     return out
 
 
+def _clean_clip_crops(v) -> dict[str, dict]:
+    if isinstance(v, list):
+        mapped = {}
+        for item in v:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise ValueError("clip_crops: mỗi phần tử cần id hợp lệ")
+            cid = _str(item["id"], 64, "clip_crops.id")
+            mapped[cid] = {k: val for k, val in item.items() if k != "id"}
+        v = mapped
+    if not isinstance(v, dict) or len(v) > 200:
+        raise ValueError("clip_crops: phải là đối tượng ánh xạ clip_id -> crop")
+    out: dict[str, dict] = {}
+    allowed_modes = {"face", "center", "blur", "multi", "split"}
+    for cid, raw_crop in v.items():
+        cid_clean = _str(cid, 64, "clip_crops.id").strip()
+        if not cid_clean or not isinstance(raw_crop, dict):
+            raise ValueError("clip_crops: mỗi mục cần đối tượng cấu hình crop")
+        extra = set(raw_crop) - {"mode", "cx", "cx2"}
+        if extra:
+            raise ValueError(f"clip_crops.{cid_clean}: khoá không hợp lệ {sorted(extra)}")
+        entry: dict = {}
+        if "mode" in raw_crop:
+            entry["mode"] = _enum(raw_crop["mode"], allowed_modes, f"clip_crops.{cid_clean}.mode")
+        if "cx" in raw_crop:
+            entry["cx"] = _num(raw_crop["cx"], 0.0, 1.0, f"clip_crops.{cid_clean}.cx")
+        if "cx2" in raw_crop:
+            entry["cx2"] = None if raw_crop["cx2"] is None else _num(raw_crop["cx2"], 0.0, 1.0, f"clip_crops.{cid_clean}.cx2")
+        if entry:
+            out[cid_clean] = entry
+    return out
+
+
 def clean_edits(e: dict) -> dict:
     """Kiểm kiểu/giá trị chỉnh sửa dự án. Biên theo độ dài nguồn được kiểm thêm lúc render lại."""
     if not isinstance(e, dict):
         raise ValueError("Chỉnh sửa phải là đối tượng")
-    allowed = {"hook", "brand", "layout", "caption", "hashtags", "segments", "lines", "timeline", "cues"}
+    allowed = {
+        "hook", "brand", "layout", "caption", "hashtags", "segments", "lines", "timeline", "cues",
+        "style", "brand_kit_id", "clip_crops",
+    }
     if set(e) - allowed:
         raise ValueError(f"Khoá không hợp lệ: {sorted(set(e) - allowed)}")
     for a, b in (("timeline", "segments"), ("cues", "lines")):
@@ -170,6 +227,15 @@ def clean_edits(e: dict) -> dict:
         if e["layout"] not in ("fill", "stack"):
             raise ValueError("layout phải là fill hoặc stack")
         out["layout"] = e["layout"]
+    if "style" in e:
+        out["style"] = _enum(e["style"], set(CAPTION_STYLES), "style")
+    if "brand_kit_id" in e:
+        bk = _str(e["brand_kit_id"], 64, "brand_kit_id").strip()
+        if bk and not re.fullmatch(r"[a-zA-Z0-9_-]+", bk):
+            raise ValueError("brand_kit_id: chỉ nhận ký tự chữ, số, '-' hoặc '_'")
+        out["brand_kit_id"] = bk
+    if "clip_crops" in e:
+        out["clip_crops"] = _clean_clip_crops(e["clip_crops"])
     if "caption" in e:
         out["caption"] = _str(e["caption"], editing.MAX_CAPTION_CHARS, "caption")
     if "hashtags" in e:

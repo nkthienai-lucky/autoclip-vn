@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import settings
+from ..ai_usage import ensure_schema as _ensure_ai_usage_schema
 from ..discover.store import ensure_schema as _ensure_discover_schema
 from ..integrations.outbox import ensure_schema as _ensure_outbox_schema
 from ..publish.store import ensure_schema as _ensure_publish_schema
@@ -43,6 +44,20 @@ CREATE TABLE IF NOT EXISTS edit_log (
 CREATE TABLE IF NOT EXISTS drafts (
   project TEXT, name TEXT, state TEXT NOT NULL, updated REAL, PRIMARY KEY(project,name)
 );
+CREATE TABLE IF NOT EXISTS clip_candidates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent_job_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  start REAL NOT NULL,
+  end REAL NOT NULL,
+  score REAL NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  child_job_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_clip_cand_parent ON clip_candidates(parent_job_id, idx);
 """
 
 
@@ -85,6 +100,7 @@ def conn() -> sqlite3.Connection:
                 _ensure_publish_schema(c)
                 _ensure_webhooks_schema(c)
                 _ensure_outbox_schema(c)
+                _ensure_ai_usage_schema(c)
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
                 for col, ddl in (("pid", "pid INTEGER DEFAULT 0"),  # di trú từ bản cũ
                                  ("fp", "fp TEXT")):  # vân tay nguồn (đặt khi ingest xong) để gc biết artifact nào đang dùng
@@ -274,3 +290,59 @@ def log_path(job_id: int) -> Path:
     d = settings.DATA / "logs"
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{job_id}.log"
+
+
+def save_clip_candidates(parent_job_id: int, rows: list[dict]) -> list[dict]:
+    with transaction() as c:
+        c.execute("DELETE FROM clip_candidates WHERE parent_job_id=?", (int(parent_job_id),))
+        for idx, r in enumerate(rows):
+            c.execute(
+                "INSERT INTO clip_candidates(parent_job_id, idx, start, end, score, title, reason, meta_json, status, child_job_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(parent_job_id),
+                    int(r.get("idx", idx)),
+                    float(r["start"]),
+                    float(r["end"]),
+                    float(r.get("score") or 0.0),
+                    str(r.get("title") or "")[:200],
+                    str(r.get("reason") or "")[:400],
+                    json.dumps(r.get("meta") or {}, ensure_ascii=False),
+                    str(r.get("status") or "pending"),
+                    r.get("child_job_id"),
+                ),
+            )
+    return list_clip_candidates(parent_job_id)
+
+
+def list_clip_candidates(parent_job_id: int) -> list[dict]:
+    with _lock:
+        rows = conn().execute(
+            "SELECT * FROM clip_candidates WHERE parent_job_id=? ORDER BY idx ASC, id ASC",
+            (int(parent_job_id),),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["meta"] = json.loads(d.pop("meta_json") or "{}")
+        except ValueError:
+            d["meta"] = {}
+        out.append(d)
+    return out
+
+
+def mark_clip_candidate_queued(candidate_id: int, child_job_id: int) -> None:
+    with transaction() as c:
+        c.execute(
+            "UPDATE clip_candidates SET status='queued', child_job_id=? WHERE id=?",
+            (int(child_job_id), int(candidate_id)),
+        )
+
+
+def list_child_jobs(parent_job_id: int) -> list[dict]:
+    with _lock:
+        rows = conn().execute(
+            "SELECT * FROM jobs WHERE parent=? ORDER BY id ASC", (int(parent_job_id),)
+        ).fetchall()
+    return [d for r in rows if (d := _row(r)) is not None]

@@ -27,12 +27,12 @@ from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
+from .. import ai_usage, aspects, brand_kit, doctor, notcao_edit, pipeline, proxy, render_chunks
 from .. import settings, webhooks
-from .. import aspects, notcao_edit, pipeline, proxy, render_chunks
 from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
 from ..editing import EditError, plan_to_doc
-from ..models import EditPlan
+from ..models import CAPTION_STYLES, EditPlan
 from . import db, drafts
 from .jobs_service import (
     JobValidationError,
@@ -44,7 +44,7 @@ from .validate import (check_renderable, clean_edits, clean_export, clean_notcao
                        clean_notcao_state, clean_ratios, clean_state)
 from .worker import Worker, auto_max_jobs, max_jobs
 from ..discover import service as discover_service, store as discover_store
-from ..discover.rank import Filters, MAX_DUR, MIN_DUR, PER_QUERY
+from ..discover.rank import Filters, MAX_DUR, MAX_DUR_LONG, MIN_DUR, PER_QUERY, VALID_CONTENT_TYPES
 from ..discover.search import Searcher, YtDlpSearcher
 from ..publish import (
     PublishError,
@@ -254,6 +254,66 @@ def put_settings(patch: dict):
         raise HTTPException(422, str(e)) from e
     integration_manager.sync_with_settings()
     return saved
+
+
+@app.get("/api/doctor")
+def api_doctor():
+    return doctor.run_doctor()
+
+
+@app.get("/api/usage/ai")
+def api_ai_usage(days: int = 30):
+    return ai_usage.summarize_usage(days=days)
+
+
+class BrandKitsIn(BaseModel):
+    brand_kits: list[dict]
+    active_brand_kit: str = ""
+
+
+@app.get("/api/brand-kits")
+def api_brand_kits_get():
+    cfg = settings.load()
+    return {
+        "active_brand_kit": cfg.get("active_brand_kit", ""),
+        "brand_kits": cfg.get("brand_kits", []),
+        "defaults": brand_kit.default_brand_kits(),
+        "styles": list(CAPTION_STYLES),
+    }
+
+
+@app.put("/api/brand-kits")
+def api_brand_kits_put(body: BrandKitsIn):
+    try:
+        saved = settings.save({
+            "brand_kits": body.brand_kits,
+            "active_brand_kit": body.active_brand_kit,
+        })
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {
+        "ok": True,
+        "active_brand_kit": saved.get("active_brand_kit", ""),
+        "brand_kits": saved.get("brand_kits", []),
+    }
+
+
+@app.delete("/api/brand-kits/{kit_id}")
+def api_brand_kits_delete(kit_id: str):
+    cfg = settings.load()
+    kits = list(cfg.get("brand_kits") or [])
+    remaining = [k for k in kits if not (isinstance(k, dict) and k.get("id") == kit_id)]
+    if len(remaining) == len(kits):
+        raise HTTPException(404, f"Không tìm thấy Brand Kit: {kit_id}")
+    active = cfg.get("active_brand_kit", "")
+    if active == kit_id:
+        active = ""
+    saved = settings.save({"brand_kits": remaining, "active_brand_kit": active})
+    return {
+        "ok": True,
+        "active_brand_kit": saved.get("active_brand_kit", ""),
+        "brand_kits": saved.get("brand_kits", []),
+    }
 
 
 @app.post("/api/settings/test-llm")
@@ -684,8 +744,30 @@ def _public(j: dict) -> dict:
     j = dict(j)
     j["elapsed"] = round((j["finished"] or time.time()) - j["started"], 1) if j.get("started") else 0
     if j.get("result") and j["status"] == "done":
-        j["result"] = {k: v for k, v in j["result"].items() if k in ("timings", "qa", "peak", "hook", "layout", "file", "ratio", "files", "exports", "ready",
-                                                            "highest", "warnings", "window")}
+        j["result"] = {
+            k: v
+            for k, v in j["result"].items()
+            if k
+            in (
+                "timings",
+                "qa",
+                "peak",
+                "hook",
+                "layout",
+                "file",
+                "ratio",
+                "files",
+                "exports",
+                "ready",
+                "highest",
+                "warnings",
+                "window",
+                "children",
+                "candidates_count",
+                "review_required",
+                "fallback_source",
+            )
+        }
     return j
 
 
@@ -700,6 +782,71 @@ def get_job(job_id: int):
     if not j:
         raise HTTPException(404, "Không có job")
     return _public(j)
+
+
+class CandidateRenderIn(BaseModel):
+    candidate_ids: list[int]
+
+
+@app.get("/api/jobs/{job_id}/candidates")
+def get_job_candidates(job_id: int):
+    if db.get(job_id) is None:
+        raise HTTPException(404, "Không có job")
+    return {"parent_job_id": job_id, "candidates": db.list_clip_candidates(job_id)}
+
+
+@app.post("/api/jobs/{job_id}/candidates/render")
+def render_job_candidates(job_id: int, body: CandidateRenderIn):
+    parent = db.get(job_id)
+    if parent is None:
+        raise HTTPException(404, "Không có job")
+    req_ids = list(dict.fromkeys(body.candidate_ids))
+    if not req_ids:
+        raise HTTPException(422, "Chưa chọn ứng viên để render")
+    by_id = {int(c["id"]): c for c in db.list_clip_candidates(job_id)}
+    selected: list[dict] = []
+    for cid in req_ids:
+        cand = by_id.get(cid)
+        if cand is None:
+            raise HTTPException(404, f"Không tìm thấy ứng viên #{cid}")
+        if cand.get("status") == "queued" or cand.get("child_job_id") is not None:
+            raise HTTPException(409, f"Ứng viên #{cid} đã được xếp hàng render")
+        selected.append(cand)
+
+    parent_opts = dict(parent.get("options") or {})
+    batch = uuid.uuid4().hex[:8] if len(selected) > 1 else ""
+    job_ids: list[int] = []
+    for cand in selected:
+        meta = cand.get("meta") if isinstance(cand.get("meta"), dict) else {}
+        dur = round(max(10.0, min(120.0, float(cand["end"]) - float(cand["start"]))), 3)
+        child_opts = {
+            **parent_opts,
+            "start": float(cand["start"]),
+            "forced_end": float(cand["end"]),
+            "duration": dur,
+            "forced_title": str(cand.get("title") or ""),
+            "card_dark": str(meta.get("card_dark") or ""),
+            "card_highlight": str(meta.get("card_highlight") or ""),
+            "forced_caption": str(meta.get("caption") or ""),
+            "forced_hashtags": list(meta.get("hashtags") or []),
+            "out_suffix": f"c{int(cand['idx']) + 1}",
+            "style": parent_opts.get("style", "modern"),
+            "brand_kit_id": parent_opts.get("brand_kit_id", ""),
+            "multi_layout": parent_opts.get("multi_layout", "auto"),
+            "aspect": parent_opts.get("aspect", "9:16"),
+            "custom_srt": parent_opts.get("custom_srt", ""),
+        }
+        child_id = db.create(
+            "single",
+            parent["source"],
+            child_opts,
+            batch=batch,
+            parent=job_id,
+            title=str(cand.get("title") or "")[:200],
+        )
+        db.mark_clip_candidate_queued(int(cand["id"]), child_id)
+        job_ids.append(child_id)
+    return {"ok": True, "job_ids": job_ids}
 
 
 @app.get("/api/jobs/{job_id}/log")
@@ -1290,6 +1437,8 @@ def files(job_id: int, name: str):
 
 
 MAX_UPLOAD = int(os.getenv("AUTOCLIP_MAX_UPLOAD_MB", "4096")) * 1024 * 1024
+ALLOWED_SUB_EXT = {".srt", ".vtt"}
+MAX_SUB_UPLOAD = 5 * 1024 * 1024
 
 
 @app.post("/api/upload")
@@ -1300,6 +1449,26 @@ async def upload(file: UploadFile = File(...)):
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = re.sub(r"[^\w.\-]+", "_", file.filename or "video.mp4")
     ext = Path(name).suffix.lower()
+    if ext in ALLOWED_SUB_EXT:
+        dest = d / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := await file.read(1 << 20):
+            size += len(chunk)
+            if size > MAX_SUB_UPLOAD:
+                raise HTTPException(413, "File phụ đề quá lớn")
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+        try:
+            raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise HTTPException(422, "File phụ đề phải mã hoá UTF-8 hợp lệ") from e
+        try:
+            dest.write_bytes(raw_bytes)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        return {"path": str(dest), "kind": "sub"}
     if ext not in ALLOWED_EXT:
         raise HTTPException(415, f"Định dạng không hỗ trợ ({ext or 'không đuôi'})")
     dest = d / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
@@ -1314,7 +1483,7 @@ async def upload(file: UploadFile = File(...)):
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
-    return {"path": str(dest)}
+    return {"path": str(dest), "kind": "media"}
 
 
 # ---------- Tìm nguồn (D5) ----------
@@ -1354,11 +1523,20 @@ def _check_discover_url(raw: str) -> str:
     return s
 
 
-def _clean_discover_filters(raw: dict | None) -> Filters:
+def _clean_discover_filters(raw: dict | None, content_type: str | None = None) -> Filters:
     d = dict(raw or {})
+    raw_ct = content_type if content_type is not None else d.get("content_type")
+    if raw_ct is None or raw_ct == "":
+        ct = "music"
+    else:
+        if not isinstance(raw_ct, str) or raw_ct.strip() not in VALID_CONTENT_TYPES:
+            raise HTTPException(422, f"content_type phải thuộc {VALID_CONTENT_TYPES}")
+        ct = raw_ct.strip()
+    has_max_dur = "max_dur" in d and d["max_dur"] is not None
+    default_max = MAX_DUR if ct == "music" else MAX_DUR_LONG
     try:
         min_dur = float(d.get("min_dur", MIN_DUR))
-        max_dur = float(d.get("max_dur", MAX_DUR))
+        max_dur = float(d["max_dur"]) if has_max_dur else float(default_max)
         min_views = int(d.get("min_views", 0))
         min_like = float(d.get("min_like_ratio", 0.0))
     except (TypeError, ValueError) as e:
@@ -1377,6 +1555,7 @@ def _clean_discover_filters(raw: dict | None) -> Filters:
         min_views=min_views,
         min_like_ratio=min_like,
         lang=lang,
+        content_type=ct,  # type: ignore[arg-type]
     )
 
 
@@ -1384,6 +1563,7 @@ class DiscoverIn(BaseModel):
     topic: str | None = None
     url: str | None = None
     filters: dict | None = None
+    content_type: str | None = None
     per_query: int = PER_QUERY
     max_items: int = 50
 
@@ -1406,7 +1586,7 @@ def _run_discover_payload(body: DiscoverIn) -> dict:
         raise HTTPException(422, "Cần đúng một trong topic hoặc url")
     url = _check_discover_url(body.url) if has_url else None
     topic = body.topic.strip()[:200] if has_topic and body.topic else None
-    flt = _clean_discover_filters(body.filters)
+    flt = _clean_discover_filters(body.filters, content_type=body.content_type)
     if not (1 <= body.per_query <= 30) or not (1 <= body.max_items <= 200):
         raise HTTPException(422, "per_query trong 1..30 và max_items trong 1..200")
     try:
@@ -1417,6 +1597,7 @@ def _run_discover_payload(body: DiscoverIn) -> dict:
             filters=flt,
             per_query=body.per_query,
             max_items=body.max_items,
+            content_type=flt.content_type,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
@@ -1478,6 +1659,8 @@ class PostCreateIn(BaseModel):
     description: str = ""
     hashtags: list[str] | str | None = None
     scheduled_at: str | float | int | None = None
+    category_id: str | None = None
+    privacy_status: str | None = None
 
 
 class PostPatchIn(BaseModel):
@@ -1485,6 +1668,8 @@ class PostPatchIn(BaseModel):
     description: str | None = None
     hashtags: list[str] | str | None = None
     scheduled_at: str | float | int | None = None
+    category_id: str | None = None
+    privacy_status: str | None = None
 
 
 class PostApproveIn(BaseModel):
@@ -1510,6 +1695,11 @@ def api_posts_list(status: str = "", platform: str = "", limit: int = 100, due: 
 
 @app.post("/api/posts")
 def api_posts_create(body: PostCreateIn):
+    kwargs: dict = {}
+    if body.category_id is not None:
+        kwargs["category_id"] = body.category_id
+    if body.privacy_status is not None:
+        kwargs["privacy_status"] = body.privacy_status
     try:
         return create_post(
             body.job_id,
@@ -1518,6 +1708,7 @@ def api_posts_create(body: PostCreateIn):
             description=body.description,
             hashtags=body.hashtags,
             scheduled_at=body.scheduled_at,
+            **kwargs,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e

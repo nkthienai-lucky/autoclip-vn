@@ -2426,7 +2426,8 @@ def test_sheets_and_settings_edge_cases_and_408(int_env: Path):
 
 
 
-def test_hardening_windows_fchmod_ssrf_and_discover_cooldown(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+def test_hardening_windows_fchmod_ssrf_and_discover_cooldown(int_db_env: Path, monkeypatch: pytest.MonkeyPatch):
+    int_env = int_db_env
     import os
     import time
     from autoclip_vn import settings
@@ -2499,7 +2500,8 @@ def test_hardening_windows_fchmod_ssrf_and_discover_cooldown(int_env: Path, monk
     assert scheduler.scheduler_status()["last_publish_error"] == ""
 
 
-def test_hardening_telegram_outbox_oauth_and_tiktok(int_env: Path, monkeypatch: pytest.MonkeyPatch):
+def test_hardening_telegram_outbox_oauth_and_tiktok(int_db_env: Path, monkeypatch: pytest.MonkeyPatch):
+    int_env = int_db_env
     import time
     from fastapi.testclient import TestClient
     import httpx

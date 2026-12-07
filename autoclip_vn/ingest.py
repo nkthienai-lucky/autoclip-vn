@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 from pathlib import Path
 
 from rich.console import Console
 
+from .cachefs import atomic_replace, build_once, locked
 from .media import video_info
 from .models import SourceInfo
 from .store import source_fingerprint
@@ -65,7 +67,97 @@ def _ingest_file(path: Path, work_root: Path, report: dict | None = None) -> tup
     )
 
 
+def _extract_chapters(raw: dict) -> list[dict]:
+    out: list[dict] = []
+    for ch in raw.get("chapters") or []:
+        if not isinstance(ch, dict):
+            continue
+        try:
+            s = float(ch["start_time"])
+            e = float(ch["end_time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if e > s >= 0:
+            out.append({"title": str(ch.get("title") or ""), "start_time": s, "end_time": e})
+    return out
+
+
+def _extract_heatmap(raw: dict) -> list[dict]:
+    out: list[dict] = []
+    for hm in raw.get("heatmap") or []:
+        if not isinstance(hm, dict):
+            continue
+        try:
+            s = float(hm["start_time"])
+            e = float(hm["end_time"])
+            v = float(hm.get("value", 0.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if e > s >= 0:
+            out.append({"start_time": s, "end_time": e, "value": v})
+    return out
+
+
+def _find_cached_meta(url: str, work_root: Path) -> tuple[Path, dict] | None:
+    """Tìm work/<id>/meta.json khớp URL đã nạp (khi source.mp4 đã tồn tại) để tránh gọi yt-dlp lại."""
+    for mp in sorted(work_root.glob("*/meta.json")):
+        work = mp.parent
+        if not (work / "source.mp4").is_file():
+            continue
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("source_url") == url or data.get("webpage_url") == url:
+            return work, data
+    return None
+
+
+def _read_meta(meta_path: Path) -> dict | None:
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_meta(meta_path: Path, payload: dict) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    atomic_replace(meta_path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+
 def _ingest_url(url: str, work_root: Path, report: dict | None = None) -> tuple[SourceInfo, Path]:
+    cached = _find_cached_meta(url, work_root)
+    if cached is not None:
+        work, meta_doc = cached
+        video = work / "source.mp4"
+        existing_subs = sorted(work.glob("subs*.json3"))
+        subtitle = existing_subs[0] if existing_subs else None
+        info = video_info(video)
+        sid = str(meta_doc.get("id") or work.name)
+        return (
+            SourceInfo(
+                id=sid,
+                title=str(meta_doc.get("title") or ""),
+                uploader=str(meta_doc.get("uploader") or ""),
+                url=meta_doc.get("webpage_url") or url,
+                video_path=str(video),
+                duration=info["duration"],
+                width=info["width"],
+                height=info["height"],
+                fps=info["fps"],
+                subtitle_path=str(subtitle) if subtitle else None,
+                fp=source_fingerprint(video),
+                chapters=meta_doc.get("chapters") if isinstance(meta_doc.get("chapters"), list) else [],
+                heatmap=meta_doc.get("heatmap") if isinstance(meta_doc.get("heatmap"), list) else [],
+            ),
+            work,
+        )
+
     import yt_dlp
 
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
@@ -79,23 +171,45 @@ def _ingest_url(url: str, work_root: Path, report: dict | None = None) -> tuple[
     work = work_root / sid
     work.mkdir(exist_ok=True)
     video = work / "source.mp4"
-
-    from .cachefs import locked
+    meta_path = work / "meta.json"
+    chapters = _extract_chapters(meta)
+    heatmap = _extract_heatmap(meta)
 
     with locked(video):  # job khác cùng URL đợi ở đây rồi dùng lại file đã tải
         if not video.exists():
             if report is not None:
                 report["fetched"] = True
             _download_video(meta, work, video)
+        meta_doc = _read_meta(meta_path)
+        if meta_doc is None:
+            meta_doc = {
+                "id": sid,
+                "source_url": url,
+                "webpage_url": meta.get("webpage_url") or url,
+                "title": meta.get("title", ""),
+                "uploader": meta.get("uploader") or meta.get("channel") or "",
+                "chapters": chapters,
+                "heatmap": heatmap,
+            }
+            _write_meta(meta_path, meta_doc)
 
     subtitle = _download_subs(meta, work)
     info = video_info(video)
     return (
         SourceInfo(
-            id=sid, title=meta.get("title", ""), uploader=meta.get("uploader") or meta.get("channel") or "",
-            url=meta.get("webpage_url"), video_path=str(video), duration=info["duration"],
-            width=info["width"], height=info["height"], fps=info["fps"],
-            subtitle_path=str(subtitle) if subtitle else None, fp=source_fingerprint(video),
+            id=sid,
+            title=str(meta_doc.get("title") or meta.get("title", "")),
+            uploader=str(meta_doc.get("uploader") or meta.get("uploader") or meta.get("channel") or ""),
+            url=meta_doc.get("webpage_url") or meta.get("webpage_url"),
+            video_path=str(video),
+            duration=info["duration"],
+            width=info["width"],
+            height=info["height"],
+            fps=info["fps"],
+            subtitle_path=str(subtitle) if subtitle else None,
+            fp=source_fingerprint(video),
+            chapters=meta_doc.get("chapters") if isinstance(meta_doc.get("chapters"), list) else chapters,
+            heatmap=meta_doc.get("heatmap") if isinstance(meta_doc.get("heatmap"), list) else heatmap,
         ),
         work,
     )

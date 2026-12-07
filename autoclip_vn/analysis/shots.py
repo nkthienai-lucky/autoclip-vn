@@ -175,7 +175,8 @@ def merge_cuts(cuts: list[float], min_gap: float = 0.8) -> list[float]:
     return out
 
 
-def detect_shots(video: Path, start: float, end: float) -> list[tuple[float, float]]:
+def detect_shots(video: Path, start: float, end: float,
+                 *, min_len: float = 0.6, min_gap: float = 0.8) -> list[tuple[float, float]]:
     import cv2
 
     cap = cv2.VideoCapture(str(video))
@@ -230,12 +231,39 @@ def detect_shots(video: Path, start: float, end: float) -> list[tuple[float, flo
             pass
     hist_cuts = [c for c in cuts_from_hists(times, hists, hist_fps) if start < c < end]
     cuts = sorted(hist_cuts + [c for c in sd_cuts if start < c < end])
-    return shots_from_cuts(cuts, start, end)
+    return shots_from_cuts(cuts, start, end, min_len=min_len, min_gap=min_gap)
 
 
-def shots_from_cuts(cuts: list[float], start: float, end: float) -> list[tuple[float, float]]:
+def shots_from_cuts(cuts: list[float], start: float, end: float,
+                    *, min_len: float = 0.6, min_gap: float = 0.8) -> list[tuple[float, float]]:
     inner = [c for c in cuts if start + 0.3 < c < end - 0.3]
-    merged = merge_cuts(inner)
+    merged = merge_cuts(inner, min_gap=min_gap)
     edges = [start] + merged + [end]
-    return merge_short(list(zip(edges[:-1], edges[1:])))
+    return merge_short(list(zip(edges[:-1], edges[1:])), min_len=min_len)
+
+
+def split_into_shots(
+    video: Path,
+    start: float = 0.0,
+    end: float | None = None,
+    *,
+    min_len: float = 0.6,
+    min_gap: float = 0.8,
+) -> list[tuple[float, float]]:
+    """Tách đoạn [start, end] của video thành danh sách các shot (t0, t1)."""
+    import cv2
+
+    if end is None:
+        cap = cv2.VideoCapture(str(video))
+        if not cap.isOpened():
+            return []
+        try:
+            fps = _safe_fps(cap)
+            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            end = frames / fps if frames > 0.0 else start
+        finally:
+            cap.release()
+    if end <= start:
+        return []
+    return detect_shots(video, start, end, min_len=min_len, min_gap=min_gap)
 

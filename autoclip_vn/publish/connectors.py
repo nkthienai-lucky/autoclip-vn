@@ -78,9 +78,12 @@ class YouTubeShortsConnector:
                 "title": title,
                 "description": desc[:5000],
                 "tags": tags,
-                "categoryId": "10",  # Music
+                "categoryId": post.category_id or "10",
             },
-            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+            "status": {
+                "privacyStatus": post.privacy_status or "private",
+                "selfDeclaredMadeForKids": False,
+            },
         }
         tok = ""
         try:

@@ -6,7 +6,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Callable
 
 from .. import config, webhooks
@@ -15,7 +15,7 @@ from ..studio import db, validate
 from . import expand, rank, store
 from .expand import ChatFn
 from .models import Video
-from .rank import PER_QUERY, QUERY_GAP, Filters
+from .rank import MAX_DUR_LONG, PER_QUERY, QUERY_GAP, VALID_CONTENT_TYPES, Filters
 from .search import SearchError, Searcher
 
 _YT_ID = re.compile(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{6,})")
@@ -46,17 +46,28 @@ def discover(
     per_query: int = PER_QUERY,
     max_items: int = 50,
     sleep: Callable[[float], None] = time.sleep,
+    content_type: str = "music",
 ) -> dict:
+    if content_type not in VALID_CONTENT_TYPES:
+        raise ValueError(f"content_type phải thuộc {VALID_CONTENT_TYPES}")
     has_topic = bool(topic and topic.strip())
     has_url = bool(url and url.strip())
     if has_topic == has_url:
         raise ValueError("Cần đúng một trong chủ đề (topic) hoặc liên kết (url)")
-    f = filters or Filters()
+    if filters is None:
+        f = Filters(content_type=content_type)  # type: ignore[arg-type]
+    elif content_type != "music" and filters.content_type == "music":
+        new_max = filters.max_dur if getattr(filters, "_explicit_max_dur", True) else MAX_DUR_LONG
+        f = replace(filters, content_type=content_type, max_dur=new_max)  # type: ignore[arg-type]
+    else:
+        f = filters
     f_dict = asdict(f)
 
     if has_topic:
         clean_topic = topic.strip()  # type: ignore[union-attr]
-        keywords, kw_source = expand.expand_keywords(clean_topic, config.llm_config(), chat=chat)
+        keywords, kw_source = expand.expand_keywords(
+            clean_topic, config.llm_config(), chat=chat, content_type=f.content_type
+        )
         source_url = ""
     else:
         clean_topic = ""

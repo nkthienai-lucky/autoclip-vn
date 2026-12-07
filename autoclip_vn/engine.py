@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import inspect
 import json
 import os
 import threading
@@ -14,7 +15,7 @@ from typing import Any
 
 from rich.console import Console
 
-from . import settings, trace
+from . import ai_usage, settings, trace
 from .config import force_cpu
 from .graph import Ctx, Graph, Stage
 from .models import MediaIndex, SourceInfo, Window, Word
@@ -162,7 +163,7 @@ def ingest_stage(ctx: Ctx):
 
 def _compute_index(info: SourceInfo, work: Path) -> MediaIndex:
     from .analysis.audio import analyze_audio
-    from .analysis.lyrics import words_from_json3
+    from .analysis.lyrics import words_from_sub
     from .media import detect_content_box, extract_wav
     from .select import lyric_repetition
 
@@ -181,7 +182,7 @@ def _compute_index(info: SourceInfo, work: Path) -> MediaIndex:
             console.print(f"[green]Bỏ viền đen:[/] vùng hình {box[2]}x{box[3]} tại ({box[0]},{box[1]})")
         lyric_rep: list[float] = []
         if info.subtitle_path:
-            all_words = words_from_json3(Path(info.subtitle_path), 0.0, info.duration)
+            _, all_words = words_from_sub(Path(info.subtitle_path), 0.0, info.duration)
             lyric_rep = [round(float(v), 4) for v in lyric_repetition(all_words, info.duration, audio.grid_step)]
         return MediaIndex(version=INDEX_VERSION, source=info, audio=audio, lyric_repetition=lyric_rep)
 
@@ -233,11 +234,17 @@ def plan_clips_cached(ctx: Ctx, video: Path, window: Window, box, offset: float 
     from .models import Clip
     from .pipeline import plan_clips
 
+    multi_layout = (getattr(ctx.opts, "multi_layout", "stack") or "stack") if ctx.opts is not None else "stack"
     inputs = {"start": f3(window.start), "end": f3(window.end), "box": list(box) if box else None,
               "face_version": FACE_VERSION, "single_pass": ctx.single_pass, "offset": f3(offset), "prefix": prefix}
+    if multi_layout != "stack":
+        inputs["multi_layout"] = multi_layout
 
     def build(tmp: Path) -> bool:
-        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=ctx.single_pass)
+        kw = {}
+        if "multi_layout" in inspect.signature(plan_clips).parameters:
+            kw["multi_layout"] = multi_layout
+        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=ctx.single_pass, **kw)
         tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
                                   ensure_ascii=False), encoding="utf-8")
         return True
@@ -256,10 +263,17 @@ def stt_identity(whisper_model: str | None) -> tuple[str, str]:
     return "local", whisper_model or stt["local_model"]
 
 
-def lyrics_inputs(window: Window, whisper_model: str | None, subs: str, src: str, device: str) -> dict:
+def lyrics_inputs(window: Window, whisper_model: str | None, subs: str, src: str, device: str,
+                  *, custom_srt: str = "") -> dict:
     provider, model = stt_identity(whisper_model)
-    return {"start": f3(window.start), "end": f3(window.end), "provider": provider, "model": model,
-            "subs": subs, "src": src, "device": "api" if provider == "api" else device}
+    lang = (settings.load().get("stt", {}).get("language") or "vi").strip().lower()
+    out = {"start": f3(window.start), "end": f3(window.end), "provider": provider, "model": model,
+           "subs": subs, "src": src, "device": "api" if provider == "api" else device}
+    if lang != "vi":
+        out["lang"] = lang
+    if custom_srt:
+        out["custom_srt"] = file_fp(custom_srt)
+    return out
 
 
 class _Redirect(Exception):
@@ -281,14 +295,22 @@ def whisper_cached(ctx: Ctx, window: Window, wav_for: Callable[[], Path], whispe
     Kết quả rỗng từ bản CPU (rơi từ GPU) coi là tạm thời: trả về nhưng không lưu. (words, đã có sẵn)."""
     from .analysis.lyrics import transcribe_words_ex
 
+    custom_srt = (getattr(ctx.opts, "custom_srt", "") or "") if ctx.opts is not None else ""
+
     def store(device: str, words: list[Word] | None, build_words) -> tuple[list[Word], bool]:
         def build(tmp: Path) -> bool:
             ws = words if words is not None else build_words()
             tmp.write_text(json.dumps([w.model_dump() for w in ws], ensure_ascii=False), encoding="utf-8")
             return True
 
-        p, hit = cached_build(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src, device),
-                              "words.json", build)
+        p, hit = cached_build(
+            ctx,
+            "lyrics",
+            LYRICS_VERSION,
+            lyrics_inputs(window, whisper_model, subs, src, device, custom_srt=custom_srt),
+            "words.json",
+            build,
+        )
         return [Word.model_validate(w) for w in json.loads(p.read_text(encoding="utf-8"))], hit
 
     intended = _intended_device()
@@ -322,20 +344,29 @@ class _NoCache(Exception):
 
 
 def whisper_cached_already(ctx: Ctx, window: Window, whisper_model: str | None, subs: str, src: str) -> bool:
-    return have(ctx, "lyrics", LYRICS_VERSION, lyrics_inputs(window, whisper_model, subs, src, _intended_device()),
-                "words.json")
+    custom_srt = (getattr(ctx.opts, "custom_srt", "") or "") if ctx.opts is not None else ""
+    return have(
+        ctx,
+        "lyrics",
+        LYRICS_VERSION,
+        lyrics_inputs(window, whisper_model, subs, src, _intended_device(), custom_srt=custom_srt),
+        "words.json",
+    )
 
 
 def lyrics_todo(ctx: Ctx, windows: list[Window], whisper_model: str | None, enabled: bool, subtitle: str | None,
                 src: str, subs: str) -> list[Window]:
-    """Các đoạn còn phải nhận lời: bỏ đoạn đã có phụ đề YouTube (>= 4 từ) hoặc đã có trong cache."""
-    from .analysis.lyrics import words_from_json3
+    """Các đoạn còn phải nhận lời: bỏ đoạn đã có phụ đề YouTube/custom (>= 4 từ) hoặc đã có trong cache."""
+    from .analysis.lyrics import words_from_sub
 
     if not enabled:
         return []
+    custom_srt = (getattr(ctx.opts, "custom_srt", "") or "") if ctx.opts is not None else ""
+    eff_sub = custom_srt if (custom_srt and Path(custom_srt).is_file()) else subtitle
+    min_words = 1 if (eff_sub and eff_sub == custom_srt) else 4
     todo = []
     for w in windows:
-        if subtitle and len(words_from_json3(Path(subtitle), w.start, w.end)) >= 4:
+        if eff_sub and Path(eff_sub).is_file() and len(words_from_sub(Path(eff_sub), w.start, w.end)[1]) >= min_words:
             continue
         if whisper_cached_already(ctx, w, whisper_model, subs, src):
             continue
@@ -397,9 +428,13 @@ def run_job(kind: str, source: str, opts: dict, *, job_id: int | None = None,
               cancel=cancel or threading.Event(), job_id=job_id, threads=configured())
     leases = LeaseClient(settings.DATA / "studio.db")
     leases.reap()
-    with trace.installed(tracer):
-        concept.build_graph(o).run(ctx, leases, tracer)
-    return concept.result(ctx, tracer)
+    tok = ai_usage.job_id_ctx.set(job_id)
+    try:
+        with trace.installed(tracer):
+            concept.build_graph(o).run(ctx, leases, tracer)
+        return concept.result(ctx, tracer)
+    finally:
+        ai_usage.job_id_ctx.reset(tok)
 
 
 def build_index(source: str, work_root: Path) -> tuple[MediaIndex, Path]:

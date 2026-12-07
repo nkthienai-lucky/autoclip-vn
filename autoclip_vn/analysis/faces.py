@@ -11,7 +11,7 @@ from ..models import Crop
 
 YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
              "face_detection_yunet_2023mar.onnx")
-FACE_VERSION = 1  # tăng khi đổi thuật toán cắt cảnh/tìm mặt/crop để vô hiệu cache theo đoạn
+FACE_VERSION = 2  # tăng khi đổi thuật toán cắt cảnh/tìm mặt/crop để vô hiệu cache theo đoạn
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 
 
@@ -66,13 +66,34 @@ def _smooth_track(ts: list[float], xs: list[float | None], deadzone: float = 0.0
     return keys
 
 
+def _two_speaker_clusters(main: list[Face], min_sep: float = 0.22) -> tuple[float, float] | None:
+    """Tách các mặt chính trong 1 frame thành 2 cụm trái/phải rõ rệt; trả None nếu >= 3 mặt dàn đều hoặc quá gần."""
+    if len(main) < 2:
+        return None
+    xs = sorted(f[0] for f in main)
+    k = max(range(len(xs) - 1), key=lambda idx: xs[idx + 1] - xs[idx])
+    gap = xs[k + 1] - xs[k]
+    left, right = xs[: k + 1], xs[k + 1 :]
+    spread = max(left[-1] - left[0], right[-1] - right[0])
+    if len(xs) >= 3 and (gap <= spread * 1.5 or spread > 0.15):
+        return None
+    c_left = float(np.median(left))
+    c_right = float(np.median(right))
+    if c_right - c_left < min_sep:
+        return None
+    return (c_left, c_right)
+
+
 def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_frac: float,
-              min_presence: float = 0.4, multi_frac: float = 0.4) -> Crop:
+              min_presence: float = 0.4, multi_frac: float = 0.4, *,
+              multi_layout: str = "stack") -> Crop:
     """Quyết định crop cho 1 shot từ mặt được lấy mẫu theo thời gian (t tương đối trong shot).
 
     crop_frac: bề rộng khung crop / bề rộng vùng hình (vd 0.32 với fill 16:9).
-    - face : bám mặt chính (mượt theo thời gian, nhiều keyframe nếu camera/người di chuyển).
-    - multi: nhiều người cùng quan trọng không vừa khung -> căn giữa nhóm (gợi ý dùng bố cục stack).
+    multi_layout:
+    - stack : mặc định, căn giữa nhóm -> Crop(mode='multi') (bố cục stack).
+    - split / auto: chia 2 nửa trên/dưới (Crop(mode='split', cx, cx2)) nếu khung dọc và 2 cụm mặt tách biệt ổn định.
+    - follow: bám mặt nổi bật theo _smooth_track -> Crop(mode='face').
     - blur : không thấy mặt.
     """
     if src_aspect <= 0.6:
@@ -83,7 +104,7 @@ def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_f
     if len(present) / len(samples) < min_presence:
         return Crop(mode="blur", cx=0.5)
 
-    ts, targets, group_c, multi = [], [], [], 0
+    ts, targets, group_c, multi_mains = [], [], [], []
     for t, fs in present:
         big = max(f[1] for f in fs)
         main = [f for f in fs if f[1] >= 0.45 * big]
@@ -93,12 +114,21 @@ def plan_crop(samples: list[tuple[float, list[Face]]], src_aspect: float, crop_f
         group_c.append(gc)
         ts.append(t)
         if len(main) >= 2 and hi - lo > crop_frac * 0.9:
-            multi += 1
+            multi_mains.append(main)
             targets.append(max(fs, key=lambda f: f[1])[0])
         else:
             targets.append(gc if len(main) >= 2 else max(fs, key=lambda f: f[1])[0])
-    if multi / len(present) >= multi_frac:
-        return Crop(mode="multi", cx=round(float(np.median(group_c)), 4))
+    if len(multi_mains) / len(present) >= multi_frac:
+        if multi_layout in ("split", "auto") and crop_frac <= 0.65:
+            pairs = [p for main in multi_mains if (p := _two_speaker_clusters(main)) is not None]
+            if pairs and len(pairs) * 2 >= len(multi_mains):
+                cx_left = float(np.median([p[0] for p in pairs]))
+                cx_right = float(np.median([p[1] for p in pairs]))
+                if cx_right - cx_left >= 0.22:
+                    return Crop(mode="split", cx=round(cx_left, 4), cx2=round(cx_right, 4))
+            return Crop(mode="multi", cx=round(float(np.median(group_c)), 4))
+        if multi_layout != "follow":
+            return Crop(mode="multi", cx=round(float(np.median(group_c)), 4))
     keys = _smooth_track(ts, targets)
     cx = float(np.median([x for _, x in keys])) if keys else 0.5
     if len(keys) <= 1 or max(x for _, x in keys) - min(x for _, x in keys) < 0.03:

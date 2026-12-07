@@ -398,3 +398,102 @@ def test_audit_fixes_export_pack_srt_plan_defaults_and_oauth_precedence(pub_env,
     assert res.remote_id == "yt_short_99"
     assert seen_auth == ["Bearer ya29.fresh-token"]
 
+
+def test_post_category_and_privacy_status_and_migration(pub_env):
+    import json as _json
+    import sqlite3
+
+    from autoclip_vn.publish import service as pub_service
+    from autoclip_vn.publish.models import VALID_PRIVACY_STATUSES, Post, PostCreateIn, PostPatchIn
+
+    _, jid, out_dir = pub_env
+    assert VALID_PRIVACY_STATUSES == ("private", "unlisted", "public")
+
+    # Defaults preserved
+    p_def = create_post(jid, platform="youtube", title="Default Music")
+    assert p_def["category_id"] == "10"
+    assert p_def["privacy_status"] == "private"
+
+    # Custom category_id and privacy_status
+    p_pod = create_post(jid, platform="youtube", title="Podcast Clip", category_id="22", privacy_status="public")
+    assert p_pod["category_id"] == "22"
+    assert p_pod["privacy_status"] == "public"
+
+    # Update via update_post_fields
+    p_upd = pub_service.update_post_fields(p_pod["id"], category_id="27", privacy_status="unlisted")
+    assert p_upd["category_id"] == "27"
+    assert p_upd["privacy_status"] == "unlisted"
+
+    with pytest.raises(ValueError, match="privacy_status"):
+        create_post(jid, platform="youtube", privacy_status="secret")
+    with pytest.raises(ValueError, match="privacy_status"):
+        pub_service.update_post_fields(p_pod["id"], privacy_status="friends_only")
+
+    # Pydantic schema defaults & fields
+    ci = PostCreateIn(job_id=jid)
+    assert ci.category_id == "10" and ci.privacy_status == "private"
+    pi = PostPatchIn(category_id="24", privacy_status="public")
+    assert pi.category_id == "24" and pi.privacy_status == "public"
+
+    # YouTubeShortsConnector sends post.category_id and post.privacy_status
+    captured_meta: list[dict] = []
+
+    def _yt_handler(req: httpx.Request) -> httpx.Response:
+        if "oauth2.googleapis.com" in str(req.url):
+            return httpx.Response(200, json={"access_token": "ya29.tok"})
+        if "uploadType=resumable" in str(req.url):
+            captured_meta.append(_json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, headers={"Location": "https://upload.example.com/s2"})
+        return httpx.Response(200, json={"id": "yt_pod_42"})
+
+    save_secret("youtube", {"client_id": "cid", "client_secret": "csec", "refresh_token": "rtok-12345"})
+    approve_post(p_pod["id"], copyright_ack=True)
+    pub_done = publish_post(p_pod["id"], connector=YouTubeShortsConnector(transport=httpx.MockTransport(_yt_handler)))
+    assert pub_done["remote_id"] == "yt_pod_42"
+    assert captured_meta[0]["snippet"]["categoryId"] == "27"
+    assert captured_meta[0]["status"]["privacyStatus"] == "unlisted"
+
+    # Fallback when Post has empty category_id / privacy_status
+    conn = YouTubeShortsConnector(transport=httpx.MockTransport(_yt_handler))
+    conn.publish(
+        Post(id=1, job_id=jid, platform="youtube", title="Fallback", description="", category_id="", privacy_status=""),  # type: ignore[arg-type]
+        out_dir / "video.mp4",
+        {"access_token": "ya29.tok"},
+    )
+    assert captured_meta[1]["snippet"]["categoryId"] == "10"
+    assert captured_meta[1]["status"]["privacyStatus"] == "private"
+
+    # Legacy table migration via ensure_schema
+    legacy = sqlite3.connect(":memory:")
+    legacy.row_factory = sqlite3.Row
+    legacy.executescript(
+        """
+        CREATE TABLE posts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job_id INTEGER NOT NULL,
+          platform TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          hashtags_json TEXT NOT NULL DEFAULT '[]',
+          scheduled_at REAL,
+          status TEXT NOT NULL DEFAULT 'draft',
+          copyright_ack INTEGER NOT NULL DEFAULT 0,
+          approved_at REAL,
+          published_at REAL,
+          remote_id TEXT NOT NULL DEFAULT '',
+          remote_url TEXT NOT NULL DEFAULT '',
+          export_path TEXT NOT NULL DEFAULT '',
+          error TEXT NOT NULL DEFAULT '',
+          created_at REAL NOT NULL,
+          updated_at REAL NOT NULL
+        );
+        INSERT INTO posts(job_id, platform, title, created_at, updated_at) VALUES (1, 'youtube', 'Old', 1.0, 1.0);
+        """
+    )
+    pub_store.ensure_schema(legacy)
+    cols = {r["name"] for r in legacy.execute("PRAGMA table_info(posts)")}
+    assert {"category_id", "privacy_status"} <= cols
+    row = legacy.execute("SELECT * FROM posts WHERE id=1").fetchone()
+    d = pub_store._row_to_dict(row)
+    assert d["category_id"] == "10" and d["privacy_status"] == "private"
+

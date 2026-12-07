@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .models import Brand, Clip, EditPlan, LyricLine, Segment, Window, Word
+from .models import CAPTION_STYLES, Brand, Clip, EditPlan, LyricLine, Segment, Window, Word
 from .subtitles import words_to_lines
 
 MIN_SEG_S = 3.0
@@ -299,6 +299,17 @@ def apply_edits(plan: EditPlan, edits: dict, *, src_dur: float,
         plan.brand = Brand(**{**plan.brand.model_dump(), **b})
     if edits.get("layout") in ("fill", "stack"):
         plan.layout = edits["layout"]
+    if edits.get("style") in CAPTION_STYLES:
+        plan.style = edits["style"]
+    if "brand_kit_id" in edits:
+        bk_id = str(edits["brand_kit_id"] or "").strip()
+        if bk_id:
+            from .brand_kit import brand_kit_fp, resolve_brand_kit
+
+            kit = resolve_brand_kit(kit_id=bk_id)
+            plan.brand_kit_fp = brand_kit_fp(kit) if kit is not None else ""
+        else:
+            plan.brand_kit_fp = ""
     if "caption" in edits:
         plan.caption = edits["caption"]
     if "hashtags" in edits:
@@ -317,6 +328,35 @@ def apply_edits(plan: EditPlan, edits: dict, *, src_dur: float,
     changed = [x.id for x in targets if x.changed]
     moved = bool(changed) or [x.id for x in targets] != [s.id for s in plan.segments]
     plan.segments = _build_segments(targets, replan)
+
+    if crops := edits.get("clip_crops"):
+        by_cid = (
+            {item["id"]: item for item in crops if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            if isinstance(crops, list)
+            else crops
+        )
+        if isinstance(by_cid, dict):
+            for seg in plan.segments:
+                updated_clips: list[Clip] = []
+                for c in seg.clips:
+                    ov = by_cid.get(c.id)
+                    if isinstance(ov, dict):
+                        upd: dict = {}
+                        if ov.get("mode") in ("face", "center", "blur", "multi", "split"):
+                            upd["mode"] = ov["mode"]
+                            if ov["mode"] != "face":
+                                upd["keys"] = []
+                        if "cx" in ov and _finite(ov["cx"]):
+                            upd["cx"] = max(0.0, min(1.0, float(ov["cx"])))
+                        if "cx2" in ov:
+                            if ov["cx2"] is None:
+                                upd["cx2"] = None
+                            elif _finite(ov["cx2"]):
+                                upd["cx2"] = max(0.0, min(1.0, float(ov["cx2"])))
+                        if upd:
+                            c = c.model_copy(update={"crop": c.crop.model_copy(update=upd)})
+                    updated_clips.append(c)
+                seg.clips = updated_clips
 
     if "cues" in edits:
         plan.lines, cue_warnings = normalize_cues(edits["cues"], plan.duration)

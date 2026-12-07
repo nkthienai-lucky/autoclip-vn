@@ -13,8 +13,13 @@ OLD_NOTCAO = ["1_nap_nguon", "2_phan_tich_nhac", "3_bo_vien_den", "4_lap_chi_muc
 def test_stages_match_runner():
     assert list(registry.get("notcao").stages) == OLD_NOTCAO == runner.STAGES["notcao"]
     assert runner.STAGES["rerender"] and runner.STAGES["export"]
-    assert set(runner.ENGINE_KINDS) == {"chorus", "single", "notcao", "analyze", "compare", "toppeaks", "lyricvideo"}
-    assert validate.KINDS == {"chorus", "single", "notcao", "analyze", "compare", "toppeaks", "lyricvideo"}
+    assert set(runner.ENGINE_KINDS) == {
+        "chorus", "single", "notcao", "analyze", "compare", "toppeaks", "lyricvideo", "viral_clips",
+    }
+    assert validate.KINDS == {
+        "chorus", "single", "notcao", "analyze", "compare", "toppeaks", "lyricvideo", "viral_clips",
+        "viral", "podcast", "highlights",
+    }
 
 
 def test_validate_options():

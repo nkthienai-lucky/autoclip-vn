@@ -8,13 +8,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 
-from . import media
+from . import ai_usage, media
 
 AI_VOICE_NOTE = "Giọng AI: lồng tiếng bằng text-to-speech, không phải giọng người thật."
 TTS_VERSION = 1
@@ -142,6 +143,7 @@ class OpenAICompatProvider:
         out_wav = Path(out_wav)
         out_wav.parent.mkdir(parents=True, exist_ok=True)
         tmp = out_wav.with_name(f".{out_wav.stem}.part{out_wav.suffix}")
+        t0 = time.monotonic()
         try:
             with httpx.Client(transport=self.transport, timeout=self.timeout) as client:
                 r = client.post(
@@ -159,12 +161,46 @@ class OpenAICompatProvider:
             if not _valid_wav(tmp):
                 raise TTSError("TTS API trả về WAV không hợp lệ")
             os.replace(tmp, out_wav)
-        except TTSError:
+            ai_usage.record_usage(
+                "tts_api",
+                base_url=self.base_url,
+                model=self.model,
+                audio_seconds=_wav_duration(out_wav),
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=True,
+            )
+        except TTSError as e:
+            ai_usage.record_usage(
+                "tts_api",
+                base_url=self.base_url,
+                model=self.model,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=False,
+                error=redact(str(e), [self.api_key]),
+            )
             raise
         except httpx.HTTPStatusError as e:
-            raise TTSError(redact(f"TTS API HTTP {e.response.status_code}", [self.api_key])) from e
+            msg = redact(f"TTS API HTTP {e.response.status_code}", [self.api_key])
+            ai_usage.record_usage(
+                "tts_api",
+                base_url=self.base_url,
+                model=self.model,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=False,
+                error=msg,
+            )
+            raise TTSError(msg) from e
         except Exception as e:  # noqa: BLE001
-            raise TTSError(redact(f"TTS API lỗi: {type(e).__name__}: {e}", [self.api_key])) from e
+            msg = redact(f"TTS API lỗi: {type(e).__name__}: {e}", [self.api_key])
+            ai_usage.record_usage(
+                "tts_api",
+                base_url=self.base_url,
+                model=self.model,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                ok=False,
+                error=msg,
+            )
+            raise TTSError(msg) from e
         finally:
             tmp.unlink(missing_ok=True)
 

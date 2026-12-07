@@ -65,7 +65,7 @@ def test_repeated_stage_accumulates():
 def test_runner_stage_tables_use_known_names():
     from autoclip_vn.studio.runner import STAGES
 
-    assert set(STAGES) == {"chorus", "single", "notcao", "rerender", "export", "proxy", "analyze", "compare", "toppeaks", "lyricvideo"}
+    assert set(STAGES) == {"chorus", "single", "notcao", "rerender", "export", "proxy", "analyze", "compare", "toppeaks", "lyricvideo", "viral_clips"}
     assert STAGES["notcao"][-1] == "12_qa_bia" and "7b_do_lai_chinh_xac" in STAGES["notcao"]
     assert STAGES["analyze"] == STAGES["chorus"][:4]
 
