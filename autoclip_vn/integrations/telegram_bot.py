@@ -447,7 +447,10 @@ def _help_text() -> str:
         "/clip <link hoặc ytsearch1:từ khoá> — Tạo video chorus\n"
         "/notcao <link hoặc ytsearch1:từ khoá> — Tạo video Đo nốt cao\n"
         "/lyric <link hoặc ytsearch1:từ khoá> — Tạo Lyric video\n"
+        "/discover <chủ đề> — Tìm nguồn video YouTube theo chủ đề\n"
+        "/publish <post_id> — Đăng hoặc xuất gói bài đã duyệt\n"
         "/status — Xem số job đang chạy / đang chờ\n"
+        "/queue — Xem chi tiết các job trong hàng đợi\n"
         "/help — Xem hướng dẫn\n"
         "(Hoặc dán trực tiếp link YouTube / ytsearch1:... để tạo job chorus)"
     )
@@ -476,6 +479,81 @@ def _handle_status_command(
         "queued": len(queued_jobs),
         "chat_id": chat_id,
     }
+
+
+def _handle_queue_command(
+    bot_token: str,
+    chat_id: str,
+    *,
+    transport: httpx.BaseTransport | None,
+) -> dict[str, Any]:
+    active = db.list_jobs(["running", "queued"], limit=20)
+    if not active:
+        send_text(bot_token, chat_id, "Hàng đợi hiện đang trống.", transport=transport)
+        return {"action": "queue", "count": 0, "chat_id": chat_id}
+    lines = [f"Hàng đợi hiện có {len(active)} job:"]
+    for job in active[:10]:
+        label = str(job.get("title") or job.get("source") or job.get("kind") or "job")[:60]
+        lines.append(f"• #{job['id']} [{job.get('status')}] ({job.get('kind')}) {label}")
+    send_text(bot_token, chat_id, "\n".join(lines), transport=transport)
+    return {"action": "queue", "count": len(active), "chat_id": chat_id}
+
+
+def _handle_discover_command(
+    bot_token: str,
+    chat_id: str,
+    arg: str,
+    *,
+    transport: httpx.BaseTransport | None,
+) -> dict[str, Any]:
+    topic = (arg or "").strip()
+    if not topic:
+        send_text(bot_token, chat_id, "Cách dùng: /discover <chủ đề hoặc tên ca sĩ>", transport=transport)
+        return {"action": "discover_usage", "chat_id": chat_id}
+    from ..discover import service as discover_service
+    from ..discover.search import YtDlpSearcher
+
+    try:
+        res = discover_service.discover(topic=topic, searcher=YtDlpSearcher())
+    except Exception as exc:  # noqa: BLE001
+        msg = redact_all(f"Tìm nguồn lỗi: {exc}")
+        send_text(bot_token, chat_id, msg, transport=transport)
+        return {"action": "discover_error", "error": msg, "chat_id": chat_id}
+
+    cands = res.get("candidates") or []
+    lines = [f"Discovery #{res['id']} — {topic} ({len(cands)} ứng viên):"]
+    for c in cands[:5]:
+        lines.append(f"• ID {c['id']} (điểm {c.get('score', 0)}): {str(c.get('title') or '')[:60]}")
+    if cands:
+        lines.append("Mở Studio -> Tìm nguồn để duyệt bản quyền và đưa vào hàng đợi.")
+    send_text(bot_token, chat_id, "\n".join(lines), transport=transport)
+    return {"action": "discover", "discovery_id": res["id"], "count": len(cands), "chat_id": chat_id}
+
+
+def _handle_publish_command(
+    bot_token: str,
+    chat_id: str,
+    arg: str,
+    *,
+    transport: httpx.BaseTransport | None,
+) -> dict[str, Any]:
+    raw_id = (arg or "").strip().lstrip("#")
+    if not raw_id.isdigit():
+        send_text(bot_token, chat_id, "Cách dùng: /publish <post_id>", transport=transport)
+        return {"action": "publish_usage", "chat_id": chat_id}
+    post_id = int(raw_id)
+    from ..publish import service as publish_service
+
+    try:
+        post = publish_service.publish_post(post_id)
+    except Exception as exc:  # noqa: BLE001
+        msg = redact_all(f"Không đăng được bài #{post_id}: {exc}")
+        send_text(bot_token, chat_id, msg, transport=transport)
+        return {"action": "publish_error", "post_id": post_id, "error": msg, "chat_id": chat_id}
+
+    target = post.get("remote_url") or post.get("export_path") or post.get("status")
+    send_text(bot_token, chat_id, f"Đã xử lý bài #{post_id} -> {target}", transport=transport)
+    return {"action": "publish", "post_id": post_id, "status": post.get("status"), "chat_id": chat_id}
 
 
 def _handle_job_command(
@@ -579,6 +657,15 @@ def handle_update(
 
     if cmd == "/status":
         return _handle_status_command(bot_token, chat_id, transport=transport)
+
+    if cmd == "/queue":
+        return _handle_queue_command(bot_token, chat_id, transport=transport)
+
+    if cmd == "/discover":
+        return _handle_discover_command(bot_token, chat_id, arg, transport=transport)
+
+    if cmd == "/publish":
+        return _handle_publish_command(bot_token, chat_id, arg, transport=transport)
 
     if cmd in _COMMAND_KINDS:
         return _handle_job_command(

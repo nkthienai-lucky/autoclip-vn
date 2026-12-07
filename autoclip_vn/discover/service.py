@@ -196,7 +196,15 @@ def approve(did: int, candidate_ids: list[int], kind: str, options: dict | None 
             valid_rows.append((cid, src))
 
         batch = uuid.uuid4().hex[:8] if len(valid_rows) > 1 else ""
-        opt_json = json.dumps(clean_opts, ensure_ascii=False)
+        from .. import settings
+
+        brand_cfg = settings.load().get("brand") or {}
+        job_opts = dict(clean_opts)
+        if brand_cfg.get("name") and not job_opts.get("brand"):
+            job_opts["brand"] = brand_cfg["name"]
+        if brand_cfg.get("tagline") and not job_opts.get("tagline"):
+            job_opts["tagline"] = brand_cfg["tagline"]
+        opt_json = json.dumps(job_opts, ensure_ascii=False)
         for cid, src in valid_rows:
             cur = conn.execute(
                 "INSERT INTO jobs(kind, source, options, status, batch, created) VALUES (?, ?, ?, 'queued', ?, ?)",

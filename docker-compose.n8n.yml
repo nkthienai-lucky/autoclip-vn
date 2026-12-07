@@ -1,5 +1,5 @@
 # Docker Compose cho n8n + AutoClip-VN
-# 1) Hybrid GPU (mặc định — autoclip chạy native trên host có GPU, n8n chạy Docker):
+# 1) Hybrid GPU (mặc định — autoclip chạy native trên host có GPU: đặt AUTOCLIP_ALLOW_HOSTS=host.docker.internal và --host 0.0.0.0; n8n chạy Docker):
 #      docker compose -f docker-compose.n8n.yml --env-file .env.n8n up -d
 # 2) Full-Docker CPU ONNX (cả n8n và autoclip đều chạy Docker):
 #      docker compose -f docker-compose.n8n.yml --env-file .env.n8n --profile full up -d
@@ -23,6 +23,7 @@ services:
       - AUTOCLIP_BASE_URL=${AUTOCLIP_BASE_URL:-http://host.docker.internal:8765}
       - AUTOCLIP_PUBLIC_URL=${AUTOCLIP_PUBLIC_URL:-}
       - AUTOCLIP_INBOUND_SECRET=${AUTOCLIP_INBOUND_SECRET:-}
+      - AUTOCLIP_INTAKE_KEY=${AUTOCLIP_INTAKE_KEY:-}
       - AUTOCLIP_WEBHOOK_SECRET=${AUTOCLIP_WEBHOOK_SECRET:-}
       - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
       - GOOGLE_SHEETS_URL=${GOOGLE_SHEETS_URL:-}
@@ -50,10 +51,12 @@ services:
       - TZ=${TZ:-Asia/Ho_Chi_Minh}
       - AUTOCLIP_TOKEN=${AUTOCLIP_TOKEN:?required}
       - AUTOCLIP_INBOUND_SECRET=${AUTOCLIP_INBOUND_SECRET:-}
+      - AUTOCLIP_INTAKE_KEY=${AUTOCLIP_INTAKE_KEY:-}
       - AUTOCLIP_ALLOW_HOSTS=autoclip,localhost,127.0.0.1
     volumes:
       - ./data:/app/data
       - ./out:/app/out
+      - ./work:/app/work
 
 volumes:
   n8n_data:

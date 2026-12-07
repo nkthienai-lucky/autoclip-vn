@@ -42,21 +42,23 @@ class YouTubeShortsConnector:
         self.transport = transport
 
     def _access_token(self, client: httpx.Client, creds: dict[str, str]) -> str:
+        from ..integrations.google_oauth import GoogleAuthError, refresh_google_access_token
+
+        if creds.get("refresh_token", "").strip():
+            try:
+                return refresh_google_access_token(
+                    creds,
+                    transport=self.transport,
+                    timeout=self.timeout,
+                    _client=client,
+                    use_cache=(self.transport is None),
+                )
+            except (GoogleAuthError, ValueError) as exc:
+                raise PublishError(str(exc)) from exc
         tok = creds.get("access_token", "").strip()
         if tok:
             return tok
-        from ..integrations.google_oauth import GoogleAuthError, refresh_google_access_token
-
-        try:
-            return refresh_google_access_token(
-                creds,
-                transport=self.transport,
-                timeout=self.timeout,
-                _client=client,
-                use_cache=(self.transport is None),
-            )
-        except (GoogleAuthError, ValueError) as exc:
-            raise PublishError(str(exc)) from exc
+        raise PublishError("Thiếu refresh_token hoặc access_token YouTube")
 
     def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult:
         if not video_path.is_file():

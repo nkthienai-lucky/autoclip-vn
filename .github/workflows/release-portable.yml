@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   build-portable:
     name: Build (${{ matrix.target }})
@@ -19,13 +23,10 @@ jobs:
         include:
           - target: win-x64
             os: windows-latest
-            archive_ext: zip
           - target: macos-arm64
-            os: macos-14
-            archive_ext: zip
+            os: macos-15
           - target: linux-x64
             os: ubuntu-latest
-            archive_ext: tar.gz
 
     steps:
       - name: Checkout repository
@@ -36,15 +37,33 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build portable bundle (${{ matrix.target }})
+      - name: Build native lite bundle (${{ matrix.target }})
         shell: bash
         run: |
           uv run --no-project python scripts/build_portable.py \
             --target "${{ matrix.target }}" \
+            --profile lite \
             --out-dir dist/portable \
             --archive
 
-      - name: Smoke-test Windows portable runtime
+      - name: Build Windows Inno Setup installer (.exe)
+        if: matrix.target == 'win-x64'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/portable/AutoClip-VN-win-x64/AutoClip-VN.exe")) {
+            throw "Missing compiled native AutoClip-VN.exe"
+          }
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $env:Path = "${env:ProgramFiles(x86)}\Inno Setup 6;${env:ProgramFiles}\Inno Setup 6;$env:Path"
+          }
+          iscc /DSourceDir="$(Resolve-Path 'dist/portable/AutoClip-VN-win-x64')" /DOutputDir="$(Resolve-Path 'dist/portable')" scripts/installer/autoclip.iss
+          if (-not (Test-Path "dist/portable/AutoClip-VN-Setup-win-x64.exe")) {
+            throw "Missing AutoClip-VN-Setup-win-x64.exe"
+          }
+
+      - name: Smoke-test Windows native runtime
         if: matrix.target == 'win-x64'
         shell: pwsh
         run: |
@@ -65,20 +84,26 @@ jobs:
               } catch {}
               Start-Sleep -Milliseconds 500
             }
-            if (-not $ok) { throw "Healthcheck failed on Windows portable build" }
+            if (-not $ok) { throw "Healthcheck failed on Windows native build" }
             $sys = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/system" -TimeoutSec 5
-            if (-not ($sys.ffmpeg -and $sys.onnx -and $sys.mdx_onnx)) { throw "Missing ffmpeg, onnx, or mdx_onnx in /api/system" }
+            if (-not $sys.ffmpeg) { throw "Missing ffmpeg in /api/system" }
+            $addons = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/addons" -TimeoutSec 5
+            if (-not ($addons.addons | Where-Object { $_.id -eq "local-onnx" })) { throw "Missing addons catalog" }
           } finally {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Smoke-test POSIX portable runtime
+      - name: Smoke-test POSIX native runtime
         if: matrix.target != 'win-x64'
         shell: bash
         run: |
-          ABS_DIR="$(cd "dist/portable/AutoClip-VN-${{ matrix.target }}" && pwd)"
+          if [ "${{ matrix.target }}" = "macos-arm64" ]; then
+            ABS_DIR="$(cd "dist/portable/AutoClip-VN-${{ matrix.target }}/AutoClip-VN.app/Contents/Resources" && pwd)"
+          else
+            ABS_DIR="$(cd "dist/portable/AutoClip-VN-${{ matrix.target }}" && pwd)"
+          fi
           [ -x "$ABS_DIR/bin/ffmpeg" ] && [ -x "$ABS_DIR/bin/ffprobe" ]
-          AUTOCLIP_HOME="$ABS_DIR" AUTOCLIP_DATA="$ABS_DIR/data" PATH="$ABS_DIR/bin:$PATH" \
+          AUTOCLIP_HOME="$ABS_DIR" AUTOCLIP_DATA="$(mktemp -d)" PATH="$ABS_DIR/bin:$PATH" \
             "$ABS_DIR/runtime/bin/python3" -m autoclip_vn.cli serve --host 127.0.0.1 --port 18765 &
           PID=$!
           trap "kill $PID 2>/dev/null || true" EXIT
@@ -86,20 +111,32 @@ jobs:
             if curl -fsS http://127.0.0.1:18765/api/health >/dev/null 2>&1; then
               SYS_JSON="$(curl -fsS http://127.0.0.1:18765/api/system)"
               echo "$SYS_JSON" | grep -q '"ffmpeg":true'
-              echo "$SYS_JSON" | grep -q '"onnx":true'
-              echo "$SYS_JSON" | grep -q '"mdx_onnx":true'
+              curl -fsS http://127.0.0.1:18765/api/addons | grep -q '"local-onnx"'
               exit 0
             fi
             sleep 0.5
           done
-          echo "Portable smoke test failed" >&2
+          echo "Native smoke test failed" >&2
           exit 1
 
-      - name: Upload portable archive artifact
+      - name: Upload Windows artifacts (.exe installer + portable zip)
+        if: matrix.target == 'win-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoClip-VN-win-x64
+          path: |
+            dist/portable/AutoClip-VN-Setup-win-x64.exe
+            dist/portable/AutoClip-VN-win-x64.zip
+
+      - name: Upload macOS / Linux artifacts (.dmg / .tar.gz)
+        if: matrix.target != 'win-x64'
         uses: actions/upload-artifact@v4
         with:
           name: AutoClip-VN-${{ matrix.target }}
-          path: dist/portable/AutoClip-VN-${{ matrix.target }}.${{ matrix.archive_ext }}
+          path: |
+            dist/portable/AutoClip-VN-${{ matrix.target }}.dmg
+            dist/portable/AutoClip-VN-${{ matrix.target }}.zip
+            dist/portable/AutoClip-VN-${{ matrix.target }}.tar.gz
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')

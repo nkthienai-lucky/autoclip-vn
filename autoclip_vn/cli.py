@@ -1,7 +1,22 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 from typing import Optional
+
+
+def _ensure_utf8_stdio() -> None:
+    """Tránh UnicodeEncodeError khi console Windows chạy encoding cp1252."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
+
+
+_ensure_utf8_stdio()
 
 from .threads import apply_thread_caps, configured
 

@@ -606,12 +606,17 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
     <div class="card"><h3 class="card-title">Nhận diện lời bài hát (STT)</h3>
       <div style="display:flex;flex-direction:column;gap:12px">
         <div class="field"><label for="s_stt_provider">Nguồn nhận lời</label><select id="s_stt_provider"><option value="local">Chạy trên máy (faster-whisper)</option><option value="api">Dùng API ngoài (/audio/transcriptions)</option></select></div>
+        <div class="row-inline" style="flex-wrap:wrap;gap:6px">
+          <button type="button" class="btn sec sm" id="stt_preset_groq">⚡ Groq Free (whisper-large-v3-turbo)</button>
+          <button type="button" class="btn ghost sm" id="stt_preset_openai">OpenAI (whisper-1)</button>
+        </div>
+        <div class="hint" id="stt_preset_hint" style="margin:0">Khuyên dùng cho bản gọn nhẹ: Groq Free (<code>whisper-large-v3-turbo</code>) miễn phí ~2 giờ audio/ngày, có timestamp từng từ tiếng Việt — không cần tải Whisper ~240 MB + model 1.5 GB.</div>
         <div id="stt_local_wrap" class="field"><label for="s_stt_local_model">Model chạy trên máy</label><select id="s_stt_local_model"><option>tiny</option><option>base</option><option>small</option><option>medium</option><option>large-v3</option></select></div>
         <div id="stt_api_wrap" class="hide" style="display:flex;flex-direction:column;gap:12px">
-          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url" placeholder="https://api.openai.com/v1"></div>
+          <div class="field"><label for="s_stt_base_url">Địa chỉ API</label><input id="s_stt_base_url" placeholder="https://api.groq.com/openai/v1"></div>
           <div class="g-2-tight">
             <div class="field"><label for="s_stt_api_key">API Key</label><input id="s_stt_api_key" type="password" autocomplete="off" placeholder="Để trống = giữ khoá cũ"></div>
-            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model" placeholder="whisper-1"></div>
+            <div class="field"><label for="s_stt_model">Model API</label><input id="s_stt_model" placeholder="whisper-large-v3-turbo"></div>
           </div>
           <div class="row-inline"><button type="button" class="btn sec sm" id="teststt"><svg class="ico"><use href="#i-refresh"/></svg>Lưu &amp; thử kết nối</button><span class="hint" id="sttres" style="margin:0"></span></div>
         </div>
@@ -660,6 +665,16 @@ video{width:100%;border-radius:var(--r-md);background:#000;max-height:70vh}
   <div class="save-bar" id="savebar">
     <span class="hint" id="savehint" style="margin:0">Áp dụng cho 6 mục cài đặt phía trên (Thiết bị, LLM, STT, Thương hiệu, Nhạc nền, TTS).</span>
     <button class="btn" id="savesettings"><svg class="ico"><use href="#i-save"/></svg>Lưu cài đặt</button>
+  </div>
+  <div class="card" style="margin:14px 0 18px" id="addons_card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div>
+        <h3 class="card-title" style="margin:0">Quản lý gói mở rộng (Add-ons)</h3>
+        <div class="hint" style="margin:4px 0 0">Bản gọn nhẹ chỉ cài lõi thiết yếu. Bạn có thể bấm cài thêm hoặc gỡ bớt module AI offline / GPU tuỳ nhu cầu ngay tại đây.</div>
+      </div>
+      <button type="button" class="btn sec sm" id="addons_refresh"><svg class="ico"><use href="#i-refresh"/></svg>Kiểm tra lại</button>
+    </div>
+    <div id="addons_list" style="display:flex;flex-direction:column;gap:10px;margin-top:12px"></div>
   </div>
   </div>
   <div class="card" style="margin:14px 0 18px" id="rg_card">
@@ -2468,6 +2483,7 @@ async function loadSettings(){
     loadRemoteGpu();
     loadIntegrations();
     loadWebhooks();
+    loadAddons();
     sysInfo=await api('/api/system');
     renderSysOverview();
   }catch(e){toast('Không tải được cài đặt: '+e.message,'err')}
@@ -2493,6 +2509,58 @@ $('#testllm').onclick=()=>withBusy($('#testllm'),async()=>{setStatusHint($('#llm
   try{await saveSettings(true);const r=await api('/api/settings/test-llm',{method:'POST'});setStatusHint($('#llmres'),`OK (${r.seconds}s): ${r.reply}`,'ok')}catch(e){setStatusHint($('#llmres'),'Lỗi: '+e.message,'err')}});
 $('#teststt').onclick=()=>withBusy($('#teststt'),async()=>{setStatusHint($('#sttres'),'Đang lưu & thử kết nối…');
   try{await saveSettings(true);const r=await api('/api/settings/test-stt',{method:'POST'});setStatusHint($('#sttres'),r.ok?(r.provider==='api'?`OK (${r.seconds}s) · ${r.model}`:(r.message||'OK')):`Lỗi: ${r.error}`,r.ok?'ok':'err')}catch(e){setStatusHint($('#sttres'),'Lỗi: '+e.message,'err')}});
+$('#stt_preset_groq').onclick=()=>{
+  $('#s_stt_provider').value='api';
+  $('#s_stt_base_url').value='https://api.groq.com/openai/v1';
+  $('#s_stt_model').value='whisper-large-v3-turbo';
+  syncSettingsVisibility();
+  setStatusHint($('#sttres'),'Đã điền sẵn Groq Free! Dán API key miễn phí (tạo tại console.groq.com/keys) rồi bấm Lưu & thử kết nối.','');
+  $('#s_stt_api_key')?.focus();
+};
+$('#stt_preset_openai').onclick=()=>{
+  $('#s_stt_provider').value='api';
+  $('#s_stt_base_url').value='https://api.openai.com/v1';
+  $('#s_stt_model').value='whisper-1';
+  syncSettingsVisibility();
+  setStatusHint($('#sttres'),'Đã điền sẵn OpenAI Whisper. Dán API key rồi bấm Lưu & thử kết nối.','');
+  $('#s_stt_api_key')?.focus();
+};
+async function loadAddons(){
+  const listEl=$('#addons_list');if(!listEl)return;
+  try{
+    const r=await api('/api/addons');
+    const items=r.addons||[];
+    listEl.innerHTML=items.map(a=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:rgba(255,255,255,.02)">
+      <div style="flex:1;min-width:220px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>${esc(a.name)}</b>
+          <span class="pill ${a.installed?'ok':''}" style="font-size:11px">${a.installed?'Đã cài':'Chưa cài'}</span>
+          <span class="pill" style="font-size:11px">~${esc(String(a.size_mb))} MB</span>
+        </div>
+        <div class="hint" style="margin:4px 0 0">${esc(a.description)}${a.details?` · ${esc(a.details)}`:''}</div>
+      </div>
+      <div class="row-inline">
+        ${a.installed
+          ?`<button type="button" class="btn danger sm" data-addon-act="uninstall" data-addon-id="${esc(a.id)}">Gỡ bớt</button>`
+          :`<button type="button" class="btn sec sm" data-addon-act="install" data-addon-id="${esc(a.id)}">Cài thêm</button>`}
+      </div>
+    </div>`).join('');
+  }catch(e){listEl.innerHTML=`<div class="hint">Không tải được danh sách gói mở rộng: ${esc(e.message)}</div>`}
+}
+$('#addons_refresh').onclick=()=>withBusy($('#addons_refresh'),loadAddons);
+$('#addons_list').onclick=async e=>{
+  const b=e.target.closest('button[data-addon-act]');if(!b)return;
+  const id=b.dataset.addonId, act=b.dataset.addonAct;
+  if(act==='uninstall'&&!await uiConfirm('Gỡ gói mở rộng',`Gỡ "${id}" khỏi runtime hiện tại để tiết kiệm dung lượng?`,true))return;
+  await withBusy(b,async()=>{
+    try{
+      const r=await api(`/api/addons/${encodeURIComponent(id)}/${act}`,{method:'POST'});
+      toast(r.message||'Đã cập nhật gói mở rộng','ok');
+      await loadAddons();
+      sysInfo=await api('/api/system');renderSysOverview();
+    }catch(err){toast(err.message,'err');await loadAddons()}
+  });
+};
 $('#checkmusic').onclick=()=>withBusy($('#checkmusic'),async()=>{setStatusHint($('#musicres'),'Đang quét thư mục…');
   try{await saveSettings(true);const r=await api('/api/music');const ok=(r.tracks||[]).map(t=>`${t.file} (${t.license})`).join(', ');const bad=(r.rejected||[]).map(x=>`${x.file}: ${x.reason}`).join('; ');setStatusHint($('#musicres'),`${r.tracks.length} hợp lệ${ok?': '+ok:''}${bad?' · Loại: '+bad:''}`,r.tracks.length?'ok':'');}catch(e){setStatusHint($('#musicres'),'Lỗi: '+e.message,'err')}});
 $('#testtts').onclick=()=>withBusy($('#testtts'),async()=>{setStatusHint($('#ttsres'),'Đang lưu & thử giọng…');
@@ -2664,7 +2732,7 @@ $('#pub_body').onclick=async e=>{
       await withBusy(b,async()=>{const r=await api(`/api/posts/${id}/export-pack`,{method:'POST'});toast('Đã tạo gói ZIP: '+r.file,'ok')});
     }else if(act==='pub'){
       const plat=post?.platform||'export', needConn=plat!=='export'&&!connsCache[plat]?.configured;
-      const warnMsg=needConn?`Cảnh báo: ${PLAT_VI[plat]||plat} chưa cấu hình token kết nối — hệ thống sẽ fallback xuất gói ZIP. Vẫn tiếp tục?`:`Đăng ngay "${post?.title||('#'+id)}" lên ${PLAT_VI[plat]||plat}?`;
+      const warnMsg=needConn?`Cảnh báo: ${PLAT_VI[plat]||plat} chưa kết nối tài khoản — thao tác đăng sẽ báo lỗi (nếu muốn tải file offline, hãy bấm nút ZIP). Vẫn tiếp tục?`:`Đăng ngay "${post?.title||('#'+id)}" lên ${PLAT_VI[plat]||plat}?`;
       if(!await uiConfirm('Xác nhận đăng bài',warnMsg,false))return;
       await withBusy(b,async()=>{const r=await api(`/api/posts/${id}/publish`,{method:'POST'});toast('Hoàn tất: '+(PUB_ST[r.status]||r.status),'ok')});
     }else if(act==='del'){

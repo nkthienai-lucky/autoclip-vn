@@ -157,7 +157,13 @@ _CPU_WHISPER_LRU: tuple[tuple[str, str, str, int], object] | None = None
 def _get_whisper_model(model_size: str, dev: str, ctype: str):
     """Cache LRU-1 trên CPU (hoặc cả CUDA khi AUTOCLIP_CACHE_WHISPER_CUDA=1 ở Remote Worker)."""
     import os
-    from faster_whisper import WhisperModel
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError(
+            "Chưa cài module Whisper offline (faster-whisper). Hãy bật STT API miễn phí "
+            "(Groq whisper-large-v3-turbo) hoặc cài thêm trong Cài đặt -> Quản lý gói mở rộng."
+        ) from exc
 
     kw = _cpu_kwargs(dev)
     cache_cuda = os.environ.get("AUTOCLIP_CACHE_WHISPER_CUDA") == "1"

@@ -2605,3 +2605,77 @@ def test_hardening_telegram_outbox_oauth_and_tiktok(int_env: Path, monkeypatch: 
     post_obj = pub_models.Post(id=1, job_id=1, platform="tiktok", title="Empty", description="", hashtags=[])
     with pytest.raises(connectors.PublishError, match="rỗng"):
         connectors.TikTokConnector().publish(post_obj, empty_mp4, {"access_token": "act.valid-tok-123456"})
+
+
+def test_audit_fixes_telegram_commands_idempotency_header_and_youtube_delete(int_db_env: Path, monkeypatch):
+    import httpx
+    from fastapi.testclient import TestClient
+    from autoclip_vn.integrations import telegram_bot
+    from autoclip_vn.studio import app as studio_app, db
+
+    # 1. Telegram /queue, /discover, /publish
+    settings.save({"automation": {"telegram_enabled": True, "telegram_chat_ids": "998877"}})
+    jid = db.create("chorus", "https://youtube.com/watch?v=q1", {}, title="Demo Q")
+    sent_msgs: list[str] = []
+
+    def _tg_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/sendMessage"):
+            body = json.loads(req.content.decode("utf-8"))
+            sent_msgs.append(body.get("text", ""))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        return httpx.Response(404)
+
+    tr = httpx.MockTransport(_tg_handler)
+    r_q = telegram_bot.handle_update(
+        {"update_id": 1, "message": {"chat": {"id": 998877, "type": "private"}, "text": "/queue", "date": 9999999999}},
+        "123456:abcdefghijklmnopqrstuvwxyzABC",
+        transport=tr,
+    )
+    assert r_q["action"] == "queue" and r_q["count"] >= 1
+    assert f"#{jid}" in sent_msgs[-1]
+
+    from autoclip_vn.discover import service as discover_service
+    monkeypatch.setattr(
+        discover_service,
+        "discover",
+        lambda topic, searcher=None: {"id": 42, "candidates": [{"id": 1, "score": 95, "title": "Hit Moi"}]},
+    )
+    r_d = telegram_bot.handle_update(
+        {"update_id": 2, "message": {"chat": {"id": 998877, "type": "private"}, "text": "/discover vpop", "date": 9999999999}},
+        "123456:abcdefghijklmnopqrstuvwxyzABC",
+        transport=tr,
+    )
+    assert r_d["action"] == "discover" and r_d["discovery_id"] == 42
+    assert "Hit Moi" in sent_msgs[-1]
+
+    r_p = telegram_bot.handle_update(
+        {"update_id": 3, "message": {"chat": {"id": 998877, "type": "private"}, "text": "/publish 9999", "date": 9999999999}},
+        "123456:abcdefghijklmnopqrstuvwxyzABC",
+        transport=tr,
+    )
+    assert r_p["action"] == "publish_error"
+
+    # 2. POST /api/webhooks/trigger accepts Idempotency-Key HTTP header
+    settings.save({"automation": {"google_sheets_enabled": True}})
+    with monkeypatch.context() as mp:
+        mp.setattr(studio_app.worker, "start", lambda: None)
+        mp.setattr(studio_app.worker, "stop", lambda: None)
+        with TestClient(studio_app.app) as tc:
+            r_del = tc.delete("/api/publish/connectors/youtube")
+            assert r_del.status_code == 200
+            assert settings.load()["automation"]["google_sheets_enabled"] is False
+
+            r_wh = tc.post(
+                "/api/webhooks/trigger",
+                headers={"Idempotency-Key": "hdr-idem-001"},
+                json={"action": "create_job", "payload": {"kind": "chorus", "source": "ytsearch1:son tung"}},
+            )
+            assert r_wh.status_code == 200
+            r_wh2 = tc.post(
+                "/api/webhooks/trigger",
+                headers={"Idempotency-Key": "hdr-idem-001"},
+                json={"action": "create_job", "payload": {"kind": "chorus", "source": "ytsearch1:son tung"}},
+            )
+            assert r_wh2.status_code == 200
+            assert r_wh2.headers.get("X-Idempotent-Replay") == "true"
+

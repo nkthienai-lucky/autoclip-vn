@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -10,11 +11,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_pyproject_and_lock_exclude_gui_opencv_and_scenedetect():
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "scenedetect" not in pyproject
-    assert '"opencv-python>=' not in pyproject
-    assert "opencv-python-headless" in pyproject
+def test_pyproject_and_lock_exclude_gui_opencv_and_core_whisper():
+    pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = tomllib.loads(pyproject_text)
+    core_deps = "\n".join(pyproject["project"]["dependencies"])
+    assert "scenedetect" not in pyproject_text
+    assert "opencv-python>=" not in pyproject_text
+    assert "opencv-python-headless" in core_deps
+    # faster-whisper chuyển sang nhóm tuỳ chọn để bản native gọn nhẹ hơn
+    assert "faster-whisper" not in core_deps
+    assert "local-whisper" in pyproject["project"]["optional-dependencies"]
+    assert "local-onnx" in pyproject["project"]["optional-dependencies"]
+    assert any("faster-whisper" in d for d in pyproject["project"]["optional-dependencies"]["onnx-cpu"])
 
     lock_text = (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert 'name = "opencv-python"\n' not in lock_text
@@ -42,10 +50,20 @@ def test_kiri_docker_and_ci_packaging_files():
     assert "autoclip.kiri.local" in compose
     assert "--allow-no-token" in compose
 
+    n8n_compose = (ROOT / "docker-compose.n8n.yml").read_text(encoding="utf-8")
+    assert "AUTOCLIP_INTAKE_KEY" in n8n_compose
+    assert "./work:/app/work" in n8n_compose
+
     workflow = (ROOT / ".github/workflows/release-portable.yml").read_text(encoding="utf-8")
-    assert "win-x64" in workflow and "macos-arm64" in workflow and "linux-x64" in workflow
+    assert "win-x64" in workflow and "macos-15" in workflow and "linux-x64" in workflow
     assert "build_portable.py" in workflow
+    assert "AutoClip-VN-Setup-win-x64.exe" in workflow
+    assert ".dmg" in workflow
     assert "ffmpeg.exe" in workflow and "ffprobe.exe" in workflow
+
+    assert (ROOT / "scripts/native/AutoClipLauncher.cs").is_file()
+    iss = (ROOT / "scripts/installer/autoclip.iss").read_text(encoding="utf-8")
+    assert "addon_onnx" in iss and "addon_whisper" in iss and "addon_modal" in iss
 
     builder_txt = (ROOT / "scripts/build_portable.py").read_text(encoding="utf-8")
     assert "EXTERNALLY-MANAGED" in builder_txt
@@ -63,6 +81,8 @@ def test_kiri_docker_and_ci_packaging_files():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "PySceneDetect" not in readme
+    assert "AutoClip-VN-Setup-win-x64.exe" in readme
+    assert "Groq Free" in readme
 
     for rel in ("scripts/run-kiri.sh", "scripts/run-kiri.bat"):
         assert (ROOT / rel).is_file(), rel
@@ -72,35 +92,38 @@ def test_build_portable_dry_run_all_targets(tmp_path: Path):
     script = ROOT / "scripts" / "build_portable.py"
     for target in ("win-x64", "macos-arm64", "linux-x64"):
         proc = subprocess.run(
-            [sys.executable, str(script), "--target", target, "--out-dir", str(tmp_path), "--dry-run"],
+            [sys.executable, str(script), "--target", target, "--profile", "lite", "--out-dir", str(tmp_path), "--dry-run"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=True,
         )
-        assert "Portable bundle OK" in proc.stdout
+        assert "Portable bundle OK (lite)" in proc.stdout
 
         bundle = tmp_path / f"AutoClip-VN-{target}"
-        assert (bundle / "assets" / "fonts").is_dir()
-        assert (bundle / "assets" / "models" / ".gitkeep").is_file()
-        assert (bundle / "notebooks").is_dir()
         assert (bundle / "README-QUICKSTART.txt").is_file()
 
-        bat = (bundle / "AutoClip-VN.bat").read_text(encoding="utf-8")
-        assert "AUTOCLIP_HOME" in bat
-        assert "autoclip_vn.platform_compat --wait-open" in bat
-        assert "-m autoclip_vn.cli serve" in bat
-        assert ".venv\\Scripts\\autoclip-vn.exe" not in bat
-
-        cmd = (bundle / "AutoClip-VN.command").read_text(encoding="utf-8")
-        assert "AUTOCLIP_HOME" in cmd
-        assert "autoclip_vn.platform_compat --wait-open" in cmd
-        assert "-m autoclip_vn.cli serve" in cmd
-
-        sh = (bundle / "start.sh").read_text(encoding="utf-8")
-        assert "AUTOCLIP_HOME" in sh
-        assert "autoclip_vn.platform_compat --wait-open" in sh
-        assert "-m autoclip_vn.cli serve" in sh
+        if target == "win-x64":
+            assert (bundle / "assets" / "fonts").is_dir()
+            assert (bundle / "assets" / "models" / ".gitkeep").is_file()
+            bat = (bundle / "AutoClip-VN.bat").read_text(encoding="utf-8")
+            assert "AUTOCLIP_HOME" in bat
+            assert "autoclip_vn.platform_compat --wait-open" in bat
+            assert "-m autoclip_vn.cli serve" in bat
+            assert ".venv\\Scripts\\autoclip-vn.exe" not in bat
+        elif target == "macos-arm64":
+            app_dir = bundle / "AutoClip-VN.app" / "Contents"
+            assert (app_dir / "Info.plist").is_file()
+            mac_exec = (app_dir / "MacOS" / "AutoClip-VN").read_text(encoding="utf-8")
+            assert "AUTOCLIP_HOME" in mac_exec
+            assert "autoclip_vn.platform_compat --wait-open" in mac_exec
+            assert "-m autoclip_vn.cli serve" in mac_exec
+            assert (app_dir / "Resources" / "assets" / "fonts").is_dir()
+        else:
+            sh = (bundle / "start.sh").read_text(encoding="utf-8")
+            assert "AUTOCLIP_HOME" in sh
+            assert "autoclip_vn.platform_compat --wait-open" in sh
+            assert "-m autoclip_vn.cli serve" in sh
 
 
 def test_shell_scripts_bash_syntax():

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,19 @@ from dotenv import load_dotenv
 from .platform_compat import ensure_bundled_bin_on_path
 
 _env_home = os.environ.get("AUTOCLIP_HOME", "").strip()
-ROOT = Path(_env_home).resolve() if _env_home else Path(__file__).resolve().parent.parent
+if _env_home:
+    ROOT = Path(_env_home).resolve()
+else:
+    _pkg_root = Path(__file__).resolve().parent.parent
+    _prefix_parent = Path(sys.prefix).resolve().parent
+    if (_pkg_root / "assets").is_dir():
+        ROOT = _pkg_root
+    elif (_prefix_parent / "assets").is_dir():
+        ROOT = _prefix_parent
+    elif (Path.cwd() / "assets").is_dir():
+        ROOT = Path.cwd().resolve()
+    else:
+        ROOT = _pkg_root
 load_dotenv(ROOT / ".env")
 
 BIN_DIR = ROOT / "bin"

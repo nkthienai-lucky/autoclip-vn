@@ -63,22 +63,26 @@ def _defaults_from_project(job: dict, out_dir: Path) -> tuple[str, str, list[str
         lines = cap_p.read_text(encoding="utf-8", errors="replace").splitlines()
         body_lines: list[str] = []
         for ln in lines:
-            if ln.strip().startswith("#"):
-                tags.extend(re.findall(r"#([^\s#]+)", ln))
-            else:
+            found_tags = re.findall(r"#([^\s#]+)", ln)
+            if found_tags:
+                tags.extend(found_tags)
+            if not ln.strip().startswith("#"):
                 body_lines.append(ln)
         desc = "\n".join(body_lines).strip()
     plan_p = out_dir / "plan.json"
     if plan_p.is_file():
         try:
             plan = json.loads(plan_p.read_text(encoding="utf-8"))
-            meta = plan.get("meta") or {}
-            if meta.get("title"):
-                title = str(meta["title"]).strip()[:150]
-            if not desc and meta.get("caption"):
-                desc = str(meta["caption"]).strip()
-            if not tags and isinstance(meta.get("hashtags"), list):
-                tags = list(meta["hashtags"])
+            meta = plan.get("meta") if isinstance(plan.get("meta"), dict) else {}
+            plan_title = plan.get("title") or meta.get("title")
+            if plan_title:
+                title = str(plan_title).strip()[:150]
+            plan_cap = plan.get("caption") or meta.get("caption")
+            if not desc and plan_cap:
+                desc = str(plan_cap).strip()
+            plan_tags = plan.get("hashtags") if isinstance(plan.get("hashtags"), list) else meta.get("hashtags")
+            if not tags and isinstance(plan_tags, list):
+                tags = list(plan_tags)
         except (OSError, ValueError):
             pass
     return title, desc, _clean_hashtags(tags)
@@ -244,9 +248,13 @@ def build_export_pack(post_id: int) -> Path:
             else:
                 cap_text = f"{p['title']}\n\n{cap_text}".strip()
             zf.writestr("caption.txt", cap_text.encode("utf-8"))
-            for srt in sorted(out_dir.glob("subtitles*.srt")):
-                if srt.is_file():
-                    zf.write(srt, srt.name)
+            srt_files: dict[str, Path] = {}
+            for pat in ("subs.*.srt", "subtitles*.srt"):
+                for srt in out_dir.glob(pat):
+                    if srt.is_file():
+                        srt_files[srt.name] = srt
+            for name in sorted(srt_files):
+                zf.write(srt_files[name], name)
             zf.writestr("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"))
         os.replace(tmp, dest)
     except BaseException:

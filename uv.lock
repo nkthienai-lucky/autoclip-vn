@@ -140,7 +140,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
-    { name = "faster-whisper" },
     { name = "httpx" },
     { name = "librosa", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "librosa", version = "1.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -161,14 +160,23 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+local-onnx = [
+    { name = "onnxruntime" },
+    { name = "swift-f0" },
+]
+local-whisper = [
+    { name = "faster-whisper" },
+]
 modal = [
     { name = "modal" },
 ]
 onnx-cpu = [
+    { name = "faster-whisper" },
     { name = "onnxruntime" },
     { name = "swift-f0" },
 ]
 onnx-gpu = [
+    { name = "faster-whisper" },
     { name = "onnxruntime-gpu" },
     { name = "onnxruntime-gpu", extra = ["cuda", "cudnn"], marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "swift-f0" },
@@ -176,6 +184,7 @@ onnx-gpu = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "faster-whisper" },
     { name = "pytest" },
 ]
 gpu = [
@@ -198,11 +207,14 @@ gpu = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "faster-whisper", specifier = ">=1.1.0" },
+    { name = "faster-whisper", marker = "extra == 'local-whisper'", specifier = ">=1.1.0" },
+    { name = "faster-whisper", marker = "extra == 'onnx-cpu'", specifier = ">=1.1.0" },
+    { name = "faster-whisper", marker = "extra == 'onnx-gpu'", specifier = ">=1.1.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "librosa", specifier = ">=0.10.2" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.0" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", marker = "extra == 'local-onnx'", specifier = ">=1.19" },
     { name = "onnxruntime", marker = "extra == 'onnx-cpu'", specifier = ">=1.19" },
     { name = "onnxruntime-gpu", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'onnx-gpu'", specifier = ">=1.19,<1.24" },
     { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "(sys_platform == 'linux' and extra == 'onnx-gpu') or (sys_platform == 'win32' and extra == 'onnx-gpu')", specifier = ">=1.19,<1.24" },
@@ -214,16 +226,20 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "rich", specifier = ">=13.7" },
     { name = "soundfile", specifier = ">=0.12" },
+    { name = "swift-f0", marker = "extra == 'local-onnx'", specifier = ">=0.2" },
     { name = "swift-f0", marker = "extra == 'onnx-cpu'", specifier = ">=0.2" },
     { name = "swift-f0", marker = "extra == 'onnx-gpu'", specifier = ">=0.2" },
     { name = "typer", specifier = ">=0.12" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.55.0" },
     { name = "yt-dlp", specifier = ">=2025.1.1" },
 ]
-provides-extras = ["onnx-cpu", "onnx-gpu", "modal"]
+provides-extras = ["local-onnx", "local-whisper", "onnx-cpu", "onnx-gpu", "modal"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.2" }]
+dev = [
+    { name = "faster-whisper", specifier = ">=1.1.0" },
+    { name = "pytest", specifier = ">=8.2" },
+]
 gpu = [
     { name = "demucs", specifier = "==4.0.1" },
     { name = "dora-search" },

@@ -9,10 +9,12 @@ khung thương hiệu viền vàng, thẻ hook giấy kem 5 giây (chữ IN HOA 
 
 Dành cho người dùng cá nhân muốn tải về chạy ngay trên **Windows / macOS** (không cần tự cài Python, Git, ffmpeg hay cấu hình `.env`):
 
-1. **Bản Portable 1-click (nhẹ nhất, không cần Docker / WSL 2):**
-   - Tải gói `AutoClip-VN-win-x64.zip` hoặc `AutoClip-VN-macos-arm64.zip` từ **GitHub Releases** (hoặc tự đóng gói bằng `python scripts/build_portable.py --archive`), giải nén ra bất kỳ thư mục nào.
-   - Nhấp đúp **`AutoClip-VN.bat`** (Windows) hoặc **`AutoClip-VN.command`** (macOS) → Studio tự kiểm tra cổng sẵn sàng rồi mở trình duyệt tại `http://127.0.0.1:8765`.
-   - Mọi kết nối (Google / YouTube Shorts 1-chạm, Bot Telegram 2-chiều, lịch tự động, Remote GPU Kaggle / Modal) đều bấm cấu hình trực tiếp ngay trên giao diện Web.
+1. **Bản Native 1-click (nhẹ nhất, không cần Python/Git/ffmpeg/Docker):**
+   - **Windows:** tải trình cài đặt **`AutoClip-VN-Setup-win-x64.exe`** (có sẵn tick chọn cài bản Gọn nhẹ hoặc cài thêm ONNX AI / Whisper offline / Modal SDK) hoặc bản chạy thẳng **`AutoClip-VN-win-x64.zip`** chứa **`AutoClip-VN.exe`**.
+   - **macOS:** tải **`AutoClip-VN-macos-arm64.dmg`**, kéo **`AutoClip-VN.app`** vào *Applications* và mở.
+   - **Linux:** tải **`AutoClip-VN-linux-x64.tar.gz`** và chạy `./start.sh`.
+   - Khi thiếu sub YouTube, vào **Cài đặt → Nhận diện lời (STT)** bấm nút **⚡ Groq Free (`whisper-large-v3-turbo`)** (miễn phí, có word-timestamp tiếng Việt) hoặc vào **Cài đặt → Quản lý gói mở rộng (Add-ons)** để bấm cài thêm/gỡ bớt AI offline bất kỳ lúc nào.
+   - Mọi kết nối (Google / YouTube Shorts 1-chạm, Bot Telegram 2-chiều, lịch tự động, Remote GPU Kaggle / Modal) đều cấu hình trực tiếp ngay trên giao diện Web.
 2. **1-Container gọn nhẹ cho Kiri / Docker ([`docker-compose.kiri.yml`](docker-compose.kiri.yml)):**
    - Hỗ trợ đầy đủ [`kiri`](https://github.com/libracoder/kiri) (daemon ~15 MB, tự ngủ sau 60s rảnh) và Docker chuẩn, chỉ chạy **1 container duy nhất** (không bắt buộc `n8n` hay `.env`):
    ```bash

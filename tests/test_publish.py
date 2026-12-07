@@ -341,3 +341,60 @@ def test_publish_list_due_and_atomic_claim_race(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="video.mp4"):
         publish_post(p_missing_vid["id"])
     assert pub_store.get_post(p_missing_vid["id"])["status"] == "scheduled"
+
+
+def test_audit_fixes_export_pack_srt_plan_defaults_and_oauth_precedence(pub_env, monkeypatch):
+    tmp_root, _, _ = pub_env
+    out_dir = tmp_root / "out" / "proj_subs"
+    out_dir.mkdir(parents=True)
+    (out_dir / "video.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42DEMO_VIDEO")
+    (out_dir / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0DEMO_COVER")
+    (out_dir / "caption.txt").write_text("Điệp khúc bùng nổ #nhacviet #vpop", encoding="utf-8")
+    (out_dir / "subs.vi.srt").write_text("1\n00:00:00,000 --> 00:00:01,500\nXin chào\n", encoding="utf-8")
+    (out_dir / "plan.json").write_text(
+        json.dumps({"caption": "Từ EditPlan", "hashtags": ["editplan"]}),
+        encoding="utf-8",
+    )
+
+    jid = db.create("chorus", "https://youtube.com/watch?v=subs1", {}, out_dir=str(out_dir), title="Bài hát thử")
+    db.update(jid, status="done")
+    p = create_post(jid, platform="export")
+    assert "nhacviet" in p["hashtags"] and "vpop" in p["hashtags"]
+    approve_post(p["id"], copyright_ack=True)
+    pack = build_export_pack(p["id"])
+    with zipfile.ZipFile(pack) as zf:
+        assert "subs.vi.srt" in zf.namelist()
+
+    # EditPlan top-level fallback when caption.txt missing
+    (out_dir / "caption.txt").unlink()
+    p2 = create_post(jid, platform="export")
+    assert p2["description"] == "Từ EditPlan"
+    assert p2["hashtags"] == ["editplan"]
+
+    # YouTubeShortsConnector prefers refresh_token over stale static access_token
+    monkeypatch.setenv("AUTOCLIP_GOOGLE_CLIENT_ID", "cid-pref")
+    seen_auth: list[str] = []
+
+    def _yt_handler(req: httpx.Request) -> httpx.Response:
+        if "oauth2.googleapis.com/token" in str(req.url):
+            return httpx.Response(200, json={"access_token": "ya29.fresh-token", "expires_in": 3600})
+        if "uploadType=resumable" in str(req.url):
+            seen_auth.append(req.headers.get("authorization", ""))
+            return httpx.Response(200, headers={"Location": "https://upload.example.com/sess1"})
+        return httpx.Response(200, json={"id": "yt_short_99"})
+
+    conn = YouTubeShortsConnector(transport=httpx.MockTransport(_yt_handler))
+    res = conn.publish(
+        pub_store.get_post(p["id"]) and __import__("autoclip_vn.publish.models", fromlist=["Post"]).Post(
+            id=1, job_id=jid, platform="youtube", title="Demo", description="", hashtags=[],
+        ),
+        out_dir / "video.mp4",
+        {
+            "client_id": "cid-pref",
+            "refresh_token": "1//valid-rtok-abcdefg",
+            "access_token": "ya29.stale-manual-tok",
+        },
+    )
+    assert res.remote_id == "yt_short_99"
+    assert seen_auth == ["Bearer ya29.fresh-token"]
+

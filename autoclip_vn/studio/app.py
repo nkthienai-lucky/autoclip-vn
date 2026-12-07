@@ -345,6 +345,41 @@ def list_music():
     }
 
 
+@app.get("/api/addons")
+def api_list_addons():
+    from . import addons
+
+    return {"addons": addons.list_addons()}
+
+
+@app.post("/api/addons/{addon_id}/install")
+async def api_install_addon(addon_id: str):
+    from . import addons
+
+    if addon_id not in addons.ADDONS:
+        raise HTTPException(404, f"Không tìm thấy gói mở rộng: {addon_id}")
+    try:
+        res = await asyncio.to_thread(addons.install_addon, addon_id)
+    except RuntimeError as exc:
+        code = 409 if "Đang xử lý gói" in str(exc) else 500
+        raise HTTPException(code, str(exc)) from exc
+    return res
+
+
+@app.post("/api/addons/{addon_id}/uninstall")
+async def api_uninstall_addon(addon_id: str):
+    from . import addons
+
+    if addon_id not in addons.ADDONS:
+        raise HTTPException(404, f"Không tìm thấy gói mở rộng: {addon_id}")
+    try:
+        res = await asyncio.to_thread(addons.uninstall_addon, addon_id)
+    except RuntimeError as exc:
+        code = 409 if "Đang xử lý gói" in str(exc) else 500
+        raise HTTPException(code, str(exc)) from exc
+    return res
+
+
 @app.get("/api/system")
 def system():
     import importlib.util as iu
@@ -1585,6 +1620,13 @@ def api_publish_connector_delete(platform: str):
         existed = clear_secret(platform)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    if platform == "youtube":
+        google_oauth.clear_token_cache()
+        try:
+            settings.save({"automation": {"google_sheets_enabled": False}})
+            integration_manager.sync_with_settings()
+        except Exception:  # noqa: BLE001
+            pass
     return {"cleared": existed}
 
 
@@ -2070,6 +2112,10 @@ async def api_webhooks_trigger(request: Request):
         raise HTTPException(422, "payload phải là đối tượng JSON")
 
     raw_key = body_obj.get("idempotency_key")
+    if raw_key is None:
+        hdr_key = (request.headers.get("idempotency-key") or "").strip()
+        if hdr_key:
+            raw_key = hdr_key
     idem_key: str | None = None
     if auth_mode == "path_b" or raw_key is not None:
         if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 128:
