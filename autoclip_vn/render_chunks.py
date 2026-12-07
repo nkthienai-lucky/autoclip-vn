@@ -174,7 +174,7 @@ def encoder_id(venc: list[str]) -> str:
 
 # ---------- môi trường dựng (font, ffmpeg, mã nguồn render) ----------
 CODE_FILES = tuple(Path(__file__).with_name(n) for n in ("render.py", "subtitles.py", "render_chunks.py",
-                                                          "aspects.py"))
+                                                          "aspects.py", "brand_kit.py", "overlay.py"))
 
 
 def _fonts_sig() -> str:
@@ -220,7 +220,7 @@ def env_fingerprint() -> str:
 
 
 def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text: str, gfx_hash: dict[str, str],
-                 source_fp: str, encoder: str) -> dict:
+                 source_fp: str, encoder: str, *, env_fp: str | None = None) -> dict:
     """Mọi đầu vào ảnh hưởng điểm ảnh của khối, theo thời gian tương đối (không có index/t0/caption/hashtag)."""
     fps = plan.fps
     k0 = frame_at(chunk.t0, fps)
@@ -252,7 +252,7 @@ def chunk_inputs(plan: EditPlan, chunk: Chunk, aspect: aspects.Aspect, ass_text:
         "encoder": encoder,
         "source_fp": source_fp,
         "render_version": RENDER_VERSION,
-        "env": env_fingerprint(),
+        "env": env_fp if env_fp is not None else env_fingerprint(),
     }
     if plan.style != "classic":
         out["style"] = plan.style
@@ -371,10 +371,11 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
     lang = plan.burn_lang or None
     asses = [build_ass(plan, a, span=(c.t0, c.t1), lang=lang).to_string("ass") for c in chunks]
     total = sum(c.frames for c in chunks)
+    env_fp = env_fingerprint()
 
     def specs(venc: list[str]) -> list[dict]:
         enc = encoder_id(venc)
-        return [chunk_inputs(plan, c, a, s, gfx_hash, source_fp, enc) for c, s in zip(chunks, asses)]
+        return [chunk_inputs(plan, c, a, s, gfx_hash, source_fp, enc, env_fp=env_fp) for c, s in zip(chunks, asses)]
 
     def _chunk_workers(venc: list[str], miss_n: int) -> tuple[int, int | None]:
         if "libx264" not in venc or miss_n < 2:
@@ -444,11 +445,23 @@ def render_incremental(plan: EditPlan, src_w: int, src_h: int, out: Path, *, sto
     audio_hit = store.find(source_fp, "audio", RENDER_VERSION, ainp, "audio.m4a") is not None
 
     def abuild(tmp: Path) -> None:
-        media.run(build_audio_command(plan, tmp))
-        if tmp.is_file() and tmp.stat().st_size > 100:
-            from . import audiomix
+        raw_wav = tmp.with_name(f".{tmp.stem}.raw.wav")
+        norm_wav = tmp.with_name(f".{tmp.stem}.norm.wav")
+        try:
+            media.run(build_audio_command(plan, raw_wav, raw_pcm=True))
+            if raw_wav.is_file() and raw_wav.stat().st_size > 100:
+                from . import audiomix
 
-            audiomix.normalize_audio_file(tmp, tmp, target=plan.loudness_lufs)
+                audiomix.normalize_wav(raw_wav, norm_wav, target=plan.loudness_lufs)
+                media.run([
+                    "ffmpeg", "-y", "-v", "error", "-i", str(norm_wav),
+                    "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(tmp),
+                ])
+            elif raw_wav.is_file():
+                shutil.move(str(raw_wav), str(tmp))
+        finally:
+            raw_wav.unlink(missing_ok=True)
+            norm_wav.unlink(missing_ok=True)
 
     if audio_hit:
         tr.cached("4_am_thanh")

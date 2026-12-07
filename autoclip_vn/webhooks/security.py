@@ -9,6 +9,8 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterable
+import os
+from pathlib import Path
 
 from .. import settings
 
@@ -19,11 +21,23 @@ _MAX_REPLAY_CACHE = 8192
 _TS_RE = re.compile(r"^\d{1,12}$")
 _SIG_RE = re.compile(r"^sha256=[0-9a-f]{64}$")
 _TOKEN_PAT = re.compile(
-    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}|GOCSPX-[A-Za-z0-9_-]{10,}|1//[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._\-]{6,}|ya29\.[A-Za-z0-9._\-]{6,}|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
+    r"((?:bot)?\d{5,15}:[A-Za-z0-9_-]{20,64}"
+    r"|GOCSPX-[A-Za-z0-9_-]{10,}"
+    r"|1//[A-Za-z0-9_-]{20,}"
+    r"|Bearer\s+[A-Za-z0-9._\-]{6,}"
+    r"|ya29\.[A-Za-z0-9._\-]{6,}"
+    r"|gsk_[A-Za-z0-9_\-]{12,}"
+    r"|AIza[0-9A-Za-z_\-]{20,}"
+    r"|ak-[A-Za-z0-9_\-]{12,}"
+    r"|(?:sk|ya29|act)[-_A-Za-z0-9]{6,})"
 )
 
 _replay_lock = threading.Lock()
 _replay_cache: OrderedDict[tuple[str, str], float] = OrderedDict()
+_secret_cache_lock = threading.Lock()
+_secret_cache_key: tuple[object, ...] | None = None
+_secret_cache_values: tuple[str, ...] = ()
+_secret_cache_re: re.Pattern[str] = _TOKEN_PAT
 
 
 def _is_valid_secret_candidate(val: object) -> str | None:
@@ -35,7 +49,32 @@ def _is_valid_secret_candidate(val: object) -> str | None:
     return val if len(val) >= 4 else None
 
 
-def _collect_secrets(extra: Iterable[str] = ()) -> list[str]:
+def _file_stamp(path: Path) -> tuple[str, int, int] | tuple[str, None]:
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), None)
+
+
+def _secret_cache_fingerprint() -> tuple[object, ...]:
+    from ..analysis import remote_gpu
+    from ..publish import secrets as pub_secrets
+
+    return (
+        _file_stamp(settings.SETTINGS_FILE),
+        _file_stamp(settings.SETTINGS_FILE.with_suffix(".bak")),
+        _file_stamp(pub_secrets.secrets_path()),
+        _file_stamp(settings.DATA / "integrations.json"),
+        _file_stamp(remote_gpu.remote_gpu_path()),
+        os.getenv("LLM_API_KEY", ""),
+        os.getenv("LLM_BASE_URL", ""),
+        os.getenv("AUTOCLIP_TOKEN", ""),
+        os.getenv("AUTOCLIP_INBOUND_SECRET", ""),
+    )
+
+
+def _collect_base_secrets() -> tuple[str, ...]:
     from ..analysis import remote_gpu
     from ..publish import secrets as pub_secrets
 
@@ -74,10 +113,37 @@ def _collect_secrets(extra: Iterable[str] = ()) -> list[str]:
                 for key in ("token", "kaggle_key", "modal_token_secret"):
                     _add(prof.get(key))
 
-    for item in extra:
-        _add(item)
-
     # Thay chuỗi dài trước để tránh lộ phần đuôi khi một secret là tiền tố của secret khác.
+    return tuple(sorted(found, key=len, reverse=True))
+
+
+def _get_cached_secrets_and_regex() -> tuple[tuple[str, ...], re.Pattern[str]]:
+    global _secret_cache_key, _secret_cache_values, _secret_cache_re
+    fp = _secret_cache_fingerprint()
+    with _secret_cache_lock:
+        if _secret_cache_key == fp:
+            return _secret_cache_values, _secret_cache_re
+    # Thu thập ngoài lock để tránh giữ _secret_cache_lock khi I/O hoặc load settings.
+    secrets_tuple = _collect_base_secrets()
+    pats = [re.escape(secret) for secret in secrets_tuple if secret]
+    pats.append(_TOKEN_PAT.pattern)
+    compiled = re.compile("|".join(pats))
+    with _secret_cache_lock:
+        _secret_cache_key = fp
+        _secret_cache_values = secrets_tuple
+        _secret_cache_re = compiled
+        return _secret_cache_values, _secret_cache_re
+
+
+def _collect_secrets(extra: Iterable[str] = ()) -> list[str]:
+    base_secrets, _ = _get_cached_secrets_and_regex()
+    if not extra:
+        return list(base_secrets)
+    found = set(base_secrets)
+    for item in extra:
+        cand = _is_valid_secret_candidate(item)
+        if cand is not None:
+            found.add(cand)
     return sorted(found, key=len, reverse=True)
 
 
@@ -86,7 +152,16 @@ def redact_all(text: str, extra: Iterable[str] = ()) -> str:
     s = str(text or "")
     if not s:
         return ""
-    pats = [re.escape(secret) for secret in _collect_secrets(extra) if secret]
+    base_secrets, base_re = _get_cached_secrets_and_regex()
+    extra_valid: list[str] = []
+    for item in extra:
+        cand = _is_valid_secret_candidate(item)
+        if cand is not None:
+            extra_valid.append(cand)
+    if not extra_valid:
+        return base_re.sub("***", s)
+    merged = sorted(set(base_secrets).union(extra_valid), key=len, reverse=True)
+    pats = [re.escape(secret) for secret in merged if secret]
     pats.append(_TOKEN_PAT.pattern)
     return re.compile("|".join(pats)).sub("***", s)
 

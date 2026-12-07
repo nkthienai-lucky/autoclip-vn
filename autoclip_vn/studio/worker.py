@@ -58,6 +58,15 @@ class Worker:
         self._lockfd = None
         self._wh_executor: ThreadPoolExecutor | None = None
         self._wh_inflight: set[Future[object]] = set()
+        self._lease_client: LeaseClient | None = None
+
+    def _leases(self) -> LeaseClient:
+        db_path = settings.DATA / "studio.db"
+        if self._lease_client is None or self._lease_client.db_path != db_path:
+            if self._lease_client is not None:
+                self._lease_client.close()
+            self._lease_client = LeaseClient(db_path)
+        return self._lease_client
 
     def _acquire_instance_lock(self) -> None:
         """Chỉ một server dùng một thư mục dữ liệu (tránh reset_orphans giết job của server kia)."""
@@ -120,6 +129,11 @@ class Worker:
                 self._lockfd.close()
             finally:
                 self._lockfd = None
+        if self._lease_client is not None:
+            try:
+                self._lease_client.close()
+            finally:
+                self._lease_client = None
 
     def cancel(self, job_id: int) -> bool:
         p = self.procs.get(job_id)
@@ -163,7 +177,7 @@ class Worker:
                 now = time.monotonic()
                 if now - last_reap >= 5.0:
                     last_reap = now
-                    LeaseClient(settings.DATA / "studio.db").reap()
+                    self._leases().reap()
                 if now - last_prune >= 3600.0:
                     last_prune = now
                     webhooks.prune_old()
@@ -282,7 +296,7 @@ class Worker:
                 code = proc.wait()
             self.procs.pop(jid, None)
             try:
-                LeaseClient(settings.DATA / "studio.db").reap()
+                self._leases().reap()
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
             try:

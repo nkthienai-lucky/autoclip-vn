@@ -20,20 +20,20 @@ from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
-from .. import ai_usage, aspects, brand_kit, doctor, notcao_edit, pipeline, proxy, render_chunks
+from .. import ai_usage, aspects, brand_kit, doctor, editing, notcao_edit, pipeline, proxy, render_chunks
 from .. import settings, webhooks
 from ..cachefs import LockBusy, plan_lock
 from ..config import ROOT
 from ..editing import EditError, plan_to_doc
 from ..models import CAPTION_STYLES, EditPlan
-from . import db, drafts
+from . import db, drafts, jobs_service
 from .jobs_service import (
     JobValidationError,
     check_remote_source as _check_remote_source,
@@ -321,6 +321,7 @@ def test_llm():
     c = settings.load()["llm"]
     if not (c["base_url"] and c["api_key"] and c["model"]):
         raise HTTPException(400, "Chưa điền đủ base URL / API key / model")
+    extra_secrets = (str(c.get("api_key") or ""),)
     t0 = time.time()
     try:
         r = httpx.post(f"{str(c['base_url']).rstrip('/')}/chat/completions", timeout=60,
@@ -330,8 +331,9 @@ def test_llm():
         r.raise_for_status()
         text = r.json()["choices"][0]["message"]["content"]
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Gọi LLM lỗi: {e}") from e
-    return {"ok": True, "reply": text.strip()[:80], "seconds": round(time.time() - t0, 2)}
+        raise HTTPException(502, webhooks.redact_all(f"Gọi LLM lỗi: {e}", extra=extra_secrets)) from e
+    return {"ok": True, "reply": webhooks.redact_all(text.strip()[:80], extra=extra_secrets),
+            "seconds": round(time.time() - t0, 2)}
 
 
 @app.post("/api/settings/test-stt")
@@ -348,14 +350,19 @@ def test_stt():
             "seconds": 0.0,
             "message": "Đang dùng faster-whisper (máy / Remote GPU).",
         }
-    if not (c.get("base_url") and c.get("api_key") and c.get("model")):
+    if not (c.get("base_url") and c.get("api_key") and c["model"]):
         raise HTTPException(400, "Chưa điền đủ Địa chỉ API / API Key / Model STT")
+    extra_secrets = (str(c.get("api_key") or ""),)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(16000)
         wf.writeframes(b"\x00\x00" * 6400)
+    form_data = {"model": c["model"]}
+    lang = str(c.get("language") or "").strip()
+    if lang and lang.lower() != "auto":
+        form_data["language"] = lang
     t0 = time.time()
     try:
         r = httpx.post(
@@ -364,11 +371,11 @@ def test_stt():
             follow_redirects=False,
             headers={"Authorization": f"Bearer {c['api_key']}"},
             files={"file": ("ping.wav", buf.getvalue(), "audio/wav")},
-            data={"model": c["model"], "language": "vi"},
+            data=form_data,
         )
         r.raise_for_status()
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Gọi STT API lỗi: {e}") from e
+        raise HTTPException(502, webhooks.redact_all(f"Gọi STT API lỗi: {e}", extra=extra_secrets)) from e
     return {"ok": True, "provider": "api", "model": c["model"], "seconds": round(time.time() - t0, 2)}
 
 
@@ -773,7 +780,8 @@ def _public(j: dict) -> dict:
 
 @app.get("/api/jobs")
 def list_jobs(status: str = "", limit: int = 100):
-    return [_public(j) for j in db.list_jobs(status.split(",") if status else None, limit=limit)]
+    clamped = max(1, min(500, limit))
+    return [_public(j) for j in db.list_jobs(status.split(",") if status else None, limit=clamped)]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -785,76 +793,84 @@ def get_job(job_id: int):
 
 
 class CandidateRenderIn(BaseModel):
-    candidate_ids: list[int]
+    candidate_ids: list[int] | None = None
+    overrides: dict[str, Any] | None = None
 
 
 @app.get("/api/jobs/{job_id}/candidates")
 def get_job_candidates(job_id: int):
-    if db.get(job_id) is None:
+    parent = db.get(job_id)
+    if parent is None:
         raise HTTPException(404, "Không có job")
-    return {"parent_job_id": job_id, "candidates": db.list_clip_candidates(job_id)}
+    result = parent.get("result")
+    fallback_source = result.get("fallback_source", "") if isinstance(result, dict) else ""
+    return {
+        "parent_job_id": job_id,
+        "candidates": db.list_clip_candidates_with_status(job_id),
+        "fallback_source": str(fallback_source or ""),
+    }
 
 
 @app.post("/api/jobs/{job_id}/candidates/render")
 def render_job_candidates(job_id: int, body: CandidateRenderIn):
-    parent = db.get(job_id)
-    if parent is None:
-        raise HTTPException(404, "Không có job")
-    req_ids = list(dict.fromkeys(body.candidate_ids))
-    if not req_ids:
-        raise HTTPException(422, "Chưa chọn ứng viên để render")
-    by_id = {int(c["id"]): c for c in db.list_clip_candidates(job_id)}
-    selected: list[dict] = []
-    for cid in req_ids:
-        cand = by_id.get(cid)
-        if cand is None:
-            raise HTTPException(404, f"Không tìm thấy ứng viên #{cid}")
-        if cand.get("status") == "queued" or cand.get("child_job_id") is not None:
-            raise HTTPException(409, f"Ứng viên #{cid} đã được xếp hàng render")
-        selected.append(cand)
+    try:
+        return jobs_service.render_clip_candidates(job_id, body.candidate_ids, body.overrides)
+    except jobs_service.CandidateNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    except jobs_service.CandidateConflictError as e:
+        raise HTTPException(409, str(e)) from e
+    except jobs_service.CandidateValidationError as e:
+        raise HTTPException(422, str(e)) from e
 
-    parent_opts = dict(parent.get("options") or {})
-    batch = uuid.uuid4().hex[:8] if len(selected) > 1 else ""
-    job_ids: list[int] = []
-    for cand in selected:
-        meta = cand.get("meta") if isinstance(cand.get("meta"), dict) else {}
-        dur = round(max(10.0, min(120.0, float(cand["end"]) - float(cand["start"]))), 3)
-        child_opts = {
-            **parent_opts,
-            "start": float(cand["start"]),
-            "forced_end": float(cand["end"]),
-            "duration": dur,
-            "forced_title": str(cand.get("title") or ""),
-            "card_dark": str(meta.get("card_dark") or ""),
-            "card_highlight": str(meta.get("card_highlight") or ""),
-            "forced_caption": str(meta.get("caption") or ""),
-            "forced_hashtags": list(meta.get("hashtags") or []),
-            "out_suffix": f"c{int(cand['idx']) + 1}",
-            "style": parent_opts.get("style", "modern"),
-            "brand_kit_id": parent_opts.get("brand_kit_id", ""),
-            "multi_layout": parent_opts.get("multi_layout", "auto"),
-            "aspect": parent_opts.get("aspect", "9:16"),
-            "custom_srt": parent_opts.get("custom_srt", ""),
-        }
-        child_id = db.create(
-            "single",
-            parent["source"],
-            child_opts,
-            batch=batch,
-            parent=job_id,
-            title=str(cand.get("title") or "")[:200],
-        )
-        db.mark_clip_candidate_queued(int(cand["id"]), child_id)
-        job_ids.append(child_id)
-    return {"ok": True, "job_ids": job_ids}
+
+_MAX_LOG_TAIL_BYTES = 512 * 1024
+_LOG_CHUNK_BYTES = 32 * 1024
+
+
+def _tail_log_lines(p: Path, tail: int, *, max_bytes: int = _MAX_LOG_TAIL_BYTES) -> list[str]:
+    """Đọc tối đa `tail` dòng cuối bằng seek ngược từ cuối file (giới hạn `max_bytes`)."""
+    if not p.is_file():
+        return []
+    with open(p, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        if pos <= 0:
+            return []
+        budget = min(pos, max_bytes)
+        chunks: list[bytes] = []
+        newlines = 0
+        while pos > 0 and budget > 0:
+            step = min(_LOG_CHUNK_BYTES, pos, budget)
+            pos -= step
+            budget -= step
+            f.seek(pos, os.SEEK_SET)
+            buf = f.read(step)
+            chunks.append(buf)
+            newlines += buf.count(b"\n")
+            if newlines > tail:
+                break
+    raw = b"".join(reversed(chunks))
+    if pos > 0:
+        nl = raw.find(b"\n")
+        if nl != -1:
+            raw = raw[nl + 1:]
+    return raw.decode("utf-8", errors="replace").splitlines()[-tail:]
 
 
 @app.get("/api/jobs/{job_id}/log")
 def job_log(job_id: int, tail: int = 200):
     tail = min(2000, max(1, tail))
     p = db.log_path(job_id)
-    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-tail:] if p.exists() else []
-    return PlainTextResponse("\n".join(lines))
+    return PlainTextResponse("\n".join(_tail_log_lines(p, tail)))
+
+
+@app.get("/api/jobs/{job_id}/caption")
+def job_caption(job_id: int):
+    d = _project_dir(job_id)
+    p = d / "caption.txt"
+    if not p.is_file():
+        raise HTTPException(404, "Không có caption.txt")
+    return PlainTextResponse(p.read_text(encoding="utf-8", errors="replace"))
 
 
 @app.get("/api/jobs/{job_id}/runs")
@@ -872,9 +888,20 @@ _TERMINAL = ("done", "failed", "canceled")
 
 
 def _snapshot(job_id: int | None) -> dict[int, dict]:
-    jobs = [db.get(job_id)] if job_id is not None else db.list_jobs(limit=200)
-    return {j["id"]: {"job": j["id"], "kind": j["kind"], "status": j["status"], "stage": j["stage"],
-                      "progress": j["progress"]} for j in jobs if j}
+    jobs = [db.get(job_id)] if job_id is not None else db.list_job_snapshots(limit=200)
+    out: dict[int, dict] = {}
+    for j in jobs:
+        if not j:
+            continue
+        jid = int(j["id"] if "id" in j else j["job"])
+        out[jid] = {
+            "job": jid,
+            "kind": j["kind"],
+            "status": j["status"],
+            "stage": j["stage"],
+            "progress": j["progress"],
+        }
+    return out
 
 
 async def event_stream(request, job_id: int | None = None, poll: float = SSE_POLL, keepalive: float = SSE_KEEPALIVE):
@@ -990,7 +1017,7 @@ def library():
         if d is None or j["out_dir"] in seen or not _in_out(d) or not (d / "video.mp4").exists():
             continue
         seen.add(j["out_dir"])
-        cap = (d / "caption.txt").read_text(encoding="utf-8").strip() if (d / "caption.txt").exists() else ""
+        cap = (d / "caption.txt").read_text(encoding="utf-8", errors="replace").strip() if (d / "caption.txt").exists() else ""
         try:
             qa = json.loads((d / "qa.json").read_text(encoding="utf-8")) if (d / "qa.json").exists() else None
         except ValueError:
@@ -1071,12 +1098,20 @@ def _project_dir(job_id: int) -> Path:
 
 
 @app.get("/api/projects/{job_id}/plan")
+@app.get("/api/jobs/{job_id}/plan")
 def get_plan(job_id: int):
     d = _project_dir(job_id)
     if not (d / "plan.json").exists():
         raise HTTPException(409, "Dự án này chưa hỗ trợ chỉnh tay (chỉ chạy lại)")
-    plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8"))
+    try:
+        plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8", errors="replace"))
+    except ValueError as e:
+        raise HTTPException(409, "plan.json hỏng, không đọc được") from e
     return {
+        "doc": editing.plan_to_doc(plan),
+        "style": plan.style,
+        "brand_kit_id": getattr(plan, "brand_kit_id", "") or "",
+        "brand_kit_fp": plan.brand_kit_fp,
         "layout": plan.layout, "duration": plan.duration, "caption": plan.caption, "hashtags": plan.hashtags,
         "hook": plan.hook_card.model_dump() if plan.hook_card else None, "brand": plan.brand.model_dump(),
         "segments": [{"id": s.id, "title": s.title, "subtitle": s.subtitle, "start": s.window.start,
@@ -1441,6 +1476,48 @@ ALLOWED_SUB_EXT = {".srt", ".vtt"}
 MAX_SUB_UPLOAD = 5 * 1024 * 1024
 
 
+async def _save_uploaded_subtitle(file: UploadFile, upload_dir: Path, name: str, ext: str) -> dict:
+    import pysubs2
+
+    dest = upload_dir / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
+    chunks: list[bytes] = []
+    size = 0
+    while chunk := await file.read(1 << 20):
+        size += len(chunk)
+        if size > MAX_SUB_UPLOAD:
+            raise HTTPException(413, "File phụ đề quá lớn")
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise HTTPException(422, "File phụ đề phải mã hoá UTF-8 hợp lệ") from e
+    fmt = "vtt" if ext == ".vtt" else "srt"
+    try:
+        subs = pysubs2.SSAFile.from_string(text, format_=fmt)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(422, f"File phụ đề {ext} không hợp lệ: không thể phân tích cú pháp") from e
+    if not subs.events or not any(ev.text.strip() for ev in subs.events):
+        raise HTTPException(422, "File phụ đề không chứa câu thoại/dòng nội dung nào hợp lệ")
+    try:
+        dest.write_bytes(raw_bytes)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    return {"path": str(dest), "kind": "sub"}
+
+
+@app.post("/api/upload-subtitle")
+async def upload_subtitle(file: UploadFile = File(...)):
+    d = settings.DATA / "uploads"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = re.sub(r"[^\w.\-]+", "_", file.filename or "")
+    ext = Path(name).suffix.lower()
+    if ext not in ALLOWED_SUB_EXT:
+        raise HTTPException(415, f"Chỉ hỗ trợ file phụ đề .srt / .vtt ({ext or 'không đuôi'})")
+    return await _save_uploaded_subtitle(file, d, name, ext)
+
+
 @app.post("/api/upload")
 async def upload(file: UploadFile = File(...)):
     from ..ingest import ALLOWED_EXT
@@ -1450,25 +1527,7 @@ async def upload(file: UploadFile = File(...)):
     name = re.sub(r"[^\w.\-]+", "_", file.filename or "video.mp4")
     ext = Path(name).suffix.lower()
     if ext in ALLOWED_SUB_EXT:
-        dest = d / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
-        chunks: list[bytes] = []
-        size = 0
-        while chunk := await file.read(1 << 20):
-            size += len(chunk)
-            if size > MAX_SUB_UPLOAD:
-                raise HTTPException(413, "File phụ đề quá lớn")
-            chunks.append(chunk)
-        raw_bytes = b"".join(chunks)
-        try:
-            raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError as e:
-            raise HTTPException(422, "File phụ đề phải mã hoá UTF-8 hợp lệ") from e
-        try:
-            dest.write_bytes(raw_bytes)
-        except BaseException:
-            dest.unlink(missing_ok=True)
-            raise
-        return {"path": str(dest), "kind": "sub"}
+        return await _save_uploaded_subtitle(file, d, name, ext)
     if ext not in ALLOWED_EXT:
         raise HTTPException(415, f"Định dạng không hỗ trợ ({ext or 'không đuôi'})")
     dest = d / f"{uuid.uuid4().hex[:8]}_{Path(name).stem[:60]}{ext}"
@@ -1693,6 +1752,15 @@ def api_posts_list(status: str = "", platform: str = "", limit: int = 100, due: 
         raise HTTPException(422, str(e)) from e
 
 
+def _post_value_http_error(exc: ValueError, *, missing_is_404: bool = True) -> HTTPException:
+    if isinstance(exc, PublishConflictError):
+        return HTTPException(409, str(exc))
+    msg = str(exc)
+    if missing_is_404 and "Không tìm thấy" in msg:
+        return HTTPException(404, msg)
+    return HTTPException(422, msg)
+
+
 @app.post("/api/posts")
 def api_posts_create(body: PostCreateIn):
     kwargs: dict = {}
@@ -1711,7 +1779,7 @@ def api_posts_create(body: PostCreateIn):
             **kwargs,
         )
     except ValueError as e:
-        raise HTTPException(422, str(e)) from e
+        raise _post_value_http_error(e, missing_is_404=False) from e
 
 
 @app.get("/api/posts/{pid}")
@@ -1728,13 +1796,16 @@ def api_posts_patch(pid: int, body: PostPatchIn):
     try:
         return update_post_fields(pid, **fields)
     except ValueError as e:
-        msg = str(e)
-        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+        raise _post_value_http_error(e) from e
 
 
 @app.delete("/api/posts/{pid}")
 def api_posts_delete(pid: int):
-    if not delete_post(pid):
+    try:
+        deleted = delete_post(pid)
+    except ValueError as e:
+        raise _post_value_http_error(e) from e
+    if not deleted:
         raise HTTPException(404, "Không tìm thấy bài đăng")
     return {"ok": True}
 
@@ -1744,8 +1815,7 @@ def api_posts_approve(pid: int, body: PostApproveIn):
     try:
         return approve_post(pid, copyright_ack=body.copyright_ack)
     except ValueError as e:
-        msg = str(e)
-        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+        raise _post_value_http_error(e) from e
 
 
 @app.post("/api/posts/{pid}/export-pack")
@@ -1753,8 +1823,7 @@ def api_posts_export_pack(pid: int):
     try:
         pack = build_export_pack(pid)
     except ValueError as e:
-        msg = str(e)
-        raise HTTPException(404 if "Không tìm thấy" in msg else 422, msg) from e
+        raise _post_value_http_error(e) from e
     return {"post_id": pid, "file": pack.name, "download_url": f"/api/posts/{pid}/export-pack"}
 
 

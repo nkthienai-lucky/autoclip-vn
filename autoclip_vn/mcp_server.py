@@ -13,17 +13,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
+import httpx
+
 from . import ai_usage, config, settings, webhooks
 from .concepts import registry
 from .discover import service as discover_service
 from .discover.search import YtDlpSearcher
 from .publish import service as publish_service
-from .studio import db, jobs_service, validate
+from .studio import db, jobs_service
 from .webhooks.security import redact_all
 
 SERVER_NAME = "autoclip-vn"
 SERVER_VERSION = "0.4.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+MAX_LINE_BYTES = 1_048_576
+_YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"})
 
 
 def _out_root() -> Path:
@@ -34,22 +38,24 @@ def _out_root() -> Path:
     return Path(out_cfg).resolve()
 
 
-def _redact_value(obj: Any) -> Any:
-    """Che toàn bộ secret đệ quy trong mọi chuỗi của kết quả JSON."""
-    if isinstance(obj, str):
-        return redact_all(obj)
-    if isinstance(obj, list):
-        return [_redact_value(item) for item in obj]
-    if isinstance(obj, tuple):
-        return [_redact_value(item) for item in obj]
-    if isinstance(obj, dict):
-        return {redact_all(str(k)) if isinstance(k, str) else k: _redact_value(v) for k, v in obj.items()}
-    return obj
-
-
 def _to_json_text(payload: Any) -> str:
-    redacted = _redact_value(payload)
-    return redact_all(json.dumps(redacted, ensure_ascii=False, default=str))
+    return redact_all(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+def _parse_int(val: Any, name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} phải là số nguyên")
+    if isinstance(val, int):
+        return int(val)
+    if isinstance(val, float):
+        if val.is_integer():
+            return int(val)
+        raise ValueError(f"{name} phải là số nguyên")
+    if isinstance(val, str):
+        s = val.strip()
+        if s and (s.isdigit() or (s[0] in "+-" and s[1:].isdigit())):
+            return int(s)
+    raise ValueError(f"{name} phải là số nguyên")
 
 
 def _tool_list_concepts(_args: dict[str, Any]) -> dict[str, Any]:
@@ -69,11 +75,7 @@ def _tool_discover(args: dict[str, Any]) -> dict[str, Any]:
     topic = args.get("topic")
     source_url = args.get("source_url")
     content_type = args.get("content_type")
-    limit_raw = args.get("limit", 15)
-    try:
-        limit = max(1, min(200, int(limit_raw)))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("limit phải là số nguyên dương") from exc
+    limit = max(1, min(200, _parse_int(args.get("limit", 15), "limit")))
 
     clean_url: str | None = None
     if source_url is not None and str(source_url).strip():
@@ -82,6 +84,9 @@ def _tool_discover(args: dict[str, Any]) -> dict[str, Any]:
             max_length=2000,
             block_private=True,
         )
+        parsed = httpx.URL(clean_url)
+        if parsed.scheme != "https" or (parsed.host or "").lower() not in _YOUTUBE_HOSTS:
+            raise ValueError("source_url chỉ hỗ trợ URL HTTPS YouTube (youtube.com, youtu.be)")
     clean_topic = str(topic).strip()[:200] if topic is not None and str(topic).strip() else None
 
     kwargs: dict[str, Any] = {
@@ -132,11 +137,7 @@ def _tool_list_jobs(args: dict[str, Any]) -> dict[str, Any]:
     elif raw_status is not None and raw_status != "":
         raise ValueError("status phải là chuỗi hoặc danh sách trạng thái")
 
-    limit_raw = args.get("limit", 50)
-    try:
-        limit = max(1, min(500, int(limit_raw)))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("limit phải là số nguyên") from exc
+    limit = max(1, min(500, _parse_int(args.get("limit", 50), "limit")))
 
     jobs = db.list_jobs(status=status_list, limit=limit)
     return {"jobs": jobs, "count": len(jobs)}
@@ -145,10 +146,7 @@ def _tool_list_jobs(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_get_job(args: dict[str, Any]) -> dict[str, Any]:
     if "job_id" not in args:
         raise ValueError("Thiếu job_id")
-    try:
-        job_id = int(args["job_id"])
-    except (TypeError, ValueError) as exc:
-        raise ValueError("job_id phải là số nguyên") from exc
+    job_id = _parse_int(args["job_id"], "job_id")
     job = db.get(job_id)
     if job is None:
         raise ValueError(f"Không tìm thấy job #{job_id}")
@@ -164,105 +162,27 @@ def _tool_get_job(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_render_candidates(args: dict[str, Any]) -> dict[str, Any]:
     if "parent_job_id" not in args:
         raise ValueError("Thiếu parent_job_id")
-    try:
-        parent_job_id = int(args["parent_job_id"])
-    except (TypeError, ValueError) as exc:
-        raise ValueError("parent_job_id phải là số nguyên") from exc
+    parent_job_id = _parse_int(args["parent_job_id"], "parent_job_id")
 
     raw_cids = args.get("candidate_ids")
     if not isinstance(raw_cids, list) or not raw_cids:
         raise ValueError("candidate_ids phải là danh sách số nguyên không rỗng")
-    try:
-        candidate_ids = list(dict.fromkeys(int(cid) for cid in raw_cids))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("candidate_ids phải chứa số nguyên hợp lệ") from exc
+    candidate_ids = list(dict.fromkeys(_parse_int(cid, "candidate_ids") for cid in raw_cids))
 
-    parent = db.get(parent_job_id)
-    if parent is None:
-        raise ValueError(f"Không tìm thấy job gốc #{parent_job_id}")
-    source = str(parent.get("source") or "").strip()
-    if not source:
-        raise ValueError(f"Job gốc #{parent_job_id} không có source")
+    overrides = args.get("options")
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("options phải là đối tượng JSON")
 
-    all_cands = db.list_clip_candidates(parent_job_id)
-    if not all_cands:
-        raise ValueError(f"Job #{parent_job_id} không có clip_candidates nào")
-    by_id = {int(c["id"]): c for c in all_cands}
-
-    single_spec = registry.get("single")
-    allowed_keys = {o.name for o in single_spec.options}
-    parent_opts = parent.get("options") if isinstance(parent.get("options"), dict) else {}
-    base_opts = {k: v for k, v in parent_opts.items() if k in allowed_keys and k not in ("start", "duration")}
-
-    brand_cfg = settings.load().get("brand") or {}
-    if brand_cfg.get("name") and not base_opts.get("brand"):
-        base_opts["brand"] = brand_cfg["name"]
-    if brand_cfg.get("tagline") and not base_opts.get("tagline"):
-        base_opts["tagline"] = brand_cfg["tagline"]
-
-    to_create: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    skipped: list[dict[str, Any]] = []
-    for cid in candidate_ids:
-        cand = by_id.get(cid)
-        if cand is None:
-            skipped.append({"id": cid, "reason": "không thuộc job gốc này"})
-            continue
-        if cand.get("status") != "pending" or cand.get("child_job_id") is not None:
-            skipped.append({"id": cid, "reason": f"trạng thái '{cand.get('status')}' không thể render"})
-            continue
-        start = max(0.0, float(cand["start"]))
-        end = max(start, float(cand["end"]))
-        dur = max(10.0, min(120.0, round(end - start, 2)))
-        opts = dict(base_opts)
-        opts["start"] = start
-        opts["duration"] = dur
-        clean_opts = validate.clean_options("single", opts, [source])
-        meta = cand.get("meta") if isinstance(cand.get("meta"), dict) else {}
-        clean_opts["forced_end"] = end
-        clean_opts["out_suffix"] = f"c{int(cand.get('idx', 0)) + 1}"
-        if cand.get("title"):
-            clean_opts["forced_title"] = str(cand["title"])[:200]
-        if meta.get("card_dark"):
-            clean_opts["card_dark"] = str(meta["card_dark"])
-        if meta.get("card_highlight"):
-            clean_opts["card_highlight"] = str(meta["card_highlight"])
-        if meta.get("caption"):
-            clean_opts["forced_caption"] = str(meta["caption"])
-        if isinstance(meta.get("hashtags"), list):
-            clean_opts["forced_hashtags"] = list(meta["hashtags"])
-        for inherit_key in ("style", "brand_kit_id", "multi_layout", "aspect", "custom_srt"):
-            if parent_opts.get(inherit_key):
-                clean_opts[inherit_key] = parent_opts[inherit_key]
-        to_create.append((cand, clean_opts))
-
-    batch = uuid.uuid4().hex[:8] if len(to_create) > 1 else ""
-    job_ids: list[int] = []
-    for cand, clean_opts in to_create:
-        child_id = db.create(
-            "single",
-            source,
-            clean_opts,
-            batch=batch,
-            parent=parent_job_id,
-            title=str(cand.get("title") or "")[:200],
-        )
-        db.mark_clip_candidate_queued(int(cand["id"]), child_id)
-        job_ids.append(child_id)
-
-    return {
-        "parent_job_id": parent_job_id,
-        "job_ids": job_ids,
-        "batch": batch,
-        "skipped": skipped,
-    }
+    return jobs_service.render_clip_candidates(
+        parent_job_id,
+        candidate_ids,
+        overrides=overrides,
+        allowed_kinds=("viral_clips", "analyze"),
+    )
 
 
 def _tool_list_library(args: dict[str, Any]) -> dict[str, Any]:
-    limit_raw = args.get("limit", 50)
-    try:
-        limit = max(1, min(200, int(limit_raw)))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("limit phải là số nguyên") from exc
+    limit = max(1, min(200, _parse_int(args.get("limit", 50), "limit")))
 
     out_root = _out_root()
     items: list[dict[str, Any]] = []
@@ -322,20 +242,13 @@ def _tool_list_library(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_export_pack(args: dict[str, Any]) -> dict[str, Any]:
     if "post_id" not in args:
         raise ValueError("Thiếu post_id")
-    try:
-        post_id = int(args["post_id"])
-    except (TypeError, ValueError) as exc:
-        raise ValueError("post_id phải là số nguyên") from exc
+    post_id = _parse_int(args["post_id"], "post_id")
     pack = publish_service.build_export_pack(post_id)
     return {"post_id": post_id, "export_path": str(pack)}
 
 
 def _tool_ai_usage(args: dict[str, Any]) -> dict[str, Any]:
-    days_raw = args.get("days", 30)
-    try:
-        days = int(days_raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("days phải là số nguyên") from exc
+    days = _parse_int(args.get("days", 30), "days")
     return ai_usage.summarize_usage(days=days)
 
 
@@ -527,6 +440,9 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     if method == "notifications/initialized" or method.startswith("notifications/"):
         return _ok_resp(req_id, {}) if has_id and req_id is not None else None
 
+    if not has_id:
+        return None
+
     if method == "initialize":
         proto = params.get("protocolVersion")
         ver = proto if isinstance(proto, str) and proto.strip() else DEFAULT_PROTOCOL_VERSION
@@ -611,23 +527,49 @@ def serve(in_stream: TextIO | None = None, out_stream: TextIO | None = None) -> 
     src = sys.stdin if in_stream is None else in_stream
     dst = sys.stdout if out_stream is None else out_stream
 
-    for raw_line in src:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError as exc:
-            resp = _err_resp(None, -32700, f"Parse error: {exc}")
+    while True:
+        raw_line = src.readline(MAX_LINE_BYTES + 1)
+        if raw_line == "":
+            break
+        if len(raw_line) > MAX_LINE_BYTES and not raw_line.endswith("\n"):
+            while True:
+                rest = src.readline(65536)
+                if not rest or rest.endswith("\n"):
+                    break
+            resp = _err_resp(None, -32600, f"Invalid Request: line exceeds {MAX_LINE_BYTES} bytes")
+        elif len(raw_line.encode("utf-8")) > MAX_LINE_BYTES:
+            resp = _err_resp(None, -32600, f"Invalid Request: line exceeds {MAX_LINE_BYTES} bytes")
         else:
-            resp = handle_message(msg)
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError as exc:
+                resp = _err_resp(None, -32700, f"Parse error: {exc}")
+            else:
+                resp = handle_message(msg)
         if resp is not None:
-            dst.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            dst.write(redact_all(json.dumps(resp, ensure_ascii=False, default=str)) + "\n")
             dst.flush()
 
 
 def main() -> None:
-    serve()
+    if sys.stdout is not sys.__stdout__ or sys.stdout is sys.stderr:
+        serve()
+        return
+    rpc_fd = os.dup(1)
+    rpc_out = os.fdopen(rpc_fd, "w", encoding="utf-8", buffering=1)
+    saved_stdout = sys.stdout
+    try:
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        serve(sys.stdin, rpc_out)
+    finally:
+        rpc_out.flush()
+        os.dup2(rpc_fd, 1)
+        sys.stdout = saved_stdout
+        rpc_out.close()
 
 
 if __name__ == "__main__":

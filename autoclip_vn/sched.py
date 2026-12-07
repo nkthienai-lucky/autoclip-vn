@@ -260,6 +260,8 @@ class LeaseClient:
         self.db_path = Path(db_path)
         self.budget = budget
         self._local = threading.local()
+        self._conns: list[sqlite3.Connection] = []
+        self._conns_lock = threading.Lock()
         self._cache: tuple[float, Budget] | None = None
         self._cache_lock = threading.Lock()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -282,7 +284,21 @@ class LeaseClient:
                         raise
                     time.sleep(0.1)
             loc.conn, loc.pid = c, os.getpid()
+            with self._conns_lock:
+                self._conns.append(c)
         return loc.conn
+
+    def close(self) -> None:
+        """Đóng toàn bộ kết nối SQLite đã mở bởi LeaseClient này."""
+        with self._conns_lock:
+            conns = self._conns
+            self._conns = []
+        for c in conns:
+            try:
+                c.close()
+            except sqlite3.Error:
+                pass
+        self._local = threading.local()
 
     def _tx(self, fn: Callable[[sqlite3.Connection], object]) -> object:
         c = self._c()

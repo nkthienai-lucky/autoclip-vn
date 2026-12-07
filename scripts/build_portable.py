@@ -14,11 +14,23 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+REQUIRED_FONTS = (
+    "BeVietnamPro-Bold.ttf",
+    "BeVietnamPro-ExtraBold.ttf",
+    "DejaVuSerif.ttf",
+    "DejaVuSerif-Bold.ttf",
+)
+
+
+def _project_version() -> str:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
 
 VALID_TARGETS = ("win-x64", "macos-arm64", "macos-x64", "linux-x64")
 VALID_PROFILES = ("lite", "full")
@@ -180,8 +192,9 @@ exec "$PY_BIN" -m autoclip_vn.cli serve --host 127.0.0.1 --port "$PORT"
 """
 
 
-def _info_plist_text() -> str:
-    return """<?xml version="1.0" encoding="UTF-8"?>
+def _info_plist_text(version: str | None = None) -> str:
+    ver = version or _project_version()
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -198,9 +211,9 @@ def _info_plist_text() -> str:
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
+  <string>{ver}</string>
   <key>CFBundleVersion</key>
-  <string>0.3.0</string>
+  <string>{ver}</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
@@ -265,8 +278,12 @@ def _prepare_bundle_skeleton(bundle_dir: Path, target: str, profile: str) -> Pat
     (res_dir / "assets" / "models" / ".gitkeep").write_text("", encoding="utf-8")
 
     src_fonts = ROOT / "assets" / "fonts"
+    dst_fonts = res_dir / "assets" / "fonts"
     if src_fonts.is_dir():
-        _copy_if_exists(src_fonts, res_dir / "assets" / "fonts")
+        _copy_if_exists(src_fonts, dst_fonts)
+    missing_fonts = [f for f in REQUIRED_FONTS if not (dst_fonts / f).is_file()]
+    if missing_fonts:
+        raise FileNotFoundError(f"Thiếu font bắt buộc trong {dst_fonts}: {', '.join(missing_fonts)}")
 
     src_notebooks = ROOT / "notebooks"
     if src_notebooks.is_dir():

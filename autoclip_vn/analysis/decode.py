@@ -73,21 +73,23 @@ def scan_window(video: Path, start: float, end: float, box: tuple[int, int, int,
                     w, h = float(fw), float(fh)
                 if det_info is None and w > 0 and h > 0:
                     det_info = make_detector(w, h)
+                small = frame
+                if w > 0 and h > 0:
+                    factor = max(1, int(w // 256))
+                    tw, th = max(1, int(w) // factor), max(1, int(h) // factor)
+                    small = (
+                        cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+                        if factor > 1
+                        else frame
+                    )
                 if sd_ok and w > 0 and h > 0:
                     try:
-                        factor = max(1, int(w // 256))
-                        tw, th = max(1, int(w) // factor), max(1, int(h) // factor)
-                        small = (
-                            cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
-                            if factor > 1
-                            else frame
-                        )
                         sd_cuts += sd.process_frame(ft, small)
                     except Exception as e:
                         sd_ok = False
                         _warn(f"Dò chuyển cảnh trong lượt quét lỗi, bỏ nguồn cắt cảnh này: {e!r}")
                 if want_hist:
-                    hists.append(frame_hist(frame))
+                    hists.append(frame_hist(small))
                     times.append(ft)
             if want_face:
                 if ok and det_info is not None:

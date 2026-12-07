@@ -167,6 +167,8 @@ def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
         p = store.get_post(post_id, conn=conn)
         if p is None:
             raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        if p["status"] == "publishing":
+            raise PublishConflictError(f"Bài đăng #{post_id} đang được đăng, không thể duyệt lại")
         if p["status"] == "canceled":
             raise ValueError("Bài đăng đã bị huỷ.")
         if not copyright_ack:
@@ -182,7 +184,8 @@ def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
             status=next_status,
             error="",
         )
-        assert out is not None
+        if out is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
         webhooks.enqueue_event("post.approved", webhooks.build_post_data(out), conn=conn, now=now)
     try:
         from ..integrations import integration_manager
@@ -193,17 +196,27 @@ def approve_post(post_id: int, *, copyright_ack: bool) -> dict:
     return out
 
 
-def schedule_post(post_id: int, scheduled_at: str | float | int | None) -> dict:
-    p = _require_post(post_id)
+def _apply_schedule(conn, p: dict, scheduled_at: str | float | int | None) -> dict:
+    if p["status"] == "publishing":
+        raise PublishConflictError(f"Bài đăng #{p['id']} đang được đăng, không thể hẹn lịch")
     if p["status"] in ("published", "canceled"):
         raise ValueError(f"Không thể hẹn lịch bài ở trạng thái '{p['status']}'")
     ts = parse_schedule(scheduled_at)
     next_status = p["status"]
     if p.get("approved_at") is not None and p.get("copyright_ack"):
         next_status = "scheduled" if ts is not None else "approved"
-    out = store.update_post(post_id, scheduled_at=ts, status=next_status)
-    assert out is not None
+    out = store.update_post(p["id"], conn=conn, scheduled_at=ts, status=next_status)
+    if out is None:
+        raise ValueError(f"Không tìm thấy bài đăng #{p['id']}")
     return out
+
+
+def schedule_post(post_id: int, scheduled_at: str | float | int | None) -> dict:
+    with db.transaction() as conn:
+        p = store.get_post(post_id, conn=conn)
+        if p is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        return _apply_schedule(conn, p, scheduled_at)
 
 
 def update_post_fields(
@@ -216,7 +229,6 @@ def update_post_fields(
     category_id: str | None = None,
     privacy_status: str | None = None,
 ) -> dict:
-    p = _require_post(post_id)
     patch: dict = {}
     if title is not None:
         patch["title"] = title.strip()[:200]
@@ -231,13 +243,20 @@ def update_post_fields(
         if priv not in VALID_PRIVACY_STATUSES:
             raise ValueError(f"privacy_status phải thuộc {VALID_PRIVACY_STATUSES}")
         patch["privacy_status"] = priv
-    if patch:
-        updated = store.update_post(post_id, **patch)
-        assert updated is not None
-        p = updated
-    if scheduled_at is not ...:
-        p = schedule_post(post_id, scheduled_at)
-    return p
+    with db.transaction() as conn:
+        p = store.get_post(post_id, conn=conn)
+        if p is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        if p["status"] == "publishing":
+            raise PublishConflictError(f"Bài đăng #{post_id} đang được đăng, không thể chỉnh sửa")
+        if patch:
+            updated = store.update_post(post_id, conn=conn, **patch)
+            if updated is None:
+                raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+            p = updated
+        if scheduled_at is not ...:
+            p = _apply_schedule(conn, p, scheduled_at)
+        return p
 
 
 def build_export_pack(post_id: int) -> Path:
@@ -376,7 +395,8 @@ def publish_post(
             error="",
             **update_fields,
         )
-        assert out is not None
+        if out is None:
+            raise PublishError(f"Bài đăng #{post_id} không còn tồn tại trong cơ sở dữ liệu")
         webhooks.enqueue_event("post.published", webhooks.build_post_data(out), conn=conn, now=pub_ts)
     try:
         from ..integrations import integration_manager
@@ -388,13 +408,25 @@ def publish_post(
 
 
 def cancel_post(post_id: int) -> dict:
-    p = _require_post(post_id)
-    if p["status"] == "published":
-        raise ValueError("Bài đã đăng, không thể huỷ")
-    out = store.update_post(post_id, status="canceled")
-    assert out is not None
-    return out
+    with db.transaction() as conn:
+        p = store.get_post(post_id, conn=conn)
+        if p is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        if p["status"] == "publishing":
+            raise PublishConflictError(f"Bài đăng #{post_id} đang được đăng, không thể huỷ")
+        if p["status"] == "published":
+            raise ValueError("Bài đã đăng, không thể huỷ")
+        out = store.update_post(post_id, conn=conn, status="canceled")
+        if out is None:
+            raise ValueError(f"Không tìm thấy bài đăng #{post_id}")
+        return out
 
 
 def delete_post(post_id: int) -> bool:
-    return store.delete_post(post_id)
+    with db.transaction() as conn:
+        p = store.get_post(post_id, conn=conn)
+        if p is None:
+            return False
+        if p["status"] == "publishing":
+            raise PublishConflictError(f"Bài đăng #{post_id} đang được đăng, không thể xoá")
+        return store.delete_post(post_id, conn=conn)

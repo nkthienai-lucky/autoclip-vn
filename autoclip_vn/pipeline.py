@@ -91,7 +91,9 @@ SCAN_STEP = 0.1
 
 def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
                prefix: str = "c", single_pass: bool = False,
-               multi_layout: str = "stack") -> tuple[list[Clip], list[dict]]:
+               multi_layout: str = "stack", aspect_ratio: str = "9:16") -> tuple[list[Clip], list[dict]]:
+    from . import aspects
+
     if single_pass:
         from .analysis.decode import scan_window
 
@@ -104,7 +106,8 @@ def plan_clips(video: Path, window: Window, box=None, offset: float = 0.0,
         fw, fh = sampler.w, sampler.h
     bw, bh = (box[2], box[3]) if box else (fw, fh)
     aspect = bw / bh
-    crop_frac = min(1.0, (bh * 9 / 16) / bw)  # bề rộng khung fill so với vùng hình
+    asp = aspects.ASPECTS.get(aspect_ratio) or aspects.ASPECTS["9:16"]
+    crop_frac = min(1.0, (bh * (asp.w / asp.h)) / bw)  # bề rộng khung fill so với vùng hình
     clips, debug = [], []
     t = offset
     try:
@@ -195,17 +198,30 @@ def _source_store(video_path: Path):
         return None
 
 
-def _replan_cached(store, fp: str, video_path: Path, w: Window, box, prefix: str) -> list[Clip]:
+def _replan_cached(store, fp: str, video_path: Path, w: Window, box, prefix: str,
+                   multi_layout: str = "stack", aspect_ratio: str = "9:16") -> list[Clip]:
     """Cắt cảnh + mặt cho một cửa sổ qua Store (khoá như engine `shots_faces`, offset 0 rồi dời sau): kéo lại
     điểm vào/ra cũ thì không tính lại."""
+    import inspect
+
     from .analysis.faces import FACE_VERSION
     from .engine import f3
 
     inputs = {"start": f3(w.start), "end": f3(w.end), "box": list(box) if box else None,
-              "face_version": FACE_VERSION, "single_pass": False, "offset": f3(0.0), "prefix": prefix}
+              "face_version": FACE_VERSION, "single_pass": False, "prefix": prefix}
+    if multi_layout != "stack":
+        inputs["multi_layout"] = multi_layout
+    if aspect_ratio != "9:16":
+        inputs["aspect"] = aspect_ratio
 
     def build(tmp: Path) -> None:
-        clips, dbg = plan_clips(video_path, w, box, offset=0.0, prefix=prefix)
+        kw = {}
+        sig = inspect.signature(plan_clips).parameters
+        if "multi_layout" in sig:
+            kw["multi_layout"] = multi_layout
+        if "aspect_ratio" in sig:
+            kw["aspect_ratio"] = aspect_ratio
+        clips, dbg = plan_clips(video_path, w, box, offset=0.0, prefix=prefix, **kw)
         tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
                                   ensure_ascii=False), encoding="utf-8")
 
@@ -374,9 +390,14 @@ def _rerender(out_dir: Path, edits: dict, on_plan: Callable[[bytes], None] | Non
         info = video_info(video_path)
         src_w, src_h = info["width"], info["height"]
         json3 = sorted(video_path.parent.glob("subs*.json3"))
+        old_aspect = aspects.for_size(old.width, old.height).ratio
+        old_multi = getattr(old, "multi_layout", "stack") or "stack"
         applied = editing.apply_edits(
             old, edits, src_dur=info["duration"],
-            replan=lambda w, offset, prefix: _replan_cached(store, fp, video_path, w, old.content_box, prefix),
+            replan=lambda w, offset, prefix: _replan_cached(
+                store, fp, video_path, w, old.content_box, prefix,
+                multi_layout=old_multi, aspect_ratio=old_aspect,
+            ),
             regen_words=lambda w: _regen_words(video_path, out_dir, json3, w))
         plan = applied.plan
         for msg in applied.warnings:

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import ai_usage
 from .config import LLMConfig
+from .webhooks.security import redact_all
 
 SYSTEM = """Bạn là biên tập viên một kênh TikTok âm nhạc - showbiz Việt Nam.
 Mỗi video là 1-2 đoạn hay nhất của một bài hát, mở đầu bằng một THẺ HOOK chữ in hoa hiện 5 giây.
@@ -200,5 +201,7 @@ def write_copy(cfg: LLMConfig, title: str, uploader: str, segments: list[dict], 
                 error=f"{type(e).__name__}: {e}",
             )
     res = fallback_copy(title, uploader, labels)
-    res.source = f"fallback ({type(last).__name__}: {str(last)[:120]})"
+    extra = [cfg.api_key] if cfg.api_key else ()
+    err_msg = redact_all(str(last), extra=extra)[:120]
+    res.source = f"fallback ({type(last).__name__}: {err_msg})"
     return res

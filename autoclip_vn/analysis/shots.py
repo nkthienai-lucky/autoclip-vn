@@ -136,7 +136,9 @@ def frame_hist(frame):
     """Histogram HSV 8x8x8 của khung đã thu nhỏ (dùng chung cho quét 1 lượt)."""
     import cv2
 
-    small = cv2.resize(frame, (128, 72), interpolation=cv2.INTER_AREA)
+    small = frame if (frame.shape[1] == 128 and frame.shape[0] == 72) else cv2.resize(
+        frame, (128, 72), interpolation=cv2.INTER_AREA
+    )
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     h = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
     return cv2.normalize(h, h).flatten()
@@ -206,20 +208,22 @@ def detect_shots(video: Path, start: float, end: float,
                 if w <= 0 or h <= 0:
                     fh, fw = frame.shape[:2]
                     w, h = float(fw), float(fh)
+                small = frame
+                if w > 0 and h > 0:
+                    factor = max(1, int(w // 256))
+                    tw, th = max(1, int(w) // factor), max(1, int(h) // factor)
+                    small = (
+                        cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+                        if factor > 1
+                        else frame
+                    )
                 if sd_ok and w > 0 and h > 0:
                     try:
-                        factor = max(1, int(w // 256))
-                        tw, th = max(1, int(w) // factor), max(1, int(h) // factor)
-                        small = (
-                            cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
-                            if factor > 1
-                            else frame
-                        )
                         sd_cuts.extend(sd.process_frame(t, small))
                     except Exception:
                         sd_ok = False
                 if idx % step == 0:
-                    hists.append(frame_hist(frame))
+                    hists.append(frame_hist(small))
                     times.append(t)
             idx += 1
     finally:

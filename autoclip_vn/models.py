@@ -5,9 +5,9 @@ Mọi thời gian tính bằng giây (float). Toạ độ crop chuẩn hoá 0..1
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class SourceInfo(BaseModel):
@@ -157,7 +157,10 @@ class EditPlan(BaseModel):
     fps: int = 30
     layout: Literal["fill", "stack"] = "fill"
     style: CaptionStyle = "classic"
+    brand_kit_id: str = ""
     brand_kit_fp: str = ""
+    brand_kit: Any | None = None
+    multi_layout: str = "stack"
     segments: list[Segment]
     hook_card: HookCard | None = None
     brand: Brand = Brand()
@@ -170,6 +173,15 @@ class EditPlan(BaseModel):
     caption: str = ""
     hashtags: list[str] = []
     loudness_lufs: float = -14.0
+
+    @field_validator("brand_kit", mode="before")
+    @classmethod
+    def _coerce_brand_kit(cls, v: Any) -> Any:
+        if v is None:
+            return None
+        from .brand_kit import BrandKit
+
+        return v if isinstance(v, BrandKit) else BrandKit.model_validate(v)
 
     @property
     def duration(self) -> float:

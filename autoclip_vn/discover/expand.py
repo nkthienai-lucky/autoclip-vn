@@ -89,7 +89,7 @@ def offline_keywords(topic: str, n: int = MAX_KEYWORDS, content_type: str = "mus
     for suf in suffixes:
         if len(out) >= n:
             break
-        if suf not in low:
+        if _fold(suf) not in low:
             out.append(f"{topic} {suf}")
     return out[:max(1, n)]
 

@@ -50,6 +50,19 @@ class BrandKit(BaseModel):
             return "Be Vietnam Pro"
         return s
 
+    def font_family_ass(self) -> str:
+        """Tên font chuẩn hoá cho libass (khớp family trong TTF)."""
+        return font_family_ass(self.font_family)
+
+
+def font_family_ass(font_family: str | BrandKit) -> str:
+    """Chuẩn hoá tên font sang family name thật trong TTF cho libass."""
+    raw = font_family.font_family if isinstance(font_family, BrandKit) else font_family
+    s = (raw or "").strip() or "Be Vietnam Pro"
+    if s in ("Be Vietnam Pro Bold", "DejaVu Sans"):
+        return "Be Vietnam Pro"
+    return s
+
 
 def hex_to_ass_bgr(hex_rgb: str, alpha: int = 0) -> str:
     """Chuyển #RRGGBB -> chuỗi màu ASS &HAABBGGRR&."""

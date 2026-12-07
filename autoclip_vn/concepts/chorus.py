@@ -133,13 +133,21 @@ def _words_for(ctx: Ctx, src, window: Window, opts: Options) -> tuple[list[Word]
             return words, sub_src, True
     console.print("[cyan]Nhận lời[/] (theo Cài đặt: local hoặc API)…")
 
-    def wav() -> Path:
-        p = ctx.work / f"win_{window.start:.2f}_{window.end:.2f}.wav"
-        if not p.exists():
-            extract_wav(Path(src.video_path), p, sr=16000, start=window.start, duration=window.duration)
-        return p
+    win_wav = ctx.work / f"win_{window.start:.2f}_{window.end:.2f}.wav"
+    created_wav = False
 
-    words, hit = engine.whisper_cached(ctx, window, wav, opts.whisper_model, _subs_fp(src), "mix")
+    def wav() -> Path:
+        nonlocal created_wav
+        if not win_wav.exists():
+            extract_wav(Path(src.video_path), win_wav, sr=16000, start=window.start, duration=window.duration)
+            created_wav = True
+        return win_wav
+
+    try:
+        words, hit = engine.whisper_cached(ctx, window, wav, opts.whisper_model, _subs_fp(src), "mix")
+    finally:
+        if created_wav:
+            win_wav.unlink(missing_ok=True)
     return words, ("whisper" if words else "none"), hit
 
 
@@ -175,7 +183,7 @@ def lyrics_res(ctx: Ctx) -> Res:
     sub_p, _ = _effective_sub(opts, src)
     sub_str = str(sub_p) if sub_p is not None else None
     return engine.lyrics_res(ctx, ctx.results["pick_window"], opts.whisper_model, opts.lyrics, sub_str,
-                             "mix", engine.file_fp(sub_p) if sub_p is not None else "")
+                             "mix", _subs_fp(src))
 
 
 def copy_stage(ctx: Ctx) -> dict:
@@ -252,7 +260,16 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
             segments.append(Segment(id=f"s{j + 1}", window=w, title=st.title, subtitle=st.subtitle, clips=clips,
                                     start=round(t, 3)))
             t += w.duration
-        brand = Brand(name=opts.brand, tagline=opts.tagline, collection=opts.collection)
+        kit_id_opt = (getattr(opts, "brand_kit_id", "") or "").strip()
+        kit = resolve_brand_kit(kit_id=kit_id_opt or None)
+        brand_name = opts.brand
+        brand_tagline = opts.tagline
+        if kit is not None:
+            if (not (brand_name or "").strip() or brand_name == "TÊN KÊNH") and kit.channel_name:
+                brand_name = kit.channel_name
+            if (not (brand_tagline or "").strip() or brand_tagline == "ÂM NHẠC • SHOWBIZ • CONCERT") and kit.tagline:
+                brand_tagline = kit.tagline
+        brand = Brand(name=brand_name, tagline=brand_tagline, collection=opts.collection)
         card = HookCard(dark=copy.card_dark, highlight=copy.card_highlight, end=min(opts.hook_seconds, t * 0.4))
         burn_lang = tr_sub.get("burn_lang") or ""
         tracks = tr_sub.get("tracks") or {}
@@ -265,22 +282,33 @@ def subtitles_gfx_stage(ctx: Ctx) -> dict:
         aspect_ratio = opts.aspect if opts.aspect in aspects.ASPECTS else "9:16"
         asp = aspects.get(aspect_ratio)
         plan_layout = aspects.resolve_layout(asp, sf["layout"])
-        plan_style = opts.style if opts.style in CAPTION_STYLES else "modern"
-        bk_fp = brand_kit_fp(resolve_brand_kit(kit_id=opts.brand_kit_id or None))
+        effective_style = opts.style if opts.style in CAPTION_STYLES else "modern"
+        if kit is not None and opts.style == "classic" and (kit_id_opt or kit.caption_style != "classic"):
+            effective_style = kit.caption_style
+        bk_fp = brand_kit_fp(kit)
+        extra_plan: dict = {}
+        plan_fields = getattr(EditPlan, "model_fields", {})
+        if "brand_kit_id" in plan_fields:
+            extra_plan["brand_kit_id"] = kit.id if kit else ""
+        if "brand_kit" in plan_fields:
+            extra_plan["brand_kit"] = kit
+        if "multi_layout" in plan_fields:
+            extra_plan["multi_layout"] = getattr(opts, "multi_layout", "stack")
         plan = EditPlan(
             source_path=src.video_path, content_box=src.content_box,
             width=asp.w, height=asp.h, layout=plan_layout,
-            style=plan_style, brand_kit_fp=bk_fp,
+            style=effective_style, brand_kit_fp=bk_fp,
             segments=segments, hook_card=card, brand=brand, lines=ly["lines"],
             words=ly.get("words") or [], downbeats=dbs,
             lyrics_source=ly["lyrics_source"], tracks=tracks, burn_lang=burn_lang,
             caption=copy.caption, hashtags=copy.hashtags,
+            **extra_plan,
         )
         out_dir = _out_dir(opts, src, windows)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         warns = list(tr_sub.get("warnings") or [])
-        ass = write_ass(plan, out_dir / "subs.ass", lang=burn_lang or None, warnings=warns)
+        ass = write_ass(plan, out_dir / "subs.ass", lang=burn_lang or None, warnings=warns, brand_kit=kit)
         sub_tracks = subtrans.write_sidecars(plan, out_dir) if tracks else []
         modes = tr_sub.get("modes") or {}
         for item in sub_tracks:
@@ -321,19 +349,37 @@ def render_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
     g = ctx.results["subtitles_gfx"]
     plan, out_dir, card = g["plan"], g["out_dir"], g["card"]
+    chunked = render is _REAL_RENDER and ctx.store is not None and bool(ctx.source_fp)
     with trace.current().stage("10_render"):
         console.print(f"[cyan]Render[/] {len(plan.clips)} shot, {plan.duration:.1f}s…")
         video = _render_video(ctx, plan, src.width, src.height, g["ass"], out_dir / "video.mp4", g["gfx"],
                               out_dir / "gfx")
         extract_cover(video, min(2.0, card.end / 2), out_dir / "cover.jpg")
-    return {"video": video}
+    return {"video": video, "chunked": chunked}
 
 
 def audio_final_stage(ctx: Ctx) -> dict:
     src = ctx.results["audio_analysis"].source
     g = ctx.results["subtitles_gfx"]
-    video = ctx.results["render"]["video"]
-    return _audio_opts.run_audio_final(ctx, video, target=g["plan"].loudness_lufs, seed=src.fp or src.title)
+    render_res = ctx.results["render"]
+    video = render_res["video"]
+    target = g["plan"].loudness_lufs
+    ap = _audio_opts.resolve(ctx.opts)
+    vo = ctx.results.get("voiceover") or {}
+    has_mix = ap.music or vo.get("wav") is not None
+    if render_res.get("chunked") and not has_mix:
+        # render_chunks.render_incremental đã chuẩn hoá loudness 2-pass; bỏ lượt audiomix.finalize thừa lần 3.
+        with trace.current().stage("audio_final"):
+            return {
+                "video": video,
+                "report": {"lufs": target, "true_peak": -1.5, "passes": 2, "warnings": [], "music": None, "voice": None},
+                "warnings": list(vo.get("warnings") or []),
+                "music": None,
+                "voiceover": None,
+                "disclosure": None,
+                "loudness": {"lufs": target, "true_peak": -1.5, "passes": 2},
+            }
+    return _audio_opts.run_audio_final(ctx, video, target=target, seed=src.fp or src.title)
 
 
 def qa_stage(ctx: Ctx) -> dict:

@@ -159,17 +159,32 @@ def list_discoveries(limit: int = 50) -> list[dict]:
     db = _db()
     with db._lock:
         c = db.conn()
-        rows = c.execute("SELECT * FROM discoveries ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        out: list[dict] = []
-        for r in rows:
+        rows = c.execute(
+            "SELECT d.*, c.status AS cand_status, COUNT(c.id) AS cand_count "
+            "FROM (SELECT * FROM discoveries ORDER BY id DESC LIMIT ?) d "
+            "LEFT JOIN candidates c ON c.discovery_id = d.id "
+            "GROUP BY d.id, c.status "
+            "ORDER BY d.id DESC",
+            (limit,),
+        ).fetchall()
+    by_id: dict[int, dict] = {}
+    order: list[int] = []
+    for r in rows:
+        did = int(r["id"])
+        if did not in by_id:
             d = _disc_row(r)
-            counts = c.execute(
-                "SELECT status, COUNT(*) AS n FROM candidates WHERE discovery_id=? GROUP BY status",
-                (d["id"],),
-            ).fetchall()
-            d["counts"] = {x["status"]: int(x["n"]) for x in counts}
-            out.append(d)
-        return out
+            d.pop("cand_status", None)
+            d.pop("cand_count", None)
+            d["counts"] = {}
+            d["total"] = 0
+            by_id[did] = d
+            order.append(did)
+        st = r["cand_status"]
+        cnt = int(r["cand_count"] or 0)
+        if st is not None and cnt > 0:
+            by_id[did]["counts"][str(st)] = cnt
+            by_id[did]["total"] += cnt
+    return [by_id[did] for did in order]
 
 
 def set_status(did: int, candidate_ids: list[int], status: Status, reason: str = "") -> int:

@@ -113,12 +113,12 @@ def test_split_filter_strings_and_style_eq():
     assert "vstack=inputs=2" in fc_span
     assert "eq=contrast=1.05:saturation=1.12" in fc_span
 
-    # 4:5 (1080x1350): half_h = 674 -> pad=1080:1350:0:0.
+    # 4:5 (1080x1350, H/W = 1.25 < 1.5): fallback không vstack để tránh lặp khung.
     p45 = _make_plan(split_crop, width=1080, height=1350, layout="fill")
     cmd_45 = render.build_command(p45, 1920, 1080, None, Path("/tmp/o45.mp4"),
                                   aspect=aspects.get("4:5"), with_audio=False, venc=["-c:v", "libx264"])
     fc_45 = cmd_45[cmd_45.index("-filter_complex") + 1]
-    assert "vstack=inputs=2,pad=1080:1350:0:0" in fc_45
+    assert "vstack" not in fc_45
 
     # Fallback 16:9 (W >= H) -> không vstack, crop quanh cx_mid = 0.5.
     p169 = _make_plan(split_crop, width=1920, height=1080, layout="fill")

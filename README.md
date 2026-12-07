@@ -199,13 +199,23 @@ uv run autoclip-vn publish export-pack 1   # tạo publish_pack_1.zip (video, co
 | Render | `render.py` | ffmpeg filter_complex, loudnorm |
 | QA | `qa.py` | blackdetect, silencedetect, ebur128 |
 
-Mọi kết quả phân tích được cache trong `work/<id>/index.json`.
+## Tính năng mới trong v0.4.0
+
+- **Viral Clips 1→N (`viral_clips`)**: tự động phân tích video dài / podcast (kết hợp heatmap, RMS & transcript) để trích xuất nhiều clip viral kèm điểm `virality / hook / story`, hỗ trợ duyệt chọn (`review_before_render`) trước khi render các job `single`.
+- **8 Caption Presets & Brand Kit**: hỗ trợ 8 kiểu phụ đề (`classic`, `modern`, `hormozi`, `box_highlight`, `podcast_clean`, `mrbeast_pop`, `minimal_cinema`, `karaoke_neon`) và bộ Brand Kit tuỳ biến bảng màu, font (`Be Vietnam Pro` / `DejaVu Serif`), `font_scale`, `y_offset_pct` qua `/api/brand-kits`.
+- **Split-Screen 2 người (`multi_layout`)**: chia khung dọc trên/dưới (`split` / `auto` / `stack` / `follow`) khi có 2 diễn giả tách rõ trong khung hình.
+- **MCP Server (`autoclip-vn mcp`)**: `autoclip_vn.mcp_server` cung cấp công cụ cho AI Agent tạo job, kiểm tra tiến độ và thao tác thư viện qua giao thức MCP.
+- **Chẩn đoán môi trường (`doctor`)**: `autoclip-vn doctor` và `GET /api/doctor` kiểm tra Python, FFmpeg/libass, `yt-dlp`, ONNX/models, ổ đĩa và tích hợp.
+- **Theo dõi chi phí AI (`GET /api/usage/ai`)**: ghi nhận token, độ trễ và ước tính chi phí USD cho LLM / STT API.
+- **Webhooks (`/api/webhooks`)**: gửi sự kiện job hoàn tất/lỗi tới webhook ngoài (có chữ ký HMAC và chặn SSRF).
+
+Mọi kết quả phân tích, cắt cảnh/mặt, lời và khối video được cache theo nội dung trong `work/.store` (tự động nhập cache cũ `work/<id>/index.json` nếu có).
 
 ## Giới hạn hiện tại
 
-- Nhận lời bằng Whisper trên giọng hát có độ chính xác thấp; ưu tiên phụ đề YouTube nếu có.
+- Nhận lời bằng Whisper trên giọng hát có độ chính xác thấp; ưu tiên phụ đề YouTube hoặc `.srt`/`.vtt` tải lên nếu có.
 - Phát hiện điệp khúc là heuristic (ma trận tự tương đồng); sẽ thay bằng SongFormer / beat_this.
-- Crop tĩnh theo từng shot (chưa bám mặt mượt trong shot).
+- Bám mặt mượt theo keyframe nội suy (`Crop.keys`) và hỗ trợ chia đôi màn hình 2 diễn giả (`split`), tuy nhiên video chuyển động quá nhanh hoặc nhiều hơn 2 người vẫn rơi về chế độ khung rộng (`multi`).
 - Bản quyền: clip từ MV chính thức có thể bị Content ID; hãy dùng nguồn bạn có quyền.
 
 Font Be Vietnam Pro: SIL Open Font License (`assets/fonts/OFL.txt`).

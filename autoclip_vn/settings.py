@@ -120,6 +120,10 @@ def _check_value(spec: tuple, v: Any) -> Any:
         v = v.strip() if kind in ("url", "sheets_url") else v
         if kind in ("url", "sheets_url") and v and not v.lower().startswith(("http://", "https://")):
             raise ValueError("URL phải bắt đầu bằng http:// hoặc https://")
+        if kind == "url" and v:
+            from .webhooks.ssrf import validate_webhook_url
+
+            validate_webhook_url(v, max_length=arg, block_private=False)
         if kind == "sheets_url" and v:
             from urllib.parse import urlparse
 

@@ -461,25 +461,43 @@ def transcribe_long_audio(
         cdir.mkdir(parents=True, exist_ok=True)
         offset = 0.0
         idx = 0
-        while offset < duration - 0.05:
-            dur = min(chunk_len, duration - offset)
-            chunk_mp3 = cdir / f"chunk_{idx:03d}_{int(round(offset))}_{int(round(dur))}.mp3"
-            if not chunk_mp3.is_file() or chunk_mp3.stat().st_size == 0:
-                cmd = [
-                    "ffmpeg", "-y", "-v", "error",
-                    "-ss", f"{offset:.3f}", "-t", f"{dur:.3f}",
-                    "-i", str(media_path), "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
-                    "-f", "mp3",
-                ]
-                atomic_replace(chunk_mp3, lambda tmp, c=cmd: run([*c, str(tmp)]))
+        try:
+            while offset < duration - 0.05:
+                dur = min(chunk_len, duration - offset)
+                chunk_mp3 = cdir / f"chunk_{idx:03d}_{int(round(offset))}_{int(round(dur))}.mp3"
+                if not chunk_mp3.is_file() or chunk_mp3.stat().st_size == 0:
+                    cmd = [
+                        "ffmpeg", "-y", "-v", "error",
+                        "-ss", f"{offset:.3f}", "-t", f"{dur:.3f}",
+                        "-i", str(media_path), "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+                        "-f", "mp3",
+                    ]
+                    atomic_replace(chunk_mp3, lambda tmp, c=cmd: run([*c, str(tmp)]))
+                try:
+                    ws = transcribe_words(chunk_mp3)
+                    for w in ws:
+                        all_words.append(Word(w=w.w, start=round(w.start + offset, 3), end=round(w.end + offset, 3)))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[lyrics] Bỏ qua khúc {idx} ({offset:.0f}s): {e}", flush=True)
+                finally:
+                    chunk_mp3.unlink(missing_ok=True)
+                offset += dur
+                idx += 1
+        finally:
+            for leftover in cdir.glob("chunk_*.mp3"):
+                leftover.unlink(missing_ok=True)
+            locks_dir = cdir / ".locks"
+            if locks_dir.is_dir():
+                for lf in locks_dir.glob("chunk_*.mp3.lock"):
+                    lf.unlink(missing_ok=True)
+                try:
+                    locks_dir.rmdir()
+                except OSError:
+                    pass
             try:
-                ws = transcribe_words(chunk_mp3)
-                for w in ws:
-                    all_words.append(Word(w=w.w, start=round(w.start + offset, 3), end=round(w.end + offset, 3)))
-            except Exception as e:  # noqa: BLE001
-                print(f"[lyrics] Bỏ qua khúc {idx} ({offset:.0f}s): {e}", flush=True)
-            offset += dur
-            idx += 1
+                cdir.rmdir()
+            except OSError:
+                pass
 
     if work_dir is not None:
         _run_chunks(Path(work_dir) / "stt_chunks")

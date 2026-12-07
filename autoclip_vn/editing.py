@@ -307,9 +307,17 @@ def apply_edits(plan: EditPlan, edits: dict, *, src_dur: float,
             from .brand_kit import brand_kit_fp, resolve_brand_kit
 
             kit = resolve_brand_kit(kit_id=bk_id)
-            plan.brand_kit_fp = brand_kit_fp(kit) if kit is not None else ""
+            if kit is None:
+                raise EditError(f"Không tìm thấy Brand Kit: {bk_id}")
+            plan.brand_kit = kit
+            plan.brand_kit_id = kit.id
+            plan.brand_kit_fp = brand_kit_fp(kit)
+            if "style" not in edits and plan.style == "classic":
+                plan.style = kit.caption_style
         else:
-            plan.brand_kit_fp = ""
+            plan.brand_kit = None
+            plan.brand_kit_id = ""
+            plan.brand_kit_fp = "none"
     if "caption" in edits:
         plan.caption = edits["caption"]
     if "hashtags" in edits:

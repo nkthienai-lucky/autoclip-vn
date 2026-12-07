@@ -235,23 +235,32 @@ def plan_clips_cached(ctx: Ctx, video: Path, window: Window, box, offset: float 
     from .pipeline import plan_clips
 
     multi_layout = (getattr(ctx.opts, "multi_layout", "stack") or "stack") if ctx.opts is not None else "stack"
+    aspect_ratio = (getattr(ctx.opts, "aspect", "9:16") or "9:16") if ctx.opts is not None else "9:16"
     inputs = {"start": f3(window.start), "end": f3(window.end), "box": list(box) if box else None,
-              "face_version": FACE_VERSION, "single_pass": ctx.single_pass, "offset": f3(offset), "prefix": prefix}
+              "face_version": FACE_VERSION, "single_pass": ctx.single_pass, "prefix": prefix}
     if multi_layout != "stack":
         inputs["multi_layout"] = multi_layout
+    if aspect_ratio != "9:16":
+        inputs["aspect"] = aspect_ratio
 
     def build(tmp: Path) -> bool:
         kw = {}
-        if "multi_layout" in inspect.signature(plan_clips).parameters:
+        sig = inspect.signature(plan_clips).parameters
+        if "multi_layout" in sig:
             kw["multi_layout"] = multi_layout
-        clips, dbg = plan_clips(video, window, box, offset=offset, prefix=prefix, single_pass=ctx.single_pass, **kw)
+        if "aspect_ratio" in sig:
+            kw["aspect_ratio"] = aspect_ratio
+        clips, dbg = plan_clips(video, window, box, offset=0.0, prefix=prefix, single_pass=ctx.single_pass, **kw)
         tmp.write_text(json.dumps({"clips": [c.model_dump(mode="json") for c in clips], "debug": dbg},
                                   ensure_ascii=False), encoding="utf-8")
         return True
 
     p, hit = cached_build(ctx, "shots_faces", FACE_VERSION, inputs, "shots.json", build)
     data = json.loads(p.read_text(encoding="utf-8"))
-    return [Clip.model_validate(c) for c in data["clips"]], data["debug"], hit
+    clips = [Clip.model_validate(c) for c in data["clips"]]
+    if offset:
+        clips = [c.model_copy(update={"start": round(c.start + offset, 3)}) for c in clips]
+    return clips, data["debug"], hit
 
 
 # ---------- cache theo đoạn: lời ----------

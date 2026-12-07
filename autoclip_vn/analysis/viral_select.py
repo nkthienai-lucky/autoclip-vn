@@ -44,6 +44,22 @@ Chỉ trả về JSON hợp lệ theo đúng cấu trúc:
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", flags=re.S)
 _FENCE_RE = re.compile(r"^```(?:json)?|```$", flags=re.M)
+_ORIG_HTTPX_POST = httpx.post
+
+
+def _safe_score(v: Any, default: float = 0.0) -> float:
+    """Chuyển đổi điểm số từ LLM sang float an toàn, tránh crash khi gặp chuỗi/None/NaN."""
+    if v is None:
+        return default
+    try:
+        val = float(v)
+    except (TypeError, ValueError):
+        return default
+    return val if math.isfinite(val) else default
+
+
+def _fallback_source(tag: str) -> str:
+    return "heatmap" if tag == "fallback_heatmap" else "loudness"
 
 
 class ViralCandidate(BaseModel):
@@ -130,10 +146,41 @@ def _heatmap_bonus(start: float, end: float, heatmap: list[dict]) -> float:
     return round(min(1.0, avg * 1.2), 2)
 
 
+def _sliding_windows(
+    start: float,
+    end: float,
+    title: str = "",
+    *,
+    win_s: float = 300.0,
+    overlap: float = 45.0,
+) -> list[tuple[float, float, str]]:
+    if end <= start:
+        return []
+    if (end - start) <= win_s:
+        return [(round(start, 3), round(end, 3), title)]
+    step = max(1.0, win_s - overlap)
+    windows: list[tuple[float, float, str]] = []
+    cur = start
+    while cur < end:
+        w_end = min(end, cur + win_s)
+        windows.append((round(cur, 3), round(w_end, 3), title))
+        if w_end >= end:
+            break
+        cur += step
+    return windows
+
+
 def _segment_windows(source: SourceInfo, lines: list[LyricLine]) -> list[tuple[float, float, str]]:
-    """Tiền phân đoạn: ưu tiên chapters (15s..480s), không có thì trượt cửa sổ 300s (overlap 45s)."""
+    """Tiền phân đoạn: ưu tiên chapters (cắt nhỏ >480s, yêu cầu độ phủ >=80%), không thì trượt cửa sổ 300s (overlap 45s)."""
     dur = max(0.0, float(source.duration))
-    chapters: list[tuple[float, float, str]] = []
+    if dur <= 0.0:
+        if lines:
+            dur = max(ln.end for ln in lines)
+        else:
+            return []
+
+    chapter_windows: list[tuple[float, float, str]] = []
+    chapter_intervals: list[tuple[float, float]] = []
     for ch in source.chapters or []:
         if not isinstance(ch, dict):
             continue
@@ -142,30 +189,27 @@ def _segment_windows(source: SourceInfo, lines: list[LyricLine]) -> list[tuple[f
             e = min(dur, float(ch["end_time"]))
         except (KeyError, TypeError, ValueError):
             continue
-        if 15.0 <= (e - s) <= 480.0:
-            chapters.append((s, e, str(ch.get("title") or "").strip()))
-    if chapters:
-        return chapters
-
-    if dur <= 0.0:
-        if lines:
-            dur = max(ln.end for ln in lines)
+        if e - s < 15.0:
+            continue
+        title = str(ch.get("title") or "").strip()
+        chapter_intervals.append((s, e))
+        if (e - s) > 480.0:
+            chapter_windows.extend(_sliding_windows(s, e, title, win_s=300.0, overlap=45.0))
         else:
-            return []
-    win_s = 300.0
-    overlap = 45.0
-    step = win_s - overlap
-    if dur <= win_s:
-        return [(0.0, dur, "")]
-    windows: list[tuple[float, float, str]] = []
-    cur = 0.0
-    while cur < dur:
-        end = min(dur, cur + win_s)
-        windows.append((round(cur, 3), round(end, 3), ""))
-        if end >= dur:
-            break
-        cur += step
-    return windows
+            chapter_windows.append((round(s, 3), round(e, 3), title))
+
+    if chapter_windows:
+        merged: list[list[float]] = []
+        for s, e in sorted(chapter_intervals):
+            if merged and s <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        covered = sum(b - a for a, b in merged)
+        if covered >= 0.8 * dur:
+            return chapter_windows
+
+    return _sliding_windows(0.0, dur, "", win_s=300.0, overlap=45.0)
 
 
 def _extract_json_obj(text: str) -> dict[str, Any]:
@@ -208,6 +252,14 @@ def _default_copy_fields(source: SourceInfo, title: str, snippet: str, idx: int)
     }
 
 
+def _normalize_rms_curve(curve: np.ndarray, n_bins: int) -> np.ndarray:
+    hi = float(np.percentile(curve, 98)) if np.any(curve > 0) else 0.0
+    if hi > 1e-9:
+        return np.clip(curve / hi, 0.0, 1.0)
+    m = float(curve.max()) if len(curve) else 0.0
+    return curve / m if m > 1e-9 else np.zeros(n_bins, dtype=np.float32)
+
+
 def _rms_curve(
     source: SourceInfo,
     n_bins: int,
@@ -217,7 +269,7 @@ def _rms_curve(
     audio_path: Path | None = None,
     precomputed_energy: list[float] | None = None,
 ) -> np.ndarray:
-    """Tính đường cong RMS chuẩn hoá 0..1 theo bước dt giây."""
+    """Tính đường cong RMS chuẩn hoá 0..1 theo bước dt giây (stream O(1) RAM)."""
     if precomputed_energy:
         arr = np.asarray(precomputed_energy, dtype=np.float32)
         if len(arr) > 0:
@@ -238,42 +290,87 @@ def _rms_curve(
     for media_p in candidates:
         if not media_p.is_file():
             continue
-        samples: np.ndarray | None = None
-        sr = 8000
         if media_p.suffix.lower() in (".wav", ".flac", ".ogg"):
             try:
                 import soundfile as sf
 
-                y, file_sr = sf.read(str(media_p), dtype="float32")
-                if y.ndim > 1:
-                    y = y.mean(axis=1)
-                samples, sr = y, int(file_sr)
+                with sf.SoundFile(str(media_p)) as f:
+                    hop = max(1, int(round(int(f.samplerate) * dt)))
+                    curve = np.zeros(n_bins, dtype=np.float32)
+                    got = False
+                    for b in range(n_bins):
+                        blk = f.read(frames=hop, dtype="float32", always_2d=True)
+                        if len(blk) == 0:
+                            break
+                        got = True
+                        mono = blk.mean(axis=1) if blk.shape[1] > 1 else blk[:, 0]
+                        curve[b] = float(np.sqrt(np.mean(np.square(mono, dtype=np.float64))))
+                if got:
+                    return _normalize_rms_curve(curve, n_bins)
             except Exception:  # noqa: BLE001
-                samples = None
-        if samples is None:
-            try:
-                proc = subprocess.run(
-                    ["ffmpeg", "-v", "error", "-i", str(media_p), "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
-                    capture_output=True,
-                    timeout=60,
-                )
-                if proc.returncode == 0 and proc.stdout:
-                    samples = np.frombuffer(proc.stdout, dtype=np.float32)
-                    sr = 8000
-            except Exception:  # noqa: BLE001
-                samples = None
-        if samples is not None and len(samples) > 0:
-            hop = max(1, int(round(sr * dt)))
-            curve = np.zeros(n_bins, dtype=np.float32)
-            for b in range(n_bins):
-                seg = samples[b * hop : (b + 1) * hop]
-                if len(seg) > 0:
-                    curve[b] = float(np.sqrt(np.mean(np.square(seg))))
-            hi = float(np.percentile(curve, 98)) if np.any(curve > 0) else 0.0
-            if hi > 1e-9:
-                return np.clip(curve / hi, 0.0, 1.0)
-            m = float(curve.max())
-            return curve / m if m > 1e-9 else np.zeros(n_bins, dtype=np.float32)
+                pass
+
+        sr = 8000
+        hop = max(1, int(round(sr * dt)))
+        curve = np.zeros(n_bins, dtype=np.float32)
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                ["ffmpeg", "-v", "error", "-i", str(media_p), "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            stdout = proc.stdout
+            leftover = b""
+            sum_sq = 0.0
+            count = 0
+            bin_idx = 0
+            got_samples = False
+            if stdout is not None:
+                while True:
+                    chunk = stdout.read(65536)
+                    if not chunk:
+                        break
+                    if bin_idx >= n_bins:
+                        continue
+                    data = leftover + chunk
+                    usable = (len(data) // 4) * 4
+                    leftover = data[usable:]
+                    if usable == 0:
+                        continue
+                    arr = np.frombuffer(data[:usable], dtype=np.float32)
+                    got_samples = True
+                    pos = 0
+                    n_arr = len(arr)
+                    while pos < n_arr and bin_idx < n_bins:
+                        take = min(hop - count, n_arr - pos)
+                        seg = arr[pos : pos + take]
+                        sum_sq += float(np.sum(np.square(seg, dtype=np.float64)))
+                        count += take
+                        pos += take
+                        if count >= hop:
+                            curve[bin_idx] = math.sqrt(sum_sq / count)
+                            bin_idx += 1
+                            sum_sq = 0.0
+                            count = 0
+            rc = proc.wait(timeout=120)
+            if rc == 0 and got_samples:
+                if count > 0 and bin_idx < n_bins:
+                    curve[bin_idx] = math.sqrt(sum_sq / count)
+                return _normalize_rms_curve(curve, n_bins)
+        except Exception:  # noqa: BLE001
+            if proc is not None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if proc is not None and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:  # noqa: BLE001
+                    pass
     return np.zeros(n_bins, dtype=np.float32)
 
 
@@ -406,7 +503,7 @@ def select_viral_clips(
 
     dur = max(0.0, float(source.duration))
     if dur <= 0.0:
-        return [], {"mode": "empty", "total_windows": 0}
+        return [], {"mode": "empty", "fallback": False, "fallback_reason": "", "fallback_source": "", "total_windows": 0}
 
     llm_cfg = settings.load().get("llm") or {}
     base_url = str(llm_cfg.get("base_url") or "").strip().rstrip("/")
@@ -415,149 +512,166 @@ def select_viral_clips(
 
     if not (base_url and api_key and model):
         cands, tag = fallback_peaks(source, lines, opts, work_dir=work_dir, audio_path=audio_path, reason="chưa cấu hình LLM")
-        return cands, {"mode": tag, "fallback": True, "fallback_reason": "missing_llm_config", "total_windows": 0}
+        return cands, {
+            "mode": tag,
+            "fallback": True,
+            "fallback_reason": "missing_llm_config",
+            "fallback_source": _fallback_source(tag),
+            "total_windows": 0,
+        }
 
     if not lines:
         cands, tag = fallback_peaks(source, lines, opts, work_dir=work_dir, audio_path=audio_path, reason="không có lời thoại")
-        return cands, {"mode": tag, "fallback": True, "fallback_reason": "no_transcript", "total_windows": 0}
+        return cands, {
+            "mode": tag,
+            "fallback": True,
+            "fallback_reason": "no_transcript",
+            "fallback_source": _fallback_source(tag),
+            "total_windows": 0,
+        }
 
     windows = _segment_windows(source, lines)
     llm_candidates: list[ViralCandidate] = []
     fallback_reason = ""
 
     headers = {"Authorization": f"Bearer {api_key}"}
-    for w_idx, (ws, we, ch_title) in enumerate(windows):
-        win_lines = [ln for ln in lines if ln.end > ws and ln.start < we]
-        if not win_lines:
-            continue
-        transcript_txt = "\n".join(f"[{ln.start:.1f}-{ln.end:.1f}] {ln.text}" for ln in win_lines)
-        if len(transcript_txt) > 14000:
-            transcript_txt = transcript_txt[:14000]
-        user_msg = (
-            f"Tiêu đề video: {source.title or 'Không rõ'}\n"
-            f"Kênh: {source.uploader or '?'}\n"
-            f"Chương/cửa sổ #{w_idx + 1}: {ws:.1f}s - {we:.1f}s"
-            + (f" ({ch_title})" if ch_title else "")
-            + f"\nĐộ dài mỗi clip mong muốn: {min_s:g}s đến {max_s:g}s.\n"
-            f"Chọn tối đa {max_clips} đoạn hay nhất trong cửa sổ này.\n\n"
-            f"Lời thoại:\n{transcript_txt}"
-        )
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
-            "temperature": 0.4,
-        }
-        t0 = time.monotonic()
-        pt = ct = 0
-        try:
-            r = httpx.post(f"{base_url}/chat/completions", json=payload, headers=headers, timeout=60.0)
-            r.raise_for_status()
-            data = r.json()
-            usage = data.get("usage") if isinstance(data, dict) else None
-            if isinstance(usage, dict):
-                pt = int(usage.get("prompt_tokens") or 0)
-                ct = int(usage.get("completion_tokens") or 0)
-            content = data["choices"][0]["message"]["content"]
-            parsed = _extract_json_obj(content)
-            ai_usage.record_usage(
-                "llm_viral",
-                base_url=base_url,
-                model=model,
-                prompt_tokens=pt,
-                completion_tokens=ct,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                ok=True,
-            )
-        except httpx.HTTPStatusError as e:
-            ai_usage.record_usage(
-                "llm_viral",
-                base_url=base_url,
-                model=model,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                ok=False,
-                error=f"HTTP {e.response.status_code}: {e}",
-            )
-            if e.response.status_code == 429 or e.response.status_code >= 500:
-                fallback_reason = f"http_{e.response.status_code}"
-                break
-            continue
-        except (httpx.TimeoutException, httpx.RequestError) as e:
-            ai_usage.record_usage(
-                "llm_viral",
-                base_url=base_url,
-                model=model,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                ok=False,
-                error=f"{type(e).__name__}: {e}",
-            )
-            fallback_reason = type(e).__name__
-            break
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
-            ai_usage.record_usage(
-                "llm_viral",
-                base_url=base_url,
-                model=model,
-                prompt_tokens=pt,
-                completion_tokens=ct,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                ok=False,
-                error=f"{type(e).__name__}: {e}",
-            )
-            continue
-
-        raw_clips = parsed.get("clips") if isinstance(parsed, dict) else None
-        if not isinstance(raw_clips, list):
-            continue
-        for c_idx, item in enumerate(raw_clips):
-            if not isinstance(item, dict):
+    with httpx.Client(timeout=60.0) as client:
+        post_fn = httpx.post if httpx.post is not _ORIG_HTTPX_POST else client.post
+        for w_idx, (ws, we, ch_title) in enumerate(windows):
+            win_lines = [ln for ln in lines if ln.end > ws and ln.start < we]
+            if not win_lines:
                 continue
+            transcript_txt = "\n".join(f"[{ln.start:.1f}-{ln.end:.1f}] {ln.text}" for ln in win_lines)
+            if len(transcript_txt) > 14000:
+                transcript_txt = transcript_txt[:14000]
+            user_msg = (
+                f"Tiêu đề video: {source.title or 'Không rõ'}\n"
+                f"Kênh: {source.uploader or '?'}\n"
+                f"Chương/cửa sổ #{w_idx + 1}: {ws:.1f}s - {we:.1f}s"
+                + (f" ({ch_title})" if ch_title else "")
+                + f"\nĐộ dài mỗi clip mong muốn: {min_s:g}s đến {max_s:g}s.\n"
+                f"Chọn tối đa {max_clips} đoạn hay nhất trong cửa sổ này.\n\n"
+                f"Lời thoại:\n{transcript_txt}"
+            )
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "user", "content": user_msg},
+                ],
+                "temperature": 0.4,
+            }
+            t0 = time.monotonic()
+            pt = ct = 0
             try:
-                raw_s = max(0.0, float(item["start"]))
-                raw_e = min(dur, float(item["end"]))
-            except (KeyError, TypeError, ValueError):
-                continue
-            if raw_e <= raw_s:
-                continue
-            s_snap, e_snap = _snap_candidate(raw_s, raw_e, lines, dur, min_s, max_s, tolerance=1.5)
-            clip_dur = e_snap - s_snap
-            if clip_dur < min_s - 0.1 or clip_dur > max_s + 0.1:
-                continue
-            base_score = float(item.get("virality_score") or 0.0)
-            bonus = _heatmap_bonus(s_snap, e_snap, source.heatmap)
-            total_score = min(10.0, round(base_score + bonus, 2))
-            if total_score < min_score:
-                continue
-            snippet = " ".join(ln.text for ln in lines if ln.end > s_snap and ln.start < e_snap)[:120]
-            title_val = str(item.get("title") or ch_title or "").strip()
-            defaults = _default_copy_fields(source, title_val, snippet, len(llm_candidates) + c_idx)
-            llm_candidates.append(
-                ViralCandidate(
-                    start=s_snap,
-                    end=e_snap,
-                    virality_score=total_score,
-                    hook_score=min(10.0, max(0.0, float(item.get("hook_score") or total_score))),
-                    story_score=min(10.0, max(0.0, float(item.get("story_score") or total_score))),
-                    title=defaults["title"],
-                    card_dark=str(item.get("card_dark") or defaults["card_dark"]).strip(),
-                    card_highlight=str(item.get("card_highlight") or defaults["card_highlight"]).strip(),
-                    caption=str(item.get("caption") or defaults["caption"]).strip(),
-                    hashtags=_normalize_hashtags(item.get("hashtags"), defaults["title"]),
-                    reason=str(item.get("reason") or "").strip(),
-                    source="llm",
+                r = post_fn(f"{base_url}/chat/completions", json=payload, headers=headers, timeout=60.0)
+                r.raise_for_status()
+                data = r.json()
+                usage = data.get("usage") if isinstance(data, dict) else None
+                if isinstance(usage, dict):
+                    pt = int(usage.get("prompt_tokens") or 0)
+                    ct = int(usage.get("completion_tokens") or 0)
+                content = data["choices"][0]["message"]["content"]
+                parsed = _extract_json_obj(content)
+                ai_usage.record_usage(
+                    "llm_viral",
+                    base_url=base_url,
+                    model=model,
+                    prompt_tokens=pt,
+                    completion_tokens=ct,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    ok=True,
                 )
-            )
+            except httpx.HTTPStatusError as e:
+                code = e.response.status_code
+                ai_usage.record_usage(
+                    "llm_viral",
+                    base_url=base_url,
+                    model=model,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    ok=False,
+                    error=f"HTTP {code}: {e}",
+                )
+                if code in (401, 403, 404, 429) or code >= 500:
+                    fallback_reason = f"http_{code}"
+                    break
+                continue
+            except (httpx.TimeoutException, httpx.RequestError) as e:
+                ai_usage.record_usage(
+                    "llm_viral",
+                    base_url=base_url,
+                    model=model,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    ok=False,
+                    error=f"{type(e).__name__}: {e}",
+                )
+                fallback_reason = type(e).__name__
+                break
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
+                ai_usage.record_usage(
+                    "llm_viral",
+                    base_url=base_url,
+                    model=model,
+                    prompt_tokens=pt,
+                    completion_tokens=ct,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    ok=False,
+                    error=f"{type(e).__name__}: {e}",
+                )
+                continue
 
-    if not llm_candidates and fallback_reason:
+            raw_clips = parsed.get("clips") if isinstance(parsed, dict) else None
+            if not isinstance(raw_clips, list):
+                continue
+            for c_idx, item in enumerate(raw_clips):
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    raw_s = max(0.0, float(item["start"]))
+                    raw_e = min(dur, float(item["end"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if raw_e <= raw_s:
+                    continue
+                s_snap, e_snap = _snap_candidate(raw_s, raw_e, lines, dur, min_s, max_s, tolerance=1.5)
+                clip_dur = e_snap - s_snap
+                if clip_dur < min_s - 0.1 or clip_dur > max_s + 0.1:
+                    continue
+                base_score = max(0.0, _safe_score(item.get("virality_score")))
+                bonus = _heatmap_bonus(s_snap, e_snap, source.heatmap)
+                total_score = min(10.0, round(base_score + bonus, 2))
+                if total_score < min_score:
+                    continue
+                snippet = " ".join(ln.text for ln in lines if ln.end > s_snap and ln.start < e_snap)[:120]
+                title_val = str(item.get("title") or ch_title or "").strip()
+                defaults = _default_copy_fields(source, title_val, snippet, len(llm_candidates) + c_idx)
+                llm_candidates.append(
+                    ViralCandidate(
+                        start=s_snap,
+                        end=e_snap,
+                        virality_score=total_score,
+                        hook_score=min(10.0, max(0.0, _safe_score(item.get("hook_score"), total_score))),
+                        story_score=min(10.0, max(0.0, _safe_score(item.get("story_score"), total_score))),
+                        title=defaults["title"],
+                        card_dark=str(item.get("card_dark") or defaults["card_dark"]).strip(),
+                        card_highlight=str(item.get("card_highlight") or defaults["card_highlight"]).strip(),
+                        caption=str(item.get("caption") or defaults["caption"]).strip(),
+                        hashtags=_normalize_hashtags(item.get("hashtags"), defaults["title"]),
+                        reason=str(item.get("reason") or "").strip(),
+                        source="llm",
+                    )
+                )
+
+    if not llm_candidates:
+        reason_text = fallback_reason or "llm_empty"
         cands, tag = fallback_peaks(
-            source, lines, opts, work_dir=work_dir, audio_path=audio_path, reason=fallback_reason
+            source, lines, opts, work_dir=work_dir, audio_path=audio_path, reason=reason_text
         )
         return cands, {
             "mode": tag,
             "fallback": True,
-            "fallback_reason": fallback_reason,
+            "fallback_reason": reason_text,
+            "fallback_source": _fallback_source(tag),
             "total_windows": len(windows),
         }
 
@@ -566,6 +680,7 @@ def select_viral_clips(
         "mode": "llm",
         "fallback": bool(fallback_reason),
         "fallback_reason": fallback_reason,
+        "fallback_source": "",
         "total_windows": len(windows),
         "raw_candidates": len(llm_candidates),
     }

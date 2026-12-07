@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   fp TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs(parent);
+CREATE INDEX IF NOT EXISTS idx_jobs_outdir_status ON jobs(out_dir, status);
 CREATE TABLE IF NOT EXISTS edit_head (
   project TEXT PRIMARY KEY, rev INTEGER NOT NULL, head INTEGER NOT NULL,
   plan_fp TEXT                              -- băm plan.json đã thấy lần cuối
@@ -150,13 +152,45 @@ def _row(r: sqlite3.Row | None) -> dict | None:
     return d
 
 
+_UPDATABLE_JOB_COLS = frozenset({
+    "kind",
+    "source",
+    "options",
+    "status",
+    "stage",
+    "marks",
+    "progress",
+    "title",
+    "out_dir",
+    "result",
+    "error",
+    "batch",
+    "parent",
+    "created",
+    "started",
+    "finished",
+    "pid",
+    "fp",
+})
+
+
 def create(kind: str, source: str, options: dict, batch: str = "", parent: int | None = None,
-           out_dir: str = "", title: str = "") -> int:
-    with _lock:
-        cur = conn().execute(
+           out_dir: str = "", title: str = "", *, conn: sqlite3.Connection | None = None) -> int:
+    opts_json = json.dumps(options, ensure_ascii=False)
+    now = time.time()
+    if conn is not None:
+        cur = conn.execute(
             "INSERT INTO jobs(kind,source,options,batch,parent,out_dir,title,created) VALUES(?,?,?,?,?,?,?,?)",
-            (kind, source, json.dumps(options, ensure_ascii=False), batch, parent, out_dir, title, time.time()))
-        conn().commit()
+            (kind, source, opts_json, batch, parent, out_dir, title, now),
+        )
+        return int(cur.lastrowid)
+    with _lock:
+        c = globals()["conn"]()
+        cur = c.execute(
+            "INSERT INTO jobs(kind,source,options,batch,parent,out_dir,title,created) VALUES(?,?,?,?,?,?,?,?)",
+            (kind, source, opts_json, batch, parent, out_dir, title, now),
+        )
+        c.commit()
         return int(cur.lastrowid)
 
 
@@ -168,7 +202,10 @@ def get(job_id: int) -> dict | None:
 def update(job_id: int, **fields: Any) -> None:
     if not fields:
         return
-    for k in ("result",):
+    bad = set(fields) - _UPDATABLE_JOB_COLS
+    if bad:
+        raise ValueError(f"Cột jobs không hợp lệ để cập nhật: {sorted(bad)}")
+    for k in ("options", "result"):
         if k in fields and not isinstance(fields[k], str):
             fields[k] = json.dumps(fields[k], ensure_ascii=False)
     sets = ",".join(f"{k}=?" for k in fields)
@@ -191,6 +228,24 @@ def list_jobs(status: list[str] | None = None, kinds: list[str] | None = None, l
         return [_row(r) for r in conn().execute(q, args).fetchall()]  # type: ignore[misc]
 
 
+def list_job_snapshots(limit: int = 200) -> list[dict[str, Any]]:
+    """Đọc snapshot nhẹ cho SSE/danh sách công khai (không select/giải mã options và result)."""
+    with _lock:
+        rows = conn().execute(
+            "SELECT id, kind, status, stage, marks, progress, title, out_dir, error, "
+            "batch, parent, created, started, finished, pid, fp "
+            "FROM jobs ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    now = time.time()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["elapsed"] = round((d["finished"] or now) - d["started"], 1) if d.get("started") else 0
+        out.append(d)
+    return out
+
+
 def queued(limit: int) -> list[dict]:
     with _lock:
         rows = conn().execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT ?", (limit,)).fetchall()
@@ -198,9 +253,9 @@ def queued(limit: int) -> list[dict]:
 
 
 def delete(job_id: int) -> None:
-    with _lock:
-        conn().execute("DELETE FROM jobs WHERE id=?", (job_id,))
-        conn().commit()
+    with transaction() as c:
+        c.execute("DELETE FROM clip_candidates WHERE parent_job_id=?", (int(job_id),))
+        c.execute("DELETE FROM jobs WHERE id=?", (int(job_id),))
 
 
 def claim(job_id: int) -> bool:
@@ -264,7 +319,11 @@ def reset_orphans() -> None:
                     conn=c,
                     now=now,
                 )
-    LeaseClient(settings.DATA / "studio.db").reap()
+    lc = LeaseClient(settings.DATA / "studio.db")
+    try:
+        lc.reap()
+    finally:
+        lc.close()
 
 
 def record_run(job_id: int | None, stage: str, status: str, cached: bool, seconds: float) -> int:
@@ -315,13 +374,8 @@ def save_clip_candidates(parent_job_id: int, rows: list[dict]) -> list[dict]:
     return list_clip_candidates(parent_job_id)
 
 
-def list_clip_candidates(parent_job_id: int) -> list[dict]:
-    with _lock:
-        rows = conn().execute(
-            "SELECT * FROM clip_candidates WHERE parent_job_id=? ORDER BY idx ASC, id ASC",
-            (int(parent_job_id),),
-        ).fetchall()
-    out = []
+def _decode_candidates(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     for r in rows:
         d = dict(r)
         try:
@@ -330,6 +384,44 @@ def list_clip_candidates(parent_job_id: int) -> list[dict]:
             d["meta"] = {}
         out.append(d)
     return out
+
+
+def list_clip_candidates(parent_job_id: int, *, conn: sqlite3.Connection | None = None) -> list[dict]:
+    sql = "SELECT * FROM clip_candidates WHERE parent_job_id=? ORDER BY idx ASC, id ASC"
+    if conn is not None:
+        rows = conn.execute(sql, (int(parent_job_id),)).fetchall()
+    else:
+        with _lock:
+            rows = globals()["conn"]().execute(sql, (int(parent_job_id),)).fetchall()
+    return _decode_candidates(rows)
+
+
+def list_clip_candidates_with_status(parent_job_id: int) -> list[dict[str, Any]]:
+    """Liệt kê ứng viên kèm child_status từ jobs qua LEFT JOIN."""
+    with _lock:
+        rows = conn().execute(
+            "SELECT c.*, j.status AS child_status "
+            "FROM clip_candidates c "
+            "LEFT JOIN jobs j ON j.id = c.child_job_id "
+            "WHERE c.parent_job_id=? "
+            "ORDER BY c.idx ASC, c.id ASC",
+            (int(parent_job_id),),
+        ).fetchall()
+    return _decode_candidates(rows)
+
+
+def claim_clip_candidate(cand_id: int, child_job_id: int, *, conn: sqlite3.Connection | None = None) -> bool:
+    """Chiếm ứng viên nguyên tử (pending & child_job_id IS NULL -> queued); trả False nếu đã bị nhận."""
+    sql = (
+        "UPDATE clip_candidates SET status='queued', child_job_id=? "
+        "WHERE id=? AND status='pending' AND child_job_id IS NULL"
+    )
+    if conn is not None:
+        cur = conn.execute(sql, (int(child_job_id), int(cand_id)))
+        return bool(cur.rowcount == 1)
+    with transaction() as c:
+        cur = c.execute(sql, (int(child_job_id), int(cand_id)))
+        return bool(cur.rowcount == 1)
 
 
 def mark_clip_candidate_queued(candidate_id: int, child_job_id: int) -> None:

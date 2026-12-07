@@ -168,7 +168,7 @@ def result(ctx: Ctx, tracer) -> dict:
         "children": vs["child_job_ids"],
         "review_before_render": bool(ctx.opts.review_before_render),
         "review_required": bool(ctx.opts.review_before_render),
-        "fallback_source": str(meta.get("fallback_source") or meta.get("source") or ""),
+        "fallback_source": str(meta.get("fallback_source") or (meta.get("mode") if meta.get("fallback") else "") or ""),
         "meta": meta,
         "timings": dict(tracer.timings),
     }

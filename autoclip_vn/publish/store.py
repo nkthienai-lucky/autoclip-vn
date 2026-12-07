@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 CREATE INDEX IF NOT EXISTS posts_status ON posts(status);
 CREATE INDEX IF NOT EXISTS posts_job_id ON posts(job_id);
+CREATE INDEX IF NOT EXISTS idx_posts_status_sched ON posts(status, scheduled_at);
 """
 
 
@@ -273,7 +274,10 @@ def recover_stale_publishing(*, conn: sqlite3.Connection | None = None) -> list[
         return _run(c)
 
 
-def delete_post(pid: int) -> bool:
+def delete_post(pid: int, *, conn: sqlite3.Connection | None = None) -> bool:
+    if conn is not None:
+        cur = conn.execute("DELETE FROM posts WHERE id=?", (int(pid),))
+        return cur.rowcount > 0
     db = _db()
     with db._lock:
         c = db.conn()

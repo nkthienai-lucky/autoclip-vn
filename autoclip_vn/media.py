@@ -29,10 +29,19 @@ def probe(path: Path) -> dict:
 
 def video_info(path: Path) -> dict:
     data = probe(path)
-    v = next(s for s in data["streams"] if s["codec_type"] == "video")
-    has_audio = any(s["codec_type"] == "audio" for s in data["streams"])
-    num, den = (v.get("avg_frame_rate") or "30/1").split("/")
-    fps = float(num) / float(den) if float(den) else 30.0
+    streams = data.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    if v is None:
+        if has_audio:
+            raise ValueError(f"File chỉ có âm thanh, không có luồng video: {path.name}")
+        raise ValueError(f"File không có luồng video hợp lệ: {path.name}")
+    rate = v.get("avg_frame_rate") or "30/1"
+    if "/" in rate:
+        num, den = rate.split("/", 1)
+        fps = float(num) / float(den) if float(den) else 30.0
+    else:
+        fps = float(rate) if rate else 30.0
     return {
         "width": int(v["width"]),
         "height": int(v["height"]),

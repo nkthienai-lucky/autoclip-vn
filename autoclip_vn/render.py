@@ -115,7 +115,7 @@ def _split_clip_filter(head: str, i: int, clip: Clip, src_w: int, src_h: int, W:
 def _format_clip_filter(head: str, i: int, clip: Clip, src_w: int, src_h: int,
                         W: int, H: int, layout: str, video_h: int, trim: str = "") -> str:
     if clip.crop.mode == "split":
-        if clip.crop.cx2 is not None and layout == "fill" and H > W:
+        if clip.crop.cx2 is not None and layout == "fill" and H / W >= 1.5:
             split_head = f"{head},{trim}" if trim else head
             return _split_clip_filter(split_head, i, clip, src_w, src_h, W, H)
         cx2 = clip.crop.cx if clip.crop.cx2 is None else clip.crop.cx2
@@ -125,10 +125,17 @@ def _format_clip_filter(head: str, i: int, clip: Clip, src_w: int, src_h: int,
     else:
         cx = 0.5
     keys = clip.crop.keys if clip.crop.mode == "face" else []
+    static_crop = len(keys) < 2
     tr = f",{trim}" if trim else ""
     if layout == "stack":
         cw, ch, x, y = crop_box(src_w, src_h, cx, W, video_h)
         xe = x_expr(keys, src_w, src_h, W, video_h, x)
+        if trim and static_crop:
+            return (
+                f"{head},{trim},split[s{i}a][s{i}b];"
+                f"[s{i}a]crop={cw}:{ch}:{xe}:{y},scale={W}:{video_h}:flags=lanczos,setsar=1,format=yuv420p[f{i}];"
+                f"[s{i}b]{_stack_bg_filter(W, H)}[b{i}]"
+            )
         bg_trim = f"{trim}," if trim else ""
         return (
             f"{head},split[s{i}a][s{i}b];"
@@ -137,6 +144,8 @@ def _format_clip_filter(head: str, i: int, clip: Clip, src_w: int, src_h: int,
         )
     cw, ch, x, y = crop_box(src_w, src_h, cx, W, H)
     xe = x_expr(keys, src_w, src_h, W, H, x)
+    if trim and static_crop:
+        return f"{head},{trim},crop={cw}:{ch}:{xe}:{y},scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]"
     return f"{head},crop={cw}:{ch}:{xe}:{y}{tr},scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]"
 
 
@@ -161,7 +170,7 @@ def _audio_inputs(plan: EditPlan) -> list[str]:
     return cmd
 
 
-def _audio_filters(plan: EditPlan, a0: int) -> list[str]:
+def _audio_filters(plan: EditPlan, a0: int, *, with_loudnorm: bool = True) -> list[str]:
     """Nối tiếng các đoạn (fade nhẹ ở mỗi đầu/cuối) rồi chuẩn hoá độ to một lượt -> nhãn [aout]."""
     parts, alabels = [], []
     for j, seg in enumerate(plan.segments):
@@ -172,18 +181,22 @@ def _audio_filters(plan: EditPlan, a0: int) -> list[str]:
             f"afade=t=in:st=0:d=0.12,afade=t=out:st={d - fo:.3f}:d={fo:.3f}[a{j}]"
         )
         alabels.append(f"[a{j}]")
+    ln = f"loudnorm=I={plan.loudness_lufs}:TP=-1.5:LRA=11," if with_loudnorm else ""
     parts.append(
         f"{''.join(alabels)}concat=n={len(alabels)}:v=0:a=1,"
-        f"loudnorm=I={plan.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]"
+        f"{ln}aresample=48000[aout]"
     )
     return parts
 
 
-def build_audio_command(plan: EditPlan, out: Path) -> list[str]:
-    """Chỉ âm thanh (dựng một lần cho cả video): cùng cách nối + loudnorm như `build_command`, ra AAC."""
+def build_audio_command(plan: EditPlan, out: Path, *, raw_pcm: bool = False) -> list[str]:
+    """Chỉ âm thanh (dựng một lần cho cả video): cùng cách nối + loudnorm như `build_command`, ra AAC (hoặc WAV PCM thô nếu `raw_pcm=True`)."""
     cmd = ["ffmpeg", "-y", "-v", "error", *_thread_args(), *_audio_inputs(plan)]
-    cmd += ["-filter_complex", ";".join(_audio_filters(plan, 0)), "-map", "[aout]", "-vn",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", f"{plan.duration:.3f}", str(out)]
+    codec = ["-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"] if raw_pcm else [
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000"
+    ]
+    cmd += ["-filter_complex", ";".join(_audio_filters(plan, 0, with_loudnorm=not raw_pcm)),
+            "-map", "[aout]", "-vn", *codec, "-t", f"{plan.duration:.3f}", str(out)]
     return cmd
 
 
@@ -237,12 +250,13 @@ def build_command(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None,
     if layout == "stack":
         ins = "".join(f"[f{i}][b{i}]" for i in range(n))
         parts.append(f"{ins}concat=n={n}:v=2:a=0[fc][bc]")
+        eq = ",eq=contrast=1.05:saturation=1.12" if plan.style != "classic" else ""
         if i_mask is not None:
             parts.append(f"[{i_mask}:v]format=gray,scale={plan.width}:{a.video_h}[mk]")
             parts.append("[fc][mk]alphamerge[fa]")
-            parts.append("[bc][fa]overlay=0:0:shortest=1,format=yuv420p[vc]")
+            parts.append(f"[bc][fa]overlay=0:0:shortest=1,format=yuv420p{eq}[vc]")
         else:
-            parts.append("[bc][fc]overlay=0:0,format=yuv420p[vc]")
+            parts.append(f"[bc][fc]overlay=0:0,format=yuv420p{eq}[vc]")
     else:
         ins = "".join(f"[v{i}]" for i in range(n))
         eq = ",eq=contrast=1.05:saturation=1.12" if plan.style != "classic" else ""
@@ -292,6 +306,23 @@ def chunk_encoder_args(venc: list[str], fps: int) -> list[str]:
     return out
 
 
+def _with_threads(venc: list[str], threads_cap: int | None) -> list[str]:
+    if threads_cap is None:
+        return list(venc)
+    out: list[str] = []
+    skip = False
+    for tok in venc:
+        if skip:
+            skip = False
+            continue
+        if tok == "-threads":
+            skip = True
+            continue
+        out.append(tok)
+    out += ["-threads", str(threads_cap)]
+    return out
+
+
 def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, out: Path, gfx: Graphics,
                 a: aspects.Aspect, span: tuple[float, float], venc: list[str],
                 threads_cap: int | None = None) -> list[str]:
@@ -309,6 +340,7 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
     frames = k1 - k0
     D = frames / fps
     W, H = plan.width, plan.height
+    eff_venc = _with_threads(venc, threads_cap)
     cmd = ["ffmpeg", "-y", "-v", "error", *_thread_args(threads_cap)]
     cuts = span_cuts(plan, k0, k1)
     for clip, skip, n in cuts:
@@ -323,7 +355,11 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
         return nxt - 1
 
     i_mask = still(gfx.mask_png, D + 1) if layout == "stack" and gfx.mask_png else None
-    i_frame = still(gfx.frame_png, D + 1) if gfx.frame_png else None
+    i_frame = None
+    if gfx.frame_png:
+        cmd += [*_in_threads(threads_cap), "-i", str(gfx.frame_png)]
+        i_frame = nxt
+        nxt += 1
     card_end = plan.hook_card.end if plan.hook_card else 0.0
     card_frames = frame_at(card_end, fps)
     i_card = still(gfx.card_png, card_end) if gfx.card_png and plan.hook_card and k0 < card_frames else None
@@ -353,7 +389,7 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
 
     cur = "vc"
     if i_frame is not None:
-        parts.append(f"[{cur}][{i_frame}:v]overlay=0:0:shortest=1[vf]")
+        parts.append(f"[{cur}][{i_frame}:v]overlay=0:0:eof_action=repeat[vf]")
         cur = "vf"
     if i_card is not None:
         fd = 0.35
@@ -370,7 +406,7 @@ def _build_span(plan: EditPlan, src_w: int, src_h: int, ass_path: Path | None, o
         parts.append(f"[{cur}]ass={_q(ass_path)}:fontsdir={_q(FONTS_DIR)}[vout]")
     else:
         parts.append(f"[{cur}]null[vout]")
-    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-an", *chunk_encoder_args(venc, fps),
+    cmd += ["-filter_complex", ";".join(parts), "-map", "[vout]", "-an", *chunk_encoder_args(eff_venc, fps),
             "-pix_fmt", "yuv420p", "-r", str(fps), "-frames:v", str(frames), "-f", "mpegts", str(out)]
     return cmd
 

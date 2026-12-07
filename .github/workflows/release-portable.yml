@@ -58,7 +58,9 @@ jobs:
             choco install innosetup --no-progress -y
             $env:Path = "${env:ProgramFiles(x86)}\Inno Setup 6;${env:ProgramFiles}\Inno Setup 6;$env:Path"
           }
-          iscc /DSourceDir="$(Resolve-Path 'dist/portable/AutoClip-VN-win-x64')" /DOutputDir="$(Resolve-Path 'dist/portable')" scripts/installer/autoclip.iss
+          $VER = (& "dist/portable/AutoClip-VN-win-x64/runtime/python.exe" -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])").Trim()
+          if (-not $VER) { throw "Cannot read version from pyproject.toml" }
+          iscc /DAppVersion="$VER" /DSourceDir="$(Resolve-Path 'dist/portable/AutoClip-VN-win-x64')" /DOutputDir="$(Resolve-Path 'dist/portable')" scripts/installer/autoclip.iss
           if (-not (Test-Path "dist/portable/AutoClip-VN-Setup-win-x64.exe")) {
             throw "Missing AutoClip-VN-Setup-win-x64.exe"
           }
@@ -71,6 +73,11 @@ jobs:
           if (-not (Test-Path "$absDir/bin/ffmpeg.exe") -or -not (Test-Path "$absDir/bin/ffprobe.exe")) {
             throw "Missing bundled ffmpeg.exe or ffprobe.exe in $absDir/bin"
           }
+          foreach ($f in @("BeVietnamPro-Bold.ttf", "BeVietnamPro-ExtraBold.ttf", "DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf")) {
+            if (-not (Test-Path "$absDir/assets/fonts/$f")) { throw "Missing bundled font $f" }
+          }
+          & "$absDir/runtime/python.exe" -c "import autoclip_vn.mcp_server; print('mcp ok')"
+          if ($LASTEXITCODE -ne 0) { throw "Failed importing autoclip_vn.mcp_server" }
           $env:AUTOCLIP_HOME = $absDir
           $env:AUTOCLIP_DATA = Join-Path $absDir "data"
           $env:PATH = (Join-Path $absDir "bin") + ";" + $env:PATH
@@ -89,6 +96,18 @@ jobs:
             if (-not $sys.ffmpeg) { throw "Missing ffmpeg in /api/system" }
             $addons = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/addons" -TimeoutSec 5
             if (-not ($addons.addons | Where-Object { $_.id -eq "local-onnx" })) { throw "Missing addons catalog" }
+            $doc = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/doctor" -TimeoutSec 10
+            $byId = @{}
+            foreach ($c in $doc.checks) { $byId[$c.id] = $c.status }
+            foreach ($reqId in @("media.libass", "media.ffmpeg", "ytdlp.package")) {
+              if ($byId[$reqId] -ne "ok") { throw "Doctor check $reqId status=$($byId[$reqId])" }
+            }
+            $bk = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/brand-kits" -TimeoutSec 5
+            if ($bk.styles.Count -ne 8 -or $bk.defaults.Count -lt 3) { throw "Unexpected /api/brand-kits payload" }
+            $usage = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/usage/ai" -TimeoutSec 5
+            if ($null -eq $usage.calls) { throw "Unexpected /api/usage/ai payload" }
+            $concepts = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/concepts" -TimeoutSec 5
+            if (-not ($concepts | Where-Object { $_.kind -eq "viral_clips" })) { throw "Missing viral_clips in /api/concepts" }
           } finally {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
@@ -103,15 +122,31 @@ jobs:
             ABS_DIR="$(cd "dist/portable/AutoClip-VN-${{ matrix.target }}" && pwd)"
           fi
           [ -x "$ABS_DIR/bin/ffmpeg" ] && [ -x "$ABS_DIR/bin/ffprobe" ]
+          for f in BeVietnamPro-Bold.ttf BeVietnamPro-ExtraBold.ttf DejaVuSerif.ttf DejaVuSerif-Bold.ttf; do
+            [ -f "$ABS_DIR/assets/fonts/$f" ] || { echo "Missing font $f" >&2; exit 1; }
+          done
+          "$ABS_DIR/runtime/bin/python3" -c "import autoclip_vn.mcp_server"
           AUTOCLIP_HOME="$ABS_DIR" AUTOCLIP_DATA="$(mktemp -d)" PATH="$ABS_DIR/bin:$PATH" \
             "$ABS_DIR/runtime/bin/python3" -m autoclip_vn.cli serve --host 127.0.0.1 --port 18765 &
           PID=$!
           trap "kill $PID 2>/dev/null || true" EXIT
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18765/api/health >/dev/null 2>&1; then
-              SYS_JSON="$(curl -fsS http://127.0.0.1:18765/api/system)"
-              echo "$SYS_JSON" | grep -q '"ffmpeg":true'
-              curl -fsS http://127.0.0.1:18765/api/addons | grep -q '"local-onnx"'
+              "$ABS_DIR/runtime/bin/python3" - <<'PY'
+          import json, urllib.request
+          def get(p):
+              with urllib.request.urlopen("http://127.0.0.1:18765" + p, timeout=10) as r:
+                  return json.loads(r.read().decode("utf-8"))
+          assert get("/api/system").get("ffmpeg") is True
+          assert any(a.get("id") == "local-onnx" for a in get("/api/addons").get("addons", []))
+          doc = {c["id"]: c["status"] for c in get("/api/doctor").get("checks", [])}
+          for k in ("media.libass", "media.ffmpeg", "ytdlp.package"):
+              assert doc.get(k) == "ok", (k, doc.get(k))
+          bk = get("/api/brand-kits")
+          assert len(bk.get("styles", [])) == 8 and len(bk.get("defaults", [])) >= 3, bk
+          assert "calls" in get("/api/usage/ai")
+          assert any(c.get("kind") == "viral_clips" for c in get("/api/concepts"))
+          PY
               exit 0
             fi
             sleep 0.5

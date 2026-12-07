@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from rich.console import Console
 
@@ -42,10 +43,13 @@ def _ingest_file(path: Path, work_root: Path, report: dict | None = None) -> tup
         raise FileNotFoundError(path)
     if path.suffix.lower() not in ALLOWED_EXT:
         raise ValueError(f"Định dạng file không được hỗ trợ: {path.suffix or '(không đuôi)'}")
+    size = path.stat().st_size
+    if size <= 0:
+        raise ValueError(f"File đầu vào rỗng: {path.name}")
     h = hashlib.sha1()
     with path.open("rb") as f:
         h.update(f.read(8 * 1024 * 1024))
-    h.update(str(path.stat().st_size).encode())
+    h.update(str(size).encode())
     sid = f"file_{h.hexdigest()[:12]}"
     work = work_root / sid
     work.mkdir(exist_ok=True)
@@ -57,7 +61,7 @@ def _ingest_file(path: Path, work_root: Path, report: dict | None = None) -> tup
             report["fetched"] = True  # đã chép thật, không dùng lại file có sẵn
         shutil.copy2(path, tmp)
 
-    build_once(dst, copy, valid=lambda p: p.stat().st_size == path.stat().st_size)
+    build_once(dst, copy, valid=lambda p: p.stat().st_size > 0 and p.stat().st_size == size)
     info = video_info(dst)
     return (
         SourceInfo(id=sid, title=path.stem, video_path=str(dst), duration=info["duration"],
@@ -98,20 +102,67 @@ def _extract_heatmap(raw: dict) -> list[dict]:
     return out
 
 
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+
+def _extract_youtube_id(url: str) -> str | None:
+    """Trích YouTube video ID chuẩn hoá từ URL youtube.com / youtu.be."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    vid: str | None = None
+    if host in ("youtu.be", "www.youtu.be"):
+        parts = [p for p in parsed.path.split("/") if p]
+        vid = parts[0] if parts else None
+    elif host.endswith("youtube.com") or host.endswith("youtube-nocookie.com"):
+        if parsed.path == "/watch":
+            vid = (parse_qs(parsed.query).get("v") or [None])[0]
+        else:
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed", "v"):
+                vid = parts[1]
+    if vid and _YT_ID_RE.fullmatch(vid):
+        return vid
+    return None
+
+
+def _valid_cached_work(work: Path) -> dict | None:
+    video = work / "source.mp4"
+    meta_path = work / "meta.json"
+    if not video.is_file() or video.stat().st_size <= 0 or not meta_path.is_file():
+        return None
+    return _read_meta(meta_path)
+
+
 def _find_cached_meta(url: str, work_root: Path) -> tuple[Path, dict] | None:
-    """Tìm work/<id>/meta.json khớp URL đã nạp (khi source.mp4 đã tồn tại) để tránh gọi yt-dlp lại."""
+    """Tìm work/<id>/meta.json khớp URL đã nạp (khi source.mp4 hợp lệ) để tránh gọi yt-dlp lại."""
+    if url.lower().startswith("ytsearch"):
+        return None
+
+    # Ưu tiên tra cứu O(1) theo YouTube video ID chuẩn hoá.
+    yt_id = _extract_youtube_id(url)
+    if yt_id:
+        for prefix in ("Youtube", "youtube"):
+            cand_work = work_root / _safe_id(f"{prefix}_{yt_id}")
+            if cand_work.is_dir():
+                data = _valid_cached_work(cand_work)
+                if data is not None:
+                    return cand_work, data
+
     for mp in sorted(work_root.glob("*/meta.json")):
         work = mp.parent
-        if not (work / "source.mp4").is_file():
-            continue
-        try:
-            data = json.loads(mp.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
+        data = _valid_cached_work(work)
+        if data is None:
             continue
         if data.get("source_url") == url or data.get("webpage_url") == url:
             return work, data
+        if yt_id:
+            wp_id = _extract_youtube_id(str(data.get("webpage_url") or ""))
+            src_id = _extract_youtube_id(str(data.get("source_url") or ""))
+            if yt_id in (wp_id, src_id):
+                return work, data
     return None
 
 
@@ -176,7 +227,7 @@ def _ingest_url(url: str, work_root: Path, report: dict | None = None) -> tuple[
     heatmap = _extract_heatmap(meta)
 
     with locked(video):  # job khác cùng URL đợi ở đây rồi dùng lại file đã tải
-        if not video.exists():
+        if not video.is_file() or video.stat().st_size <= 0:
             if report is not None:
                 report["fetched"] = True
             _download_video(meta, work, video)
@@ -192,8 +243,7 @@ def _ingest_url(url: str, work_root: Path, report: dict | None = None) -> tuple[
                 "heatmap": heatmap,
             }
             _write_meta(meta_path, meta_doc)
-
-    subtitle = _download_subs(meta, work)
+        subtitle = _download_subs(meta, work)
     info = video_info(video)
     return (
         SourceInfo(

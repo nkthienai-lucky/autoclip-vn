@@ -2,18 +2,39 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 
+from ..webhooks.ssrf import SSRFError, validate_webhook_url
 from .models import Post, PublishResult
 from .secrets import redact, sensitive_values
 
 
 class PublishError(RuntimeError):
     """Lỗi khi gọi API đăng video lên nền tảng ngoài (đã ẩn secret)."""
+
+
+def _iter_file(path: Path, chunk_size: int = 262_144) -> Iterator[bytes]:
+    with open(path, "rb") as f:
+        while chunk := f.read(chunk_size):
+            yield chunk
+
+
+def _validate_upload_url(url: str, *, allowed_suffixes: tuple[str, ...] = ()) -> str:
+    try:
+        clean = validate_webhook_url(url, max_length=2000, block_private=True)
+    except SSRFError as exc:
+        raise PublishError(f"Upload URL không an toàn: {exc}") from exc
+    parsed = httpx.URL(clean)
+    if parsed.scheme != "https":
+        raise PublishError("Upload URL bắt buộc phải dùng https://")
+    host = (parsed.host or "").lower()
+    if allowed_suffixes and not any(host == suf.lstrip(".") or host.endswith(suf) for suf in allowed_suffixes):
+        raise PublishError(f"Upload URL không thuộc tên miền cho phép: {host}")
+    return clean
 
 
 class PublishConnector(Protocol):
@@ -63,7 +84,7 @@ class YouTubeShortsConnector:
     def publish(self, post: Post, video_path: Path, creds: dict[str, str]) -> PublishResult:
         if not video_path.is_file():
             raise PublishError(f"Không thấy file video: {video_path}")
-        raw_bytes = video_path.read_bytes()
+        size = video_path.stat().st_size
         title = (post.title or video_path.stem)[:100]
         if "#shorts" not in title.lower() and len(title) <= 92:
             title = f"{title} #Shorts"
@@ -93,7 +114,7 @@ class YouTubeShortsConnector:
                     self.UPLOAD_URL,
                     headers={
                         "Authorization": f"Bearer {tok}",
-                        "X-Upload-Content-Length": str(len(raw_bytes)),
+                        "X-Upload-Content-Length": str(size),
                         "X-Upload-Content-Type": "video/mp4",
                     },
                     json=meta,
@@ -103,10 +124,18 @@ class YouTubeShortsConnector:
                 upload_url = init.headers.get("location") or init.headers.get("Location")
                 if not upload_url:
                     raise PublishError("YouTube không trả về Location upload URL")
+                upload_url = _validate_upload_url(
+                    upload_url,
+                    allowed_suffixes=(".googleapis.com",) if self.transport is None else (),
+                )
                 up = client.put(
                     upload_url,
-                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "video/mp4"},
-                    content=raw_bytes,
+                    headers={
+                        "Authorization": f"Bearer {tok}",
+                        "Content-Type": "video/mp4",
+                        "Content-Length": str(size),
+                    },
+                    content=_iter_file(video_path),
                 )
                 if up.status_code >= 400:
                     raise _http_err("YouTube tải video thất bại", up, creds, extra=(tok,))
@@ -134,8 +163,7 @@ class TikTokConnector:
             raise PublishError("Thiếu TikTok access_token trong data/secrets.json.")
         if not video_path.is_file():
             raise PublishError(f"Không thấy file video: {video_path}")
-        raw_bytes = video_path.read_bytes()
-        size = len(raw_bytes)
+        size = video_path.stat().st_size
         if size == 0:
             raise PublishError("File video rỗng (0 byte).")
         tags = " ".join(f"#{t.lstrip('#')}" for t in post.hashtags if t.strip())
@@ -170,13 +198,15 @@ class TikTokConnector:
                 upload_url = str(data.get("upload_url") or "").strip()
                 if not pub_id or not upload_url:
                     raise PublishError("TikTok không trả về publish_id hoặc upload_url")
+                upload_url = _validate_upload_url(upload_url)
                 up = client.put(
                     upload_url,
                     headers={
                         "Content-Type": "video/mp4",
+                        "Content-Length": str(size),
                         "Content-Range": f"bytes 0-{size - 1}/{size}",
                     },
-                    content=raw_bytes,
+                    content=_iter_file(video_path),
                 )
                 if up.status_code >= 400:
                     raise _http_err("TikTok tải video lên thất bại", up, creds)
