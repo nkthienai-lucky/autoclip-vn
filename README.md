@@ -2,6 +2,68 @@
 
 # autoclip-vn
 
+![Python 3.11–3.12](https://img.shields.io/badge/python-3.11%E2%80%933.12-blue)
+![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
+![SQLite WAL](https://img.shields.io/badge/storage-SQLite%20WAL-003B57)
+
+## For developers
+
+*Hướng dẫn sử dụng cho người dùng (tiếng Việt) nằm ngay bên dưới phần này.*
+
+**Problem.** Vietnamese music and showbiz channels cut short vertical clips (9:16, about 50 s) out of music videos and
+live performances by hand: find the chorus or the high note, crop to the singer's face, burn in karaoke subtitles,
+add a hook card, normalise loudness. AutoClip-VN automates that from a YouTube link or a local file. It is
+self-hosted and runs on the user's own machine (CPU-only, or one consumer GPU), driven from a CLI or a web Studio.
+
+**Backend architecture**
+
+- **FastAPI Studio** (`autoclip_vn/studio/app.py`): REST API plus a static web UI. `serve` refuses to bind beyond localhost
+  without an access token (unless `--allow-no-token` is passed); the browser authenticates with an `httponly` cookie.
+- **Job queue with process isolation** (`studio/worker.py`, `studio/runner.py`): jobs are rows in SQLite; a worker
+  thread starts each job in its own subprocess, up to `max_jobs` at a time, so cancelling a job kills its process tree
+  and a finished job releases its GPU memory.
+- **SQLite in WAL mode as the only datastore** (`studio/db.py`): jobs, stage runs, drafts with optimistic revisions,
+  webhook/automation outboxes and the publish queue. Read-compare-write goes through `BEGIN IMMEDIATE` transactions,
+  so the server, job subprocesses and the CLI can write concurrently. [ADR-0001](docs/adr/0001-sqlite-wal-job-store.md)
+- **Cross-process lease scheduler** (`sched.py`): each stage reserves VRAM, CPU threads, RAM, network slots and NVENC
+  sessions from a machine-wide budget kept in the same database; leases of dead processes are reaped by PID.
+  [ADR-0002](docs/adr/0002-cross-process-lease-scheduler.md)
+- **Progress over Server-Sent Events** (`GET /api/events`, `GET /api/jobs/{id}/events`).
+  [ADR-0003](docs/adr/0003-sse-for-job-progress.md)
+- **Pipeline engine** (`engine.py`, `graph.py`, `store.py`): each job type is a DAG of stages run on a thread pool
+  with GPU→CPU fallback; stage outputs go to a content-keyed artifact store with atomic writes, and the final render is
+  split into cached chunks so an edit re-encodes only the affected part.
+  [ADR-0004](docs/adr/0004-stage-graph-and-content-keyed-cache.md)
+
+Around this core: outbound webhooks signed with HMAC-SHA256 and delivered from a transactional outbox, Google
+OAuth (PKCE) and Sheets logging, a Telegram bot, scheduled publishing, and an MCP server (`autoclip-vn mcp`).
+
+**Tech stack:** Python 3.11–3.12 · uv · FastAPI + Uvicorn · Pydantic v2 · SQLite · httpx · Typer · ffmpeg (libass) ·
+NumPy / librosa · OpenCV (YuNet face detection) · optional faster-whisper, ONNX Runtime, PyTorch (Demucs, CREPE) ·
+pytest · GitHub Actions · Docker.
+
+**Quick start (development)**
+
+```bash
+# Requirements: uv, ffmpeg built with libass. Node.js is optional (timeline JS tests skip without it).
+uv sync                       # runtime deps + dev group (pytest); add `--group gpu` for the CUDA/PyTorch stack
+uv run pytest                 # test suite
+uv run autoclip-vn serve      # Studio on http://127.0.0.1:8765
+```
+
+**Design decisions:** [docs/adr/](docs/adr/) —
+[SQLite WAL job store](docs/adr/0001-sqlite-wal-job-store.md) ·
+[lease scheduler](docs/adr/0002-cross-process-lease-scheduler.md) ·
+[SSE progress](docs/adr/0003-sse-for-job-progress.md) ·
+[stage graph + cache](docs/adr/0004-stage-graph-and-content-keyed-cache.md) ·
+[static ffmpeg in Docker](docs/adr/0005-static-ffmpeg-in-docker-image.md) ·
+[secrets handling](docs/adr/0006-secrets-in-local-files.md).
+The original design spec (Vietnamese) is
+[docs/superpowers/specs/2026-12-01-autoclip-upgrade-design.md](docs/superpowers/specs/2026-12-01-autoclip-upgrade-design.md);
+benchmark results are in [docs/superpowers/bench/](docs/superpowers/bench/).
+
+---
+
 Từ một link MV / video live (hoặc file cục bộ) → video **9:16 ~50s** theo phong cách kênh âm nhạc - showbiz:
 khung thương hiệu viền vàng, thẻ hook giấy kem 5 giây (chữ IN HOA 2 màu), ghép 2 đoạn hay nhất (điệp khúc
 đầu + cuối) căn theo câu hát, tiêu đề serif vàng/trắng cho từng phần, lời bài hát serif theo câu, bố cục
