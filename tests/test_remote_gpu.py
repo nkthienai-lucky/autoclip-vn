@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
@@ -824,6 +825,9 @@ def test_modal_credentials_script_cost_and_studio_api(isolated_data: Path, monke
     assert cur["url"] == "https://kym--autoclip-modal-test-worker-app.modal.run"
 
     stop_cmds: list[list[str]] = []
+    # Không phụ thuộc Modal CLI cài sẵn trên máy (CI không có): giả lập SDK đã cài để đi qua nhánh `modal app stop`.
+    monkeypatch.setattr(modal_api, "is_modal_installed", lambda: True)
+    monkeypatch.setattr(modal_api, "find_modal_cmd", lambda: ["modal"])
     monkeypatch.setattr(
         modal_api.subprocess,
         "run",

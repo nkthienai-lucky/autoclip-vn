@@ -17,3 +17,6 @@ assets/models/*
 data/
 !tests/data/
 .superpowers/
+.coverage
+.coverage.*
+junit.xml

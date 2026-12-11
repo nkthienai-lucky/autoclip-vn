@@ -1,3 +1,5 @@
+[![CI](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml)
+
 # autoclip-vn
 
 Từ một link MV / video live (hoặc file cục bộ) → video **9:16 ~50s** theo phong cách kênh âm nhạc - showbiz:
