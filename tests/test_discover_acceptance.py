@@ -90,6 +90,7 @@ def test_discover_40_video_acceptance_scenario(d5_env):
     assert res2["candidates"] == []
 
 
+@pytest.mark.no_cover  # đo thời gian: tắt coverage tracing của pytest-cov (làm chậm ~2x) cho riêng bài này
 def test_rank_500_videos_cpu_under_1s():
     videos = [
         make_video(
