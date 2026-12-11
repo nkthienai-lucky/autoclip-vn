@@ -50,9 +50,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
-          ffmpeg -hide_banner -version | head -n 1
+          ffmpeg -hide_banner -version | sed -n 1p
           # Subtitle burn-in needs the libass-backed filters; fail early if the build lacks them.
-          ffmpeg -hide_banner -filters | grep -E '^ ... (ass|subtitles) '
+          filters="$(ffmpeg -hide_banner -filters)"
+          grep -E '^ +[.A-Z|]+ +ass +' <<<"$filters"
+          grep -E '^ +[.A-Z|]+ +subtitles +' <<<"$filters"
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:
