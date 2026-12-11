@@ -34,8 +34,9 @@ The portable release bundles already ship standalone `ffmpeg`/`ffprobe` binaries
 ## Trade-offs
 
 - Smaller image. The commit title states "~700 MB smaller"; no before/after measurement is recorded in the repo.
-- ffmpeg updates are now manual: the image tag is pinned and is not covered by Dependabot (only GitHub Actions and
-  `uv.lock` are). Security fixes in ffmpeg need a deliberate tag bump.
+- ffmpeg updates are now manual: the image tag is pinned, and the Dependabot config added with
+  `.github/dependabot.yml` (PR #3) covers only GitHub Actions and `uv.lock`, not the Dockerfile. Security fixes in
+  ffmpeg need a deliberate tag bump (or a `docker` ecosystem entry in that file).
 - Trust moves from Debian to a third-party image, pinned by tag (not digest).
 - Only the Docker image changed: portable bundles ship their own ffmpeg binaries, and a dev checkout uses the
   system `ffmpeg`.

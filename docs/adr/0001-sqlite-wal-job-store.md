@@ -22,9 +22,11 @@ separate workers connected through Redis as "too complex for a single user" and 
 ## Options considered
 
 1. **SQLite, default rollback journal** – readers block writers; the SSE poller and job runners would contend.
+   *Rationale reconstructed from code; the spec only states that WAL was turned on because many processes write.*
 2. **SQLite in WAL mode, short write transactions taken with `BEGIN IMMEDIATE`** – chosen.
-3. **A server database (PostgreSQL) or Redis** – an extra service to install and keep running on end-user
-   machines and in the 1-container Docker image; rejected in the spec for a single-user tool.
+3. **Redis** – rejected in the spec (§4, option C, "separate workers connected through Redis") as too complex
+   for a single user. A server database such as PostgreSQL has the same cost (an extra service to install and keep
+   running on end-user machines and in the 1-container Docker image); *not discussed in the repo.*
 
 ## Decision
 
@@ -35,7 +37,8 @@ separate workers connected through Redis as "too complex for a single user" and 
 - Any read-compare-write goes through `db.transaction()`, which opens with `BEGIN IMMEDIATE` so the write lock is
   taken *before* the read. Examples: optimistic `rev` checks on drafts (a stale tab gets HTTP 409), atomic
   `queued → running` claims, clip-candidate claims, outbox enqueue in the same transaction as the state change.
-- The file is created with mode `0600` inside a `0700` data directory.
+- The database file (and its `-wal`/`-shm` files) is set to mode `0600` with `chmod` right after `sqlite3.connect`
+  creates it, inside a `0700` data directory.
 
 Tests that exercise this: `tests/test_drafts.py::test_concurrent_processes_only_one_wins`,
 `test_concurrent_threads_only_one_wins`, `test_two_tabs_conflict`.

@@ -20,8 +20,10 @@ global budget, fail immediately if a request can never fit, FIFO with lower `job
 ## Options considered
 
 1. **Fixed `max_jobs` only** (the pre-D1 behaviour) – simple, but stages of concurrent jobs could still run out of VRAM.
-2. **In-process semaphores** – invisible to other processes (runner subprocesses, CLI).
-3. **A broker (Redis) or a scheduler daemon** – rejected in the spec for a single-user tool.
+2. **In-process semaphores** – invisible to other processes (runner subprocesses, CLI). *Rationale reconstructed
+   from code.*
+3. **A broker (Redis) or a scheduler daemon** – Redis-connected workers were rejected in the spec (§4, option C) as
+   too complex for a single user; a separate scheduler daemon is *not discussed in the repo*.
 4. **Lease rows in the shared SQLite file** – chosen.
 
 ## Decision
