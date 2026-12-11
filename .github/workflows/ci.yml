@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly run on main to catch breakage from new upstream releases (yt-dlp, ffmpeg in the runner image, ...).
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: ruff check
+        run: uv run --only-group lint ruff check --output-format=github .
+
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ffmpeg (with libass) from Ubuntu
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version | head -n 1
+          # Subtitle burn-in needs the libass-backed filters; fail early if the build lacks them.
+          ffmpeg -hide_banner -filters | grep -E '^ ... (ass|subtitles) '
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies (default `dev` group only, no `gpu` group)
+        run: uv sync
+
+      - name: Cache YuNet face model (downloaded by tests/test_decode.py)
+        uses: actions/cache@v6
+        with:
+          path: assets/models/face_detection_yunet_2023mar.onnx
+          key: yunet-face_detection_yunet_2023mar
+
+      - name: pytest
+        run: |
+          uv run pytest -rs --durations=15 \
+            --cov=autoclip_vn --cov-report= \
+            --junitxml=junit.xml
+
+      - name: Write test and coverage summary
+        if: always()
+        run: |
+          {
+            echo "## Python ${{ matrix.python-version }}"
+            if [ -f junit.xml ]; then
+              uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+
+          root = ET.parse("junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          total = sum(int(s.get("tests", 0)) for s in suites)
+          failed = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
+          skipped = sum(int(s.get("skipped", 0)) for s in suites)
+          print(f"**{total - failed - skipped} passed, {skipped} skipped, {failed} failed/errored** ({total} collected)\n")
+          reasons = Counter(
+              (sk.get("message") or "").strip()
+              for s in suites for tc in s.iter("testcase") for sk in tc.findall("skipped")
+          )
+          if reasons:
+              print("| Skipped | Reason |\n|---:|---|")
+              for msg, n in reasons.most_common():
+                  print(f"| {n} | {msg.replace('|', '/')} |")
+              print()
+          PY
+            fi
+            if [ -f .coverage ]; then
+              echo "### Coverage: $(uv run coverage report --format=total)% of lines in \`autoclip_vn/\`"
+              echo
+              echo "<details><summary>Per-file coverage</summary>"
+              echo
+              uv run coverage report --format=markdown --sort=cover
+              echo
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

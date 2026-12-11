@@ -1,5 +1,7 @@
 # autoclip-vn
 
+[![CI](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml)
+
 Từ một link MV / video live (hoặc file cục bộ) → video **9:16 ~50s** theo phong cách kênh âm nhạc - showbiz:
 khung thương hiệu viền vàng, thẻ hook giấy kem 5 giây (chữ IN HOA 2 màu), ghép 2 đoạn hay nhất (điệp khúc
 đầu + cuối) căn theo câu hát, tiêu đề serif vàng/trắng cho từng phần, lời bài hát serif theo câu, bố cục
