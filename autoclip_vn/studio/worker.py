@@ -59,14 +59,19 @@ class Worker:
         self._wh_executor: ThreadPoolExecutor | None = None
         self._wh_inflight: set[Future[object]] = set()
         self._lease_client: LeaseClient | None = None
+        # Guards _lease_client: the background loop and API threads may call
+        # _leases() at the same time; without it each could build its own
+        # LeaseClient and the loser's SQLite connection would never be closed.
+        self._lease_lock = threading.Lock()
 
     def _leases(self) -> LeaseClient:
         db_path = settings.DATA / "studio.db"
-        if self._lease_client is None or self._lease_client.db_path != db_path:
-            if self._lease_client is not None:
-                self._lease_client.close()
-            self._lease_client = LeaseClient(db_path)
-        return self._lease_client
+        with self._lease_lock:
+            if self._lease_client is None or self._lease_client.db_path != db_path:
+                if self._lease_client is not None:
+                    self._lease_client.close()
+                self._lease_client = LeaseClient(db_path)
+            return self._lease_client
 
     def _acquire_instance_lock(self) -> None:
         """Chỉ một server dùng một thư mục dữ liệu (tránh reset_orphans giết job của server kia)."""
@@ -129,11 +134,12 @@ class Worker:
                 self._lockfd.close()
             finally:
                 self._lockfd = None
-        if self._lease_client is not None:
-            try:
-                self._lease_client.close()
-            finally:
-                self._lease_client = None
+        with self._lease_lock:
+            if self._lease_client is not None:
+                try:
+                    self._lease_client.close()
+                finally:
+                    self._lease_client = None
 
     def cancel(self, job_id: int) -> bool:
         p = self.procs.get(job_id)
