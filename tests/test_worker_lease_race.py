@@ -4,7 +4,7 @@ thread and another thread ask for it at the same time.
 Regression test for a race seen in CI: the background loop's first
 ``self._leases().reap()`` and a caller on the main thread both saw
 ``_lease_client is None``, each built a LeaseClient, and the loser's client was
-overwritten without being closed, leaking its SQLite connection.
+overwritten without being closed, so stop() closed only the surviving client.
 """
 
 from __future__ import annotations
@@ -48,11 +48,12 @@ def test_concurrent_leases_calls_share_one_client(data_dir: Path) -> None:
         with got_lock:
             got.append(c)
 
-    threads = [threading.Thread(target=call) for _ in range(n)]
+    threads = [threading.Thread(target=call, daemon=True) for _ in range(n)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
 
     assert len(got) == n
     assert len({id(c) for c in got}) == 1, "every caller must get the same LeaseClient"
@@ -66,11 +67,14 @@ def test_stop_closes_the_only_client(data_dir: Path) -> None:
     def call() -> None:
         clients.append(w._leases())
 
-    threads = [threading.Thread(target=call) for _ in range(4)]
+    threads = [threading.Thread(target=call, daemon=True) for _ in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert len(clients) == 4
+    assert len({id(c) for c in clients}) == 1
 
     w.stop()
     assert w._lease_client is None

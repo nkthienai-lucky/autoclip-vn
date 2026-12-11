@@ -59,9 +59,9 @@ class Worker:
         self._wh_executor: ThreadPoolExecutor | None = None
         self._wh_inflight: set[Future[object]] = set()
         self._lease_client: LeaseClient | None = None
-        # Guards _lease_client: the background loop and API threads may call
+        # Guards _lease_client: the background loop and per-job threads may call
         # _leases() at the same time; without it each could build its own
-        # LeaseClient and the loser's SQLite connection would never be closed.
+        # LeaseClient, and stop() would close only the one that won.
         self._lease_lock = threading.Lock()
 
     def _leases(self) -> LeaseClient:
