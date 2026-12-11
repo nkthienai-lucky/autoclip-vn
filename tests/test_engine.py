@@ -180,15 +180,15 @@ def test_panel_rerendered_only_when_llm_renames_song(env):
 
 
 def test_notcao_second_run_uses_cache(env):
+    # Ghim thiết bị = CPU để kết quả như nhau trên mọi máy: khi đó bước đo lại trong đoạn cũng dùng CREPE tiny
+    # (notcao._refine_model), nên lần chạy đầu gọi pitch_tiny đúng 2 lần (quét cả bài + đo lại trong đoạn).
+    env.mp.setattr("autoclip_vn.concepts.notcao.torch_device", lambda: "cpu")
     env.run("notcao")
-    # Không có CUDA, bước đo lại trong đoạn cũng dùng CREPE tiny (notcao._refine_model), nên lần chạy đầu có thể
-    # gọi pitch_tiny 2 lần (quét + đo lại). Điều cần kiểm là lần chạy 2 không tính lại gì.
-    first_tiny = count(env.cdir, "pitch_tiny")
-    assert count(env.cdir, "vocals") == 1 and first_tiny in (1, 2)
+    assert count(env.cdir, "vocals") == 1 and count(env.cdir, "pitch_tiny") == 2
     env.run("notcao")
     c = env.cached()
     assert c["vocals"] and c["pitch_scan"] and c["audio_analysis"] and c["shots_faces"] and c["lyrics"]
-    assert count(env.cdir, "vocals") == 1 and count(env.cdir, "pitch_tiny") == first_tiny
+    assert count(env.cdir, "vocals") == 1 and count(env.cdir, "pitch_tiny") == 2
     assert count(env.cdir, "lyrics") == 1 and count(env.cdir, "shots_faces") == 1
 
 
