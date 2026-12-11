@@ -1,3 +1,5 @@
+[![CI](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/autoclip-vn/actions/workflows/ci.yml)
+
 # autoclip-vn
 
 ![Python 3.11–3.12](https://img.shields.io/badge/python-3.11%E2%80%933.12-blue)

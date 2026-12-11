@@ -1190,11 +1190,27 @@ def test_telegram_private_chat_pairing_only(int_db_env: Path):
 
 
 def test_telegram_commands_allowlist_and_ssrf_source_blocking(int_db_env: Path, monkeypatch: pytest.MonkeyPatch):
+    import socket
+
     import httpx
     from autoclip_vn.integrations import outbox, telegram_bot
     from autoclip_vn.studio import db
+    from autoclip_vn.webhooks import ssrf
 
     monkeypatch.delenv("AUTOCLIP_WEBHOOK_BLOCK_PRIVATE", raising=False)
+
+    # DNS giả, tất định: kết quả không phụ thuộc resolver của máy chạy test (DNS lọc/sinkhole trả 0.0.0.0 hoặc
+    # IP private làm youtube.com bị chặn). Tên miền "nội bộ" phân giải ra IP private để kiểm chặn SSRF theo DNS.
+    fake_dns = {"youtube.com": "142.250.0.1", "intranet.example": "10.0.0.5"}
+    resolved: list[str] = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        resolved.append(host)
+        if host not in fake_dns:
+            raise socket.gaierror(socket.EAI_NONAME, f"test DNS: unexpected lookup of {host!r}")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (fake_dns[host], port or 443))]
+
+    monkeypatch.setattr(ssrf.socket, "getaddrinfo", fake_getaddrinfo)
     fake_token = "987654321:ABCdefGHIjklMNOpqrsTUVwxyz12345"
     pub_secrets.save_integration_secret(
         "telegram",
@@ -1244,8 +1260,10 @@ def test_telegram_commands_allowlist_and_ssrf_source_blocking(int_db_env: Path, 
     assert db.list_jobs() == []
     assert sent_msgs == []
 
-    # 2. Chat hợp lệ gửi nguồn nguy hiểm (/etc/passwd, localhost SSRF, data/uploads) -> bị chặn, 0 job
-    for bad_src in ("/etc/passwd", "http://127.0.0.1:8765/foo", str(local_upload)):
+    # 2. Chat hợp lệ gửi nguồn nguy hiểm (/etc/passwd, localhost SSRF, tên miền phân giải ra IP private,
+    #    data/uploads) -> bị chặn, 0 job
+    bad_sources = ("/etc/passwd", "http://127.0.0.1:8765/foo", "https://intranet.example/v.mp4", str(local_upload))
+    for bad_src in bad_sources:
         blocked_res = telegram_bot.handle_update(
             {
                 "update_id": 2,
@@ -1263,7 +1281,8 @@ def test_telegram_commands_allowlist_and_ssrf_source_blocking(int_db_env: Path, 
         )
         assert blocked_res["action"] == "job_rejected"
     assert db.list_jobs() == []
-    assert len(sent_msgs) == 3
+    assert len(sent_msgs) == len(bad_sources)
+    assert "intranet.example" in resolved  # bị chặn sau khi phân giải ra 10.0.0.5, không phải do lỗi khác
     assert "AUTOCLIP_WEBHOOK_BLOCK_PRIVATE" not in os.environ
 
     # 3. /notcao@MyBot tạo job notcao; /lyric ytsearch1:... tạo job lyricvideo
